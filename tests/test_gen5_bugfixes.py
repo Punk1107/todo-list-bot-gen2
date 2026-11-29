@@ -2329,3 +2329,407 @@ class TestRound7SystemWideBugfixes:
             mock_complete.assert_not_awaited()
             result_content = inter.edit_original_response.await_args.kwargs.get("content", "")
             assert "0" in result_content and "3" in result_content
+
+
+class TestRound8SystemWideBugfixes:
+    """Round 8 regression tests covering all 8 system-wide bug categories."""
+
+    @pytest.mark.asyncio
+    async def test_storage_attach_and_attachments_protect_private_tasks(self) -> None:
+        from types import SimpleNamespace
+        from storage.cog import StorageCog
+
+        cog = StorageCog(MagicMock())
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=42)
+        inter.guild = MagicMock(id=100)
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+
+        private_row = {
+            "task_id": 7, "task": "Secret Plan", "project_id": 3,
+            "guild_id": "100", "owner_id": "42", "is_private": True, "is_deleted": False,
+        }
+        fake_att = SimpleNamespace(
+            task_id=7, file_name="secret.pdf", size_human="12 KB",
+            public_url="https://example.com/secret.pdf", display_name="secret.pdf",
+            uploader_id="42", is_image=False,
+        )
+        fake_file = MagicMock(spec=discord.Attachment)
+
+        with (
+            patch("storage.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("storage.cog.ensure_user", new=AsyncMock()),
+            patch.object(cog, "_resolve_authorized_task", new=AsyncMock(return_value=private_row)),
+            patch("storage.cog.storage_service.upload_attachment", new=AsyncMock(return_value=fake_att)),
+            patch.object(cog, "_notify_project_attachment", new=AsyncMock()) as mock_notify,
+        ):
+            await cog.attach.callback(cog, inter, task_id=7, file=fake_file)
+            assert inter.response.defer.await_args.kwargs.get("ephemeral") is True
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+            mock_notify.assert_not_awaited()
+
+        inter.response.defer.reset_mock()
+        inter.followup.send.reset_mock()
+        with (
+            patch("storage.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch.object(cog, "_resolve_authorized_task", new=AsyncMock(return_value=private_row)),
+            patch("storage.cog.config", SimpleNamespace(storage=SimpleNamespace(enabled=True))),
+            patch("storage.cog.storage_service.get_attachments", new=AsyncMock(return_value=[])),
+            patch("storage.cog.build_attachments_embed", return_value=discord.Embed(title="Files")),
+            patch("storage.cog.TaskAttachmentsView", return_value=MagicMock()),
+        ):
+            await cog.attachments_list.callback(cog, inter, task_id=7)
+            assert inter.response.defer.await_args.kwargs.get("ephemeral") is True
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+    @pytest.mark.asyncio
+    async def test_automation_dm_dispatch_private_block_cancelled_sla_and_ephemeral_sla_cmds(self) -> None:
+        from types import SimpleNamespace
+        from automation import engine
+        from automation.cog import AutomationCog
+
+        # 1. dispatch_event handles dm:<uid> without ValueError
+        bot = MagicMock()
+        bot.get_guild = MagicMock()
+        with patch.object(engine.db, "fetchall", new=AsyncMock(return_value=[])):
+            res = await engine.dispatch_event(bot, "task_created", {"task_id": 1}, "dm:12345")
+            assert res == []
+            bot.get_guild.assert_not_called()
+
+        # 2. execute_actions blocks notify_channel and create_thread on private tasks
+        ch = MagicMock(send=AsyncMock(), create_thread=AsyncMock())
+        bot.get_channel.return_value = ch
+        actions = {
+            "notify_channel": {"channel_id": "555", "message": "Secret"},
+            "create_thread": {"channel_id": "555", "thread_name": "SecretThread"},
+        }
+        out = await engine.execute_actions(bot, actions, {"task_id": 9, "is_private": True})
+        assert out == []
+        ch.send.assert_not_awaited()
+        ch.create_thread.assert_not_awaited()
+
+        # 3. check_sla_deadlines & get_escalation_status exclude Cancelled tasks
+        with patch.object(engine.db, "fetchall", new=AsyncMock(return_value=[])) as mock_all:
+            await engine.check_sla_deadlines(bot)
+            assert "Cancelled" in mock_all.await_args.args[0]
+            await engine.get_escalation_status(guild_id="100")
+            assert "Cancelled" in mock_all.await_args.args[0]
+            await engine.get_sla_breaches("100", None, include_private=False, actor_id="u1", is_guild_admin=False)
+            assert "project_members" in mock_all.await_args.args[0]
+
+        # 4. /sla status sends ephemeral=True when is_priv=True
+        with patch("discord.ext.tasks.Loop.start"):
+            acog = AutomationCog(MagicMock())
+        admin_member = MagicMock(spec=discord.Member)
+        admin_member.id = 1
+        admin_member.guild_permissions = SimpleNamespace(administrator=True, manage_guild=True)
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = admin_member
+        inter.guild = MagicMock(id=100, name="Guild")
+        inter.guild_id = 100
+        inter.response = MagicMock(send_message=AsyncMock())
+
+        with (
+            patch("automation.cog.ensure_user", new=AsyncMock()),
+            patch("automation.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("automation.cog.db.fetchone", new=AsyncMock(return_value={"name": "Alpha", "owner_id": "1", "lead_id": None})),
+            patch("automation.cog.engine.get_sla_status", new=AsyncMock(return_value={"total_tasks": 0, "tasks": []})),
+            patch("automation.cog.build_sla_status_embed", return_value=discord.Embed(title="SLA")),
+        ):
+            await acog.sla_status_cmd.callback(acog, inter, project_id=5)
+            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+    @pytest.mark.asyncio
+    async def test_saved_filters_membership_and_personal_views_are_ephemeral(self) -> None:
+        from datetime import datetime, timezone
+        from organization import service as org_service
+        from organization.models import SavedFilter, SavedFilterCriteria
+        from organization.cog import OrganizationCog
+        from day_planner.cog import DayPlannerCog
+        from search_recommendation.cog import SearchRecommendationCog
+
+        # 1. execute_saved_filter blocks DM access to project_id and enforces project_members in SQL
+        sf = SavedFilter(
+            filter_id=1, owner_id="u1", guild_id="g1", name="Spy",
+            criteria=SavedFilterCriteria(project_id=99),
+            created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+        )
+        assert await org_service.execute_saved_filter(sf, user_id="u1", guild_id=None) == []
+
+        with patch.object(org_service.db, "afetchall", new=AsyncMock(return_value=[])) as mock_all:
+            await org_service.execute_saved_filter(sf, user_id="u1", guild_id="g1")
+            assert "project_members" in mock_all.await_args.args[0]
+
+            sf_guild = SavedFilter(
+                filter_id=2, owner_id="u1", guild_id="g1", name="GuildAll",
+                criteria=SavedFilterCriteria(),
+                created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+            )
+            await org_service.execute_saved_filter(sf_guild, user_id="u1", guild_id="g1")
+            assert "project_members" in mock_all.await_args.args[0]
+
+        # 2. /dayplan and /search (personal) defer with ephemeral=True in guild channels
+        dp_cog = DayPlannerCog(MagicMock())
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=42)
+        inter.guild = MagicMock(id=100)
+        inter.guild_id = 100
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+        inter.original_response = AsyncMock(return_value=MagicMock())
+
+        with (
+            patch("day_planner.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("day_planner.cog.ensure_user", new=AsyncMock()),
+            patch("day_planner.cog.get_user_timezone", new=AsyncMock(return_value="UTC")),
+            patch("day_planner.cog.optimize_day_schedule", new=AsyncMock(return_value=MagicMock(first_task_id=None, first_task_title=None))),
+            patch("day_planner.cog.build_day_plan_embed", return_value=discord.Embed(title="Day")),
+            patch("day_planner.cog.DayPlanActionView", return_value=MagicMock()),
+        ):
+            await dp_cog.dayplan.callback(dp_cog, inter)
+            assert inter.response.defer.await_args.kwargs.get("ephemeral") is True
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+        sr_cog = SearchRecommendationCog(MagicMock())
+        inter.response.defer.reset_mock()
+        inter.followup.send.reset_mock()
+        with (
+            patch("search_recommendation.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("search_recommendation.cog.get_user_timezone", new=AsyncMock(return_value="UTC")),
+            patch("search_recommendation.cog.ensure_user", new=AsyncMock()),
+            patch("search_recommendation.cog.search_svc.search", new=AsyncMock(return_value=MagicMock())),
+            patch("search_recommendation.cog.build_search_embed", return_value=discord.Embed(title="Search")),
+            patch("search_recommendation.cog.SearchResultsView", return_value=MagicMock()),
+        ):
+            await sr_cog.search.callback(sr_cog, inter, query="secret")
+            assert inter.response.defer.await_args.kwargs.get("ephemeral") is True
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+    @pytest.mark.asyncio
+    async def test_history_blocks_private_tasks_fixes_html_entities_and_cancelled_overdue(self) -> None:
+        from types import SimpleNamespace
+        from history_reporting import service as hr_service
+        from history_reporting.cog import HistoryReportingCog
+
+        private_task = {
+            "task_id": 50, "task": "Private Audit", "owner_id": "owner_1",
+            "status": "Pending", "priority": 3, "deadline": None, "description": "secret",
+            "is_deleted": False, "created_at": None, "project_id": 4, "guild_id": "g1",
+            "is_private": True, "category_name": None,
+        }
+        fake_proj = SimpleNamespace(owner_id="proj_owner")
+
+        # 1. Regular member denied read and edit on private project task
+        with (
+            patch.object(hr_service.db, "afetchone", new=AsyncMock(return_value=private_task)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=fake_proj)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value="member")),
+        ):
+            assert await hr_service._fetch_accessible_task_row(50, "member_2", guild_id="g1") is None
+            assert await hr_service._can_edit_task(private_task, "member_2", guild_id="g1") is False
+
+        # 2. Cancelled task with past deadline is NOT marked overdue in HTML export
+        html_out = hr_service.generate_interactive_html(
+            tasks=[{"task_id": 1, "task": "Old Cancelled", "status": "Cancelled", "priority": 2, "deadline": "2020-01-01T00:00:00+00:00"}],
+            categories=[],
+            user_id="u1",
+        )
+        assert 'data-status="cancelled"' in html_out
+        assert 'data-overdue="false"' in html_out
+
+        # 3. /retrospective uses Unicode — and • instead of &mdash; / &bull;
+        hcog = HistoryReportingCog(MagicMock())
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=42)
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+        fake_retro = SimpleNamespace(
+            week_str="2026-W48", coaching_tip="Great job!", completed_tasks=3, total_tasks=4,
+            completion_rate=75.0, snooze_count_total=2,
+            top_snoozed_tasks=[{"name": "Hard Task", "snooze_count": 2}],
+            overdue_carryover_tasks=[],
+            category_distribution={"Work": 3, "Home": 1},
+        )
+        with (
+            patch("history_reporting.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("history_reporting.cog.ensure_user", new=AsyncMock()),
+            patch("history_reporting.cog.history_service.get_weekly_retrospective_data", new=AsyncMock(return_value=fake_retro)),
+            patch("history_reporting.cog.WeeklyRetrospectiveView", return_value=MagicMock()),
+        ):
+            await hcog.retrospective_cmd.callback(hcog, inter)
+            sent_embed = inter.followup.send.await_args.kwargs["embed"]
+            joined_values = " ".join(f.value for f in sent_embed.fields)
+            assert "&mdash;" not in joined_values
+            assert "&bull;" not in joined_values
+
+    @pytest.mark.asyncio
+    async def test_autocomplete_membership_doc_ephemeral_and_federation_list_guard(self) -> None:
+        from types import SimpleNamespace
+        from custom_fields.cog import CustomFieldsCog, _field_key_autocomplete
+        from changelog.cog import _sprint_autocomplete
+        from federation.cog import FederationCog
+        from collaboration.service import ProjectNotFound
+
+        non_admin = MagicMock(id=88, guild_permissions=SimpleNamespace(administrator=False, manage_guild=False))
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = non_admin
+        inter.guild = MagicMock(id=100)
+        inter.guild_id = 100
+        inter.namespace = SimpleNamespace(project_id=5)
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+
+        # 1. _field_key_autocomplete & _sprint_autocomplete enforce project_members for non-admins
+        with patch("custom_fields.cog.db.afetchall", new=AsyncMock(return_value=[])) as mock_cf:
+            await _field_key_autocomplete(inter, "env")
+            assert "project_members" in mock_cf.await_args.args[0]
+
+        with patch("changelog.cog.db.afetchall", new=AsyncMock(return_value=[])) as mock_cl:
+            await _sprint_autocomplete(inter, "sprint")
+            assert "project_members" in mock_cl.await_args.args[0]
+
+        # 2. field_delete catches ProjectNotFound cleanly
+        cf_cog = CustomFieldsCog(MagicMock())
+        with (
+            patch("custom_fields.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("custom_fields.cog.ensure_user", new=AsyncMock()),
+            patch("custom_fields.cog.field_service.delete_field_definition", new=AsyncMock(side_effect=ProjectNotFound(999))),
+        ):
+            await cf_cog.field_delete.callback(cf_cog, inter, project_id=999, field_key="env")
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+        # 3. federation_list denies non-members
+        fed_cog = FederationCog(MagicMock())
+        inter.followup.send.reset_mock()
+        with (
+            patch("federation.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("federation.cog.service.has_federated_access", new=AsyncMock(return_value=True)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(owner_id="1"))),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+            patch("federation.cog.service.get_project_federation_links", new=AsyncMock()) as mock_links,
+        ):
+            await fed_cog.federation_list.callback(fed_cog, inter, project_id=5)
+            mock_links.assert_not_awaited()
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+    @pytest.mark.asyncio
+    async def test_reaction_quick_complete_enforces_dod_signoff_blockers_and_ignores_bots(self) -> None:
+        from types import SimpleNamespace
+        from discord_native.reaction_cog import ReactionCog
+
+        bot = MagicMock(user=MagicMock(id=111))
+        cog = ReactionCog(bot)
+
+        # 1. Bot member reaction is ignored completely
+        bot_payload = MagicMock(user_id=222, member=SimpleNamespace(bot=True), emoji=SimpleNamespace(name="✅"))
+        cog._handle_quick_complete = AsyncMock()
+        await cog.on_raw_reaction_add(bot_payload)
+        cog._handle_quick_complete.assert_not_awaited()
+
+        # 2. _handle_quick_complete SQL enforces DoD checklists, all_signoff, blockers & guild_id
+        cog2 = ReactionCog(bot)
+        msg = MagicMock(author=MagicMock(id=111), embeds=[discord.Embed(title="Task #42")], add_reaction=AsyncMock())
+        ch = MagicMock(fetch_message=AsyncMock(return_value=msg))
+        bot.get_channel.return_value = ch
+        payload = MagicMock(channel_id=10, message_id=20, guild_id=999)
+
+        with patch("discord_native.reaction_cog.db.execute", new=AsyncMock(return_value="UPDATE 0")) as mock_exec:
+            await cog2._handle_quick_complete(payload, "42")
+            sql_called, params = mock_exec.await_args.args
+            assert "task_checklists" in sql_called
+            assert "all_signoff" in sql_called
+            assert "project_task_dependencies" in sql_called
+            assert "guild_id = $3" in sql_called
+            assert params == (42, "42", "999")
+
+    @pytest.mark.asyncio
+    async def test_background_loops_resilience_and_focus_in_progress(self) -> None:
+        from datetime import date, datetime, timezone
+        from gamification.cog import GamificationCog
+        from focus.cog import FocusCog
+        from standup.cog import StandupCog
+
+        # 1. streak_reminder_loop skips 'deleted_user' without crashing
+        bot = MagicMock()
+        bot.wait_until_ready = AsyncMock()
+        with patch("discord.ext.tasks.Loop.start"):
+            gcog = GamificationCog(bot)
+
+        fake_now = datetime(2026, 11, 29, 20, 5, tzinfo=timezone.utc)
+        yesterday = date(2026, 11, 28)
+        rows = [
+            {"user_id": "deleted_user", "timezone": "UTC", "streak_days": 5, "streak_last_completion": yesterday, "vacation_until": None},
+        ]
+        with (
+            patch("gamification.cog.db.afetchall", new=AsyncMock(return_value=rows)),
+            patch("gamification.cog.datetime") as mock_dt,
+            patch("gamification.cog.service.claim_streak_reminder", new=AsyncMock()) as mock_claim,
+        ):
+            mock_dt.now.return_value = fake_now
+            await gcog.streak_reminder_loop()
+            mock_claim.assert_not_awaited()
+
+        # 2. focus session_loop, voice_room_loop & standup_schedule_loop catch transient DB errors
+        with patch("discord.ext.tasks.Loop.start"):
+            fcog = FocusCog(bot)
+            scog = StandupCog(bot)
+
+        with patch("focus.cog.db.afetchall", new=AsyncMock(side_effect=RuntimeError("DB timeout"))):
+            await fcog.session_loop()
+        with patch("focus.cog.voice_service.get_all_active_voice_rooms", new=AsyncMock(side_effect=RuntimeError("DB timeout"))):
+            await fcog.voice_room_loop()
+        with patch("standup.cog.service.get_all_active_standup_configs", new=AsyncMock(side_effect=RuntimeError("DB timeout"))):
+            await scog.standup_schedule_loop()
+
+    @pytest.mark.asyncio
+    async def test_kudos_blocks_private_and_non_member_project_tasks_and_quests_bounds(self) -> None:
+        from types import SimpleNamespace
+        from kudos import service as kudos_service
+        from quests import service as quests_service
+
+        # 1. kudos blocks attaching sender's own private task to public kudos
+        with (
+            patch.object(kudos_service.db, "fetchone", new=AsyncMock(side_effect=[
+                {"count": 0},
+                {"task": "My Secret", "owner_id": "u1", "guild_id": "g1", "project_id": None, "is_private": True},
+            ])),
+        ):
+            with pytest.raises(ValueError, match="private"):
+                await kudos_service.send_kudos("g1", "u1", "u2", "Thanks!", task_id=10)
+
+        # 2. kudos blocks attaching project task from a project sender is not a member of
+        with (
+            patch.object(kudos_service.db, "fetchone", new=AsyncMock(side_effect=[
+                {"count": 0},
+                {"task": "Proj Task", "owner_id": "u9", "guild_id": "g1", "project_id": 5, "is_private": False},
+            ])),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(owner_id="u9"))),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+        ):
+            with pytest.raises(ValueError, match="member"):
+                await kudos_service.send_kudos("g1", "u1", "u2", "Thanks!", task_id=11)
+
+        # 3. quests.create_quest rejects blank title and clamps exp_reward <= 5000
+        with pytest.raises(ValueError, match="empty"):
+            await quests_service.create_quest("g1", "u1", "   ", target_tasks=10)
+
+        captured_params = None
+
+        async def _fake_quest_fetchone(sql: str, params: tuple):
+            nonlocal captured_params
+            captured_params = params
+            return {
+                "quest_id": 1, "guild_id": "g1", "creator_id": "u1", "title": "Raid",
+                "description": None, "target_tasks": 10, "completed_tasks": 0,
+                "min_tasks_per_member": 1, "exp_reward": params[6], "badge_reward": params[7],
+                "start_date": params[8], "end_date": params[9], "status": "active", "created_at": params[8],
+            }
+
+        with (
+            patch.object(quests_service.db, "fetchone", side_effect=_fake_quest_fetchone),
+            patch.object(quests_service.db.query_cache, "invalidate_table"),
+        ):
+            q = await quests_service.create_quest("g1", "u1", "Raid", target_tasks=10, exp_reward=999999)
+            assert captured_params[6] == 5000
+            assert q.exp_reward == 5000

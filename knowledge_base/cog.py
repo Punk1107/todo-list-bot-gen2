@@ -125,7 +125,8 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             await interaction.response.send_modal(modal)
             return
 
-        await interaction.response.defer(ephemeral=False)
+        is_task_linked = task_id is not None
+        await interaction.response.defer(ephemeral=is_task_linked)
         ok, content_or_err = await self._read_markdown_attachment(file, lang)
         if not ok:
             await interaction.followup.send(content_or_err, ephemeral=True)
@@ -152,6 +153,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             content=t("doc_created_msg", lang, doc_id=created.doc_id, slug=created.slug or created.doc_id),
             embed=viewer.make_embed(),
             view=viewer,
+            ephemeral=is_task_linked,
         )
 
     @doc.command(name="view", description="📖 เปิดอ่านเอกสารวิกิ / View a Markdown wiki document")

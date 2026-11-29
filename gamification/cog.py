@@ -349,18 +349,22 @@ class GamificationCog(commands.Cog, name="Gamification"):
                     continue
                 if row["streak_last_completion"] != local_day - timedelta(days=1):
                     continue
-                if not await service.claim_streak_reminder(row["user_id"], local_day):
+                uid_str = str(row["user_id"] or "").strip()
+                if not uid_str.isdigit():
+                    continue
+                if not await service.claim_streak_reminder(uid_str, local_day):
                     continue
                 try:
-                    user = self.bot.get_user(int(row["user_id"]))
+                    uid_int = int(uid_str)
+                    user = self.bot.get_user(uid_int)
                     if user is None:
-                        user = await self.bot.fetch_user(int(row["user_id"]))
-                    lang = await get_user_lang(row["user_id"])
+                        user = await self.bot.fetch_user(uid_int)
+                    lang = await get_user_lang(uid_str)
                     await user.send(
                         t("streak_reminder", lang, streak_days=int(row["streak_days"]))
                     )
                 except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                    log.warning("Could not send streak reminder to %s: %s", row["user_id"], exc)
+                    log.warning("Could not send streak reminder to %s: %s", uid_str, exc)
         except Exception as loop_exc:
             log.error("Unexpected error in streak_reminder_loop: %s", loop_exc, exc_info=True)
 

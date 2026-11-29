@@ -128,10 +128,11 @@ async def execute_actions(
         return results
 
     task_id = context.get("task_id")
+    is_private = bool(context.get("is_private"))
 
-    # 1. Notify Channel
+    # 1. Notify Channel (never broadcast confidential tasks publicly)
     notify_act = action_json.get("notify_channel")
-    if notify_act and isinstance(notify_act, dict):
+    if notify_act and isinstance(notify_act, dict) and not is_private:
         ch_id = notify_act.get("channel_id")
         msg_text = notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}"
         try:
@@ -203,9 +204,9 @@ async def execute_actions(
             except Exception as e:
                 log.warning("Automation assign_role failed: %s", e)
 
-    # 5. Create Discord Thread
+    # 5. Create Discord Thread (skip for confidential tasks)
     thread_act = action_json.get("create_thread")
-    if thread_act and isinstance(thread_act, dict):
+    if thread_act and isinstance(thread_act, dict) and not is_private:
         ch_id = thread_act.get("channel_id")
         thread_name = thread_act.get("thread_name") or f"Task-{task_id}-discussion"
         try:
@@ -241,7 +242,12 @@ async def dispatch_event(
     )
 
     all_results: list[str] = []
-    guild = bot.get_guild(int(guild_id)) if bot and hasattr(bot, "get_guild") else None
+    guild_id_str = str(guild_id or "").strip()
+    guild = (
+        bot.get_guild(int(guild_id_str))
+        if bot and hasattr(bot, "get_guild") and guild_id_str.isdigit()
+        else None
+    )
 
     for row in rows:
         rule = ECARule.from_row(row)
@@ -452,7 +458,7 @@ async def get_escalation_status(
         FROM task_escalations e
         JOIN tasks t ON e.task_id = t.task_id
         LEFT JOIN projects p ON t.project_id = p.project_id
-        WHERE t.status != 'Completed' AND t.is_deleted = FALSE
+        WHERE t.status NOT IN ('Completed', 'Cancelled') AND t.is_deleted = FALSE
     """
     params: list[Any] = []
     if guild_id:
@@ -571,7 +577,7 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         FROM task_sla_tracking s
         JOIN tasks t ON s.task_id = t.task_id
         LEFT JOIN projects p ON s.project_id = p.project_id
-        WHERE s.resolved_at IS NULL AND t.status != 'Completed' AND t.is_deleted = FALSE
+        WHERE s.resolved_at IS NULL AND t.status NOT IN ('Completed', 'Cancelled') AND t.is_deleted = FALSE
     """
     rows = await db.fetchall(query)
     alerts: list[dict[str, Any]] = []
@@ -690,6 +696,9 @@ async def get_sla_breaches(
     guild_id: str,
     project_id: Optional[int] = None,
     include_private: bool = False,
+    *,
+    actor_id: Optional[str] = None,
+    is_guild_admin: bool = False,
 ) -> list[dict[str, Any]]:
     """Retrieves all breached SLA tasks for a guild or specific project."""
     private_clause = "" if include_private else " AND COALESCE(t.is_private, FALSE) = FALSE"
@@ -704,8 +713,15 @@ async def get_sla_breaches(
     """
     params: list[Any] = [str(guild_id)]
     if project_id:
-        query += " AND s.project_id = $2"
         params.append(int(project_id))
+        query += f" AND s.project_id = ${len(params)}"
+    elif actor_id is not None and not is_guild_admin:
+        params.append(str(actor_id))
+        uid_ph = f"${len(params)}"
+        query += (
+            f" AND (p.owner_id = {uid_ph}"
+            f" OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {uid_ph}))"
+        )
 
     query += " ORDER BY s.target_deadline DESC"
     return await db.fetchall(query, *params)

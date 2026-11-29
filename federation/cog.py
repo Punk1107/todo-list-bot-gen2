@@ -206,6 +206,19 @@ class FederationCog(commands.Cog, name="Federation"):
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
 
+        if not _is_guild_admin(interaction):
+            from collaboration import service as collab_service
+            try:
+                proj = await collab_service.get_project(project_id, str(interaction.guild_id))
+            except collab_service.ProjectNotFound:
+                await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+                return
+            if proj.owner_id != uid:
+                role = await collab_service.get_member_role(project_id, uid)
+                if role is None:
+                    await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                    return
+
         links = await service.get_project_federation_links(project_id)
         embed = discord.Embed(
             title=t("fed_list_title", lang, project_id=project_id),

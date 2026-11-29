@@ -49,6 +49,7 @@ async def _fetch_accessible_task_row(
     row = await db.afetchone(
         """SELECT t.task_id, t.task, t.owner_id, t.status, t.priority, t.deadline,
                   t.description, t.is_deleted, t.created_at, t.project_id, t.guild_id,
+                  COALESCE(t.is_private, FALSE) AS is_private,
                   c.name AS category_name
            FROM tasks t
            LEFT JOIN categories c ON t.category_id = c.category_id
@@ -61,6 +62,7 @@ async def _fetch_accessible_task_row(
     task_owner = str(row["owner_id"])
     t_proj_id = row.get("project_id") if hasattr(row, "get") else None
     t_guild_id = row.get("guild_id") if hasattr(row, "get") else None
+    is_private = bool(row.get("is_private")) if hasattr(row, "get") else False
     same_guild_admin = bool(
         is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
     )
@@ -71,20 +73,27 @@ async def _fetch_accessible_task_row(
         if not same_guild_admin and task_owner != user_id:
             try:
                 from collaboration import service as collab_service
-                can_view = await collab_service.check_project_permission(
-                    int(t_proj_id), user_id, "can_view_tasks", is_guild_admin=same_guild_admin
-                )
-                if not can_view:
+                if is_private:
                     proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
                     if proj.owner_id != user_id:
                         role = await collab_service.get_member_role(int(t_proj_id), user_id)
-                        if not role:
+                        if role != "lead":
                             return None
+                else:
+                    can_view = await collab_service.check_project_permission(
+                        int(t_proj_id), user_id, "can_view_tasks", is_guild_admin=same_guild_admin
+                    )
+                    if not can_view:
+                        proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                        if proj.owner_id != user_id:
+                            role = await collab_service.get_member_role(int(t_proj_id), user_id)
+                            if not role:
+                                return None
             except Exception as exc:
                 log.warning("Project permission check failed for task %d: %s", task_id, exc)
                 return None
     else:
-        if task_owner != user_id and not same_guild_admin:
+        if task_owner != user_id and (is_private or not same_guild_admin):
             return None
 
     return row
@@ -99,16 +108,25 @@ async def _can_edit_task(
     """Return True if user_id is permitted to edit/rollback this task."""
     t_proj_id = row.get("project_id") if hasattr(row, "get") else None
     t_guild_id = row.get("guild_id") if hasattr(row, "get") else None
+    is_private = bool(row.get("is_private")) if hasattr(row, "get") else False
     same_guild_admin = bool(
         is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
     )
-    if same_guild_admin or str(row["owner_id"]) == user_id:
+    if str(row["owner_id"]) == user_id:
+        return True
+    if same_guild_admin and (t_proj_id is not None or not is_private):
         return True
     if t_proj_id and t_guild_id:
         if guild_id and str(t_guild_id) != str(guild_id):
             return False
         try:
             from collaboration import service as collab_service
+            if is_private:
+                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                if proj.owner_id == user_id:
+                    return True
+                role = await collab_service.get_member_role(int(t_proj_id), user_id)
+                return role == "lead"
             if await collab_service.check_project_permission(
                 int(t_proj_id), user_id, "can_edit_tasks", is_guild_admin=same_guild_admin
             ):
@@ -269,7 +287,7 @@ def generate_interactive_html(
             if dt_obj:
                 if dt_obj.tzinfo is None:
                     dt_obj = pytz.utc.localize(dt_obj)
-                if not is_completed and dt_obj < now_utc:
+                if not is_completed and not is_cancelled and dt_obj < now_utc:
                     is_overdue = True
                     overdue_count += 1
                 dl_display = dt_obj.astimezone(user_tz).strftime("%d/%m/%Y %H:%M")
@@ -282,7 +300,10 @@ def generate_interactive_html(
         tasks_data.append({
             "id": tid,
             "name": tname,
-            "status": "completed" if is_completed else ("overdue" if is_overdue else "pending"),
+            "status": (
+                "completed" if is_completed
+                else ("cancelled" if is_cancelled else ("overdue" if is_overdue else "pending"))
+            ),
             "priority": tpriority,
             "deadline": dl_display,
             "is_overdue": is_overdue,

@@ -27,27 +27,55 @@ async def _sprint_autocomplete(
 ) -> list[app_commands.Choice[int]]:
     if not interaction.guild:
         return []
+    gid = str(interaction.guild.id)
+    uid = str(interaction.user.id)
+    is_admin = bool(
+        hasattr(interaction.user, "guild_permissions")
+        and interaction.user.guild_permissions.administrator
+    )
     ns = getattr(interaction, "namespace", None)
     proj_id = getattr(ns, "project_id", None) if ns else None
     try:
+        params: list[object] = [gid]
+        access_sql = ""
+        if not is_admin:
+            access_sql = """
+                AND (
+                    p.owner_id = $2
+                    OR EXISTS (
+                        SELECT 1 FROM project_members pm
+                        WHERE pm.project_id = s.project_id AND pm.user_id = $2
+                    )
+                )
+            """
+            params.append(uid)
+
         if proj_id is not None:
+            proj_idx = len(params) + 1
+            like_idx = len(params) + 2
+            params.extend([int(proj_id), f"%{current}%"])
             rows = await db.afetchall(
-                """SELECT s.sprint_id, s.name, s.status
-                   FROM sprints s
-                   JOIN projects p ON p.project_id = s.project_id
-                   WHERE s.project_id = $1 AND p.guild_id = $2
-                     AND (s.name ILIKE $3 OR CAST(s.sprint_id AS TEXT) ILIKE $3)
-                   ORDER BY s.sprint_id DESC LIMIT 25""",
-                (int(proj_id), str(interaction.guild.id), f"%{current}%"),
+                f"""SELECT s.sprint_id, s.name, s.status
+                    FROM sprints s
+                    JOIN projects p ON p.project_id = s.project_id
+                    WHERE p.guild_id = $1 AND s.project_id = ${proj_idx}
+                      {access_sql}
+                      AND (s.name ILIKE ${like_idx} OR CAST(s.sprint_id AS TEXT) ILIKE ${like_idx})
+                    ORDER BY s.sprint_id DESC LIMIT 25""",
+                tuple(params),
             )
         else:
+            like_idx = len(params) + 1
+            params.append(f"%{current}%")
             rows = await db.afetchall(
-                """SELECT s.sprint_id, s.name, s.status
-                   FROM sprints s
-                   JOIN projects p ON p.project_id = s.project_id
-                   WHERE p.guild_id = $1 AND (s.name ILIKE $2 OR CAST(s.sprint_id AS TEXT) ILIKE $2)
-                   ORDER BY s.sprint_id DESC LIMIT 25""",
-                (str(interaction.guild.id), f"%{current}%"),
+                f"""SELECT s.sprint_id, s.name, s.status
+                    FROM sprints s
+                    JOIN projects p ON p.project_id = s.project_id
+                    WHERE p.guild_id = $1
+                      {access_sql}
+                      AND (s.name ILIKE ${like_idx} OR CAST(s.sprint_id AS TEXT) ILIKE ${like_idx})
+                    ORDER BY s.sprint_id DESC LIMIT 25""",
+                tuple(params),
             )
         return [
             app_commands.Choice(

@@ -373,7 +373,7 @@ class AutomationCog(commands.Cog, name="Automation"):
 
         status_data = await engine.get_sla_status(project_id, include_private=is_priv)
         embed = build_sla_status_embed(proj.get("name", f"Project #{project_id}"), status_data)
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=is_priv)
 
     @sla.command(
         name="breaches",
@@ -412,9 +412,15 @@ class AutomationCog(commands.Cog, name="Automation"):
                     return
             include_private = is_priv
 
-        breaches = await engine.get_sla_breaches(guild_id, project_id, include_private=include_private)
+        breaches = await engine.get_sla_breaches(
+            guild_id,
+            project_id,
+            include_private=include_private,
+            actor_id=user_id,
+            is_guild_admin=_has_manage_guild(interaction),
+        )
         embed = build_sla_breaches_embed(breaches, interaction.guild.name if interaction.guild else "Direct Messages")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=include_private)
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -41,7 +41,7 @@ class DayPlannerCog(commands.Cog, name="DayPlanner"):
         break_mins: Optional[int] = 15,
     ) -> None:
         """Calculates and visualizes an ergonomic daily schedule for today's tasks."""
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
@@ -67,7 +67,7 @@ class DayPlannerCog(commands.Cog, name="DayPlanner"):
             lang=lang,
         )
 
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

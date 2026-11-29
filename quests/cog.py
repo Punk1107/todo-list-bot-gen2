@@ -100,17 +100,21 @@ class QuestsCog(commands.Cog, name="Quests"):
         lang = await get_user_lang(uid)
         guild_id = str(interaction.guild_id)
 
-        new_quest = await service.create_quest(
-            guild_id=guild_id,
-            creator_id=uid,
-            title=title,
-            target_tasks=target_tasks,
-            days=days or 7,
-            min_tasks_per_member=min_tasks or 3,
-            exp_reward=exp_reward or 500,
-            badge_reward=badge_reward or "Guild Raid Hero",
-            description=description,
-        )
+        try:
+            new_quest = await service.create_quest(
+                guild_id=guild_id,
+                creator_id=uid,
+                title=title,
+                target_tasks=target_tasks,
+                days=days or 7,
+                min_tasks_per_member=min_tasks or 3,
+                exp_reward=exp_reward or 500,
+                badge_reward=badge_reward or "Guild Raid Hero",
+                description=description,
+            )
+        except ValueError as val_err:
+            await interaction.response.send_message(f"❌ {val_err}", ephemeral=True)
+            return
 
         embed = build_quest_embed(new_quest, [], lang=lang)
         created_msg = t("quest_created_msg", lang, title=new_quest.title)

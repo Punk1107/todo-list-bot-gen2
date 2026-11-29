@@ -26,10 +26,14 @@ async def create_quest(
     description: Optional[str] = None,
 ) -> GuildQuest:
     """Creates a new guild-level co-op quest."""
+    clean_title = (title or "").strip()[:120]
+    if not clean_title:
+        raise ValueError("Quest title cannot be empty.")
     clean_target = max(1, int(target_tasks))
     clean_days = max(1, min(int(days), 60))
     clean_min = max(1, int(min_tasks_per_member))
-    clean_exp = max(50, int(exp_reward))
+    clean_exp = max(50, min(int(exp_reward), 5000))
+    clean_badge = (badge_reward or "Guild Raid Hero").strip()[:60] or "Guild Raid Hero"
 
     now = datetime.now(timezone.utc)
     end_date = now + timedelta(days=clean_days)
@@ -48,12 +52,12 @@ async def create_quest(
         (
             str(guild_id),
             str(creator_id),
-            title.strip(),
+            clean_title,
             description.strip() if description else None,
             clean_target,
             clean_min,
             clean_exp,
-            badge_reward.strip(),
+            clean_badge,
             now,
             end_date,
         ),
