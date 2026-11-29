@@ -305,6 +305,7 @@ async def test_dod_force_confirm_view_interaction():
     mock_interaction.response.is_done.return_value = True
 
     with (
+        patch("routine_workflows.views.db.afetchone", new=AsyncMock(return_value=None)),
         patch("routine_workflows.views.gamification_service.complete_personal_task", new=AsyncMock(return_value=["badge_done"])),
         patch.object(service.db, "alog_action", new=AsyncMock()),
     ):

@@ -86,14 +86,24 @@ def build_timesheet_embed(
 class TimesheetExportView(discord.ui.View):
     """View with button to export timesheet as CSV file."""
 
-    def __init__(self, timesheet: TimesheetSummary, user_name: str, lang: str = "th") -> None:
+    def __init__(
+        self,
+        timesheet: TimesheetSummary,
+        user_name: str,
+        lang: str = "th",
+        caller_id: Optional[str] = None,
+    ) -> None:
         super().__init__(timeout=180.0)
         self.timesheet = timesheet
         self.user_name = user_name
         self.lang = lang
+        self.caller_id = str(caller_id or timesheet.user_id)
 
     @discord.ui.button(label="📥 Export Timesheet CSV", style=discord.ButtonStyle.secondary, emoji="📊")
     async def export_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if str(interaction.user.id) != self.caller_id:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
         csv_data = service.export_timesheet_csv(self.timesheet)
         csv_bytes = csv_data.encode("utf-8-sig")
         file = discord.File(

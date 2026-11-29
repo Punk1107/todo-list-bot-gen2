@@ -95,6 +95,7 @@ class DocCreateModal(ui.Modal):
             content=t("doc_created_msg", self.lang, doc_id=doc.doc_id, slug=doc.slug or doc.doc_id),
             embed=viewer.make_embed(),
             view=viewer,
+            ephemeral=(self.task_id is not None),
         )
 
 
@@ -210,8 +211,37 @@ class DocViewerView(ui.View):
         )
         return embed
 
+    async def _verify_access(
+        self,
+        interaction: discord.Interaction,
+        *,
+        require_write: bool = False,
+    ) -> bool:
+        uid = str(interaction.user.id)
+        is_admin = _is_admin(interaction.user, interaction.guild)
+        if self.doc.project_id is not None or self.doc.task_id is not None:
+            try:
+                await doc_service._verify_scope_access(
+                    guild_id=self.guild_id,
+                    user_id=uid,
+                    project_id=self.doc.project_id,
+                    task_id=self.doc.task_id,
+                    require_write=require_write,
+                    is_guild_admin=is_admin,
+                )
+            except (doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
+                await interaction.response.send_message(t(str(exc), self.lang), ephemeral=True)
+                return False
+            return True
+        if require_write and self.doc.author_id != uid and not is_admin:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return False
+        return True
+
     @ui.button(label="◀", style=discord.ButtonStyle.secondary, row=0)
     async def prev_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_access(interaction, require_write=False):
+            return
         if self.page > 0:
             self.page -= 1
             self._sync_buttons()
@@ -219,6 +249,8 @@ class DocViewerView(ui.View):
 
     @ui.button(label="▶", style=discord.ButtonStyle.secondary, row=0)
     async def next_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_access(interaction, require_write=False):
+            return
         if self.page < len(self.pages) - 1:
             self.page += 1
             self._sync_buttons()
@@ -226,6 +258,8 @@ class DocViewerView(ui.View):
 
     @ui.button(label="✏️ Edit", style=discord.ButtonStyle.primary, row=0)
     async def edit_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_access(interaction, require_write=True):
+            return
         lang = await get_user_lang(str(interaction.user.id))
         is_admin = _is_admin(interaction.user, interaction.guild)
         if len(self.doc.content_markdown) > 4000:
@@ -236,6 +270,8 @@ class DocViewerView(ui.View):
 
     @ui.button(label="📥 Export .md", style=discord.ButtonStyle.secondary, row=0)
     async def export_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_access(interaction, require_write=False):
+            return
         md_header = f"# {self.doc.title}\n\n"
         payload = (md_header + self.doc.content_markdown).encode("utf-8")
         fname = f"{self.doc.slug or f'doc-{self.doc.doc_id}'}.md"

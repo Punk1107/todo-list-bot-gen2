@@ -33,6 +33,19 @@ log = logging.getLogger(__name__)
 # Embed builders
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _safe_hex_color(raw: Optional[str], default: int = 0x5865F2) -> int:
+    """Safely parse a '#RRGGBB' hex color string without raising ValueError."""
+    if not raw or not isinstance(raw, str):
+        return default
+    cleaned = raw.strip().lstrip("#")
+    if len(cleaned) != 6:
+        return default
+    try:
+        return int(cleaned, 16)
+    except ValueError:
+        return default
+
+
 def _progress_bar(pct: float, width: int = 14) -> str:
     filled = int(round(pct / 100 * width))
     bar = "▰" * filled + "▱" * (width - filled)
@@ -88,7 +101,21 @@ class ProjectSelectDropdown(ui.Select):
             return
         proj_id = int(proj_id_str)
         guild_id = str(interaction.guild_id) if interaction.guild_id else ""
+        actor_id = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         from collaboration import service
+        try:
+            proj = await service.get_project(proj_id, guild_id)
+        except Exception:
+            await interaction.response.send_message(
+                t("proj_not_found", self.lang, project_id=proj_id), ephemeral=True
+            )
+            return
+        if not is_admin and proj.owner_id != actor_id:
+            role = await service.get_member_role(proj_id, actor_id)
+            if role is None:
+                await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+                return
         try:
             stats = await service.get_project_stats(proj_id, guild_id)
         except Exception:
@@ -115,7 +142,7 @@ class ProjectListView(ui.View):
 
 def build_project_dashboard_embed(stats: ProjectStats, lang: str) -> discord.Embed:
     p = stats.project
-    color = int(p.color.lstrip("#"), 16) if p.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(p.color)
     embed = discord.Embed(
         title=f"{p.emoji} {p.name}",
         description=p.description or "",
@@ -151,7 +178,7 @@ def build_project_dashboard_embed(stats: ProjectStats, lang: str) -> discord.Emb
 def build_board_embed(board: BoardData, lang: str, column: str = "pending", swimlane: Optional[str] = None) -> discord.Embed:
     """Build Kanban board embed for a specific column, with WIP limit and optional swimlanes."""
     p = board.project
-    color = int(p.color.lstrip("#"), 16) if p.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(p.color)
 
     column_map = {
         "pending":     (board.pending,     "📋", t("proj_pending", lang)),
@@ -230,7 +257,7 @@ def build_board_embed(board: BoardData, lang: str, column: str = "pending", swim
 
 
 def build_activity_embed(activities: list[ProjectActivity], project: Project, lang: str) -> discord.Embed:
-    color = int(project.color.lstrip("#"), 16) if project.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(project.color)
     embed = discord.Embed(
         title=f"{project.emoji} {project.name} — 📜 {t('proj_activity_title', lang)}",
         color=color,
@@ -251,7 +278,7 @@ def build_activity_embed(activities: list[ProjectActivity], project: Project, la
 
 
 def build_members_embed(members: list[ProjectMember], project: Project, lang: str) -> discord.Embed:
-    color = int(project.color.lstrip("#"), 16) if project.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(project.color)
     embed = discord.Embed(
         title=f"{project.emoji} {project.name} — 👥 {t('proj_members_title', lang)}",
         color=color,
@@ -1872,7 +1899,7 @@ def build_project_permissions_embed(
     lang: str,
 ) -> discord.Embed:
     """Build embed displaying granular permissions for a role in a project."""
-    color = int(project.color.lstrip("#"), 16) if project.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(project.color)
     role_label = t(f"proj_role_{role}", lang) if role in ("lead", "member", "viewer") else role.capitalize()
     embed = discord.Embed(
         title=f"🛡️ {t('proj_perm_title', lang, project=project.name)}",

@@ -232,6 +232,38 @@ class DoDForceConfirmView(ui.View):
             await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
             return
 
+        guard_row = await db.afetchone(
+            """SELECT project_id, COALESCE(assignment_mode, 'first_wins') AS assignment_mode
+               FROM tasks WHERE task_id=$1 AND is_deleted=FALSE""",
+            (self.task_id,),
+        )
+        if guard_row is not None:
+            if guard_row.get("assignment_mode") == "all_signoff":
+                from assignments import service as assign_service
+                summary = await assign_service.get_assignment_summary(self.task_id)
+                other_pending = [u for u in summary.pending_user_ids if str(u) != self.user_id]
+                if other_pending or summary.role_ids:
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+            if guard_row.get("project_id") is not None:
+                blocker_row = await db.afetchone(
+                    """SELECT d.blocked_by_task_id, bt.task
+                       FROM project_task_dependencies d
+                       JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                       WHERE d.task_id=$1
+                         AND bt.is_deleted=FALSE
+                         AND bt.status != 'Completed'
+                       LIMIT 1""",
+                    (self.task_id,),
+                )
+                if blocker_row is not None:
+                    blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_row['task']}"
+                    await interaction.followup.send(
+                        t("proj_task_blocked", self.lang, blockers=blocker_label),
+                        ephemeral=True,
+                    )
+                    return
+
         completed = await gamification_service.complete_personal_task(
             self.task_id, self.user_id, allow_assigned=True
         )

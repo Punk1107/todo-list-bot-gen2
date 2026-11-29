@@ -286,8 +286,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             uid, period=period_key, guild_id=gid, viewer_id=caller_uid
         )
         embed = build_timesheet_embed(target_user.display_name, timesheet, lang=lang)
-        view = TimesheetExportView(timesheet, target_user.display_name, lang=lang)
-        await interaction.response.send_message(embed=embed, view=view)
+        view = TimesheetExportView(timesheet, target_user.display_name, lang=lang, caller_id=caller_uid)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /time estimation

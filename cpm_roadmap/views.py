@@ -155,13 +155,37 @@ def build_roadmap_embed(
 class GanttSwitchView(ui.View):
     """View allowing switching between ASCII Embed View and High-Res Pillow PNG."""
 
-    def __init__(self, cpm_result: CPMGraphResult, project_name: str) -> None:
+    def __init__(self, cpm_result: CPMGraphResult, project_name: str, lang: str = "th") -> None:
         super().__init__(timeout=300)
         self.cpm_result = cpm_result
         self.project_name = project_name
+        self.lang = lang
+
+    async def _verify_member(self, interaction: discord.Interaction) -> bool:
+        if not interaction.guild:
+            await interaction.response.send_message(t("proj_guild_only", self.lang), ephemeral=True)
+            return False
+        uid = str(interaction.user.id)
+        guild_id = str(interaction.guild.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(self.cpm_result.project_id, guild_id)
+        except collab_service.ProjectNotFound:
+            await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+            return False
+        if is_admin or proj.owner_id == uid:
+            return True
+        role = await collab_service.get_member_role(self.cpm_result.project_id, uid)
+        if role is None:
+            await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+            return False
+        return True
 
     @ui.button(label="🖼️ High-Res PNG Chart", style=discord.ButtonStyle.primary, row=0)
     async def btn_png(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_member(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             buf = gantt_renderer.render_png_gantt(self.cpm_result, self.project_name)
@@ -180,6 +204,8 @@ class GanttSwitchView(ui.View):
 
     @ui.button(label="🕸️ View Critical Path", style=discord.ButtonStyle.secondary, row=0)
     async def btn_cpm(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_member(interaction):
+            return
         embed = build_cpm_embed(self.cpm_result, self.project_name)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -210,6 +236,29 @@ class MilestoneCreateModal(ui.Modal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         title = self.title_input.value.strip()
         date_str = self.date_input.value.strip()
+
+        if not title:
+            await interaction.response.send_message("❌ ชื่อ Milestone ห้ามเป็นค่าว่าง / Milestone title cannot be empty.", ephemeral=True)
+            return
+
+        if not interaction.guild:
+            await interaction.response.send_message(t("proj_guild_only", self.lang), ephemeral=True)
+            return
+
+        uid = str(interaction.user.id)
+        guild_id = str(interaction.guild.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(self.project_id, guild_id)
+        except collab_service.ProjectNotFound:
+            await interaction.response.send_message(t("proj_not_found", self.lang, project_id=self.project_id), ephemeral=True)
+            return
+        if not is_admin and proj.owner_id != uid:
+            role = await collab_service.get_member_role(self.project_id, uid)
+            if role not in ("owner", "lead", "member"):
+                await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+                return
 
         try:
             target_dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)

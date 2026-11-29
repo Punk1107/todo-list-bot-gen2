@@ -199,7 +199,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         guild_id = str(interaction.guild.id)
         try:
@@ -214,7 +214,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         embed = build_board_embed(board, lang, "pending", swimlane=swimlane)
         view  = ProjectBoardView(project_id, guild_id, lang, interaction.user, board)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         view._message = await interaction.original_response()
 
     # ─────────────────────────────────────────────────────────────────────────
