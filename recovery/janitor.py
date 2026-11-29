@@ -154,18 +154,16 @@ async def archive_completed_tasks(
 
 async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
     """Aggregate raw `audit_log` rows older than `days` into `audit_log_summary`."""
-    from datetime import datetime, timedelta, timezone
     safe_days = max(1, int(days))
-    cutoff = datetime.now(timezone.utc) - timedelta(days=safe_days)
+    cutoff_sql = f"(CURRENT_TIMESTAMP - INTERVAL '{safe_days} days')::timestamp"
     grouped = await db.afetchall(
-        """SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
+        f"""SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
                   action,
                   COUNT(*) AS event_count,
                   COUNT(DISTINCT user_id) AS unique_users
            FROM audit_log
-           WHERE created_at < $1
+           WHERE created_at < {cutoff_sql}
            GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action""",
-        (cutoff,),
     )
     rows = list(grouped or [])
     total_events = sum(int(r["event_count"] or 0) for r in rows)
@@ -184,8 +182,7 @@ async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
         )
 
     await db.aexecute(
-        "DELETE FROM audit_log WHERE created_at < $1",
-        (cutoff,),
+        f"DELETE FROM audit_log WHERE created_at < {cutoff_sql}",
     )
     db.query_cache.invalidate_tables(["audit_log", "audit_log_summary"])
     log.info("Janitor compacted %d audit log rows older than %d days", total_events, safe_days)
@@ -248,4 +245,3 @@ async def run_janitor_cycle(
         compacted_audit_logs=compacted,
         dry_run=dry_run,
     )
-

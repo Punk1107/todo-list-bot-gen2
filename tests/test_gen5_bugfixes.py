@@ -3215,6 +3215,32 @@ class TestRound10SystemWideBugfixes:
     """Regression tests for Round 10 system-wide bugfixes across all 8 categories."""
 
     @pytest.mark.asyncio
+    async def test_janitor_audit_cutoff_uses_database_timestamp_type(self) -> None:
+        from recovery.janitor import compact_old_audit_logs
+
+        grouped_rows = [{
+            "period_month": "2026-01",
+            "action": "task_completed",
+            "event_count": 2,
+            "unique_users": 1,
+        }]
+        with (
+            patch("recovery.janitor.db.afetchall", new=AsyncMock(return_value=grouped_rows)) as mock_fetch,
+            patch("recovery.janitor.db.aexecute", new=AsyncMock()) as mock_execute,
+            patch("recovery.janitor.db.query_cache.invalidate_tables") as mock_invalidate,
+        ):
+            assert await compact_old_audit_logs(days=180) == 2
+
+        select_sql = mock_fetch.await_args.args[0]
+        delete_sql = mock_execute.await_args_list[-1].args[0]
+        expected_cutoff = "(CURRENT_TIMESTAMP - INTERVAL '180 days')::timestamp"
+        assert expected_cutoff in select_sql
+        assert expected_cutoff in delete_sql
+        assert len(mock_fetch.await_args.args) == 1
+        assert len(mock_execute.await_args_list[-1].args) == 1
+        mock_invalidate.assert_called_once_with(["audit_log", "audit_log_summary"])
+
+    @pytest.mark.asyncio
     async def test_db_write_cache_bypass_ensure_user_no_poison_and_rls_sql(self) -> None:
         from pathlib import Path
         from core.database import _is_heartbeat_only_sql, _is_write_sql
