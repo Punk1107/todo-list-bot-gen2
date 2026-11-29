@@ -68,7 +68,7 @@ def _make_project_task(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_default_role_permissions():
-    assert len(PROJECT_PERMISSIONS) == 5
+    assert len(PROJECT_PERMISSIONS) == 6
     for perm in PROJECT_PERMISSIONS:
         # Lead has full access
         assert DEFAULT_ROLE_PERMISSIONS["lead"][perm] is True
@@ -77,10 +77,12 @@ def test_default_role_permissions():
 
     # Member default permissions
     assert DEFAULT_ROLE_PERMISSIONS["member"]["can_create_tasks"] is True
+    assert DEFAULT_ROLE_PERMISSIONS["member"]["can_edit_tasks"] is True
     assert DEFAULT_ROLE_PERMISSIONS["member"]["can_change_deadline"] is True
     assert DEFAULT_ROLE_PERMISSIONS["member"]["can_assign_tasks"] is True
     assert DEFAULT_ROLE_PERMISSIONS["member"]["can_delete_tasks"] is False
     assert DEFAULT_ROLE_PERMISSIONS["member"]["can_manage_dependencies"] is True
+    assert DEFAULT_ROLE_PERMISSIONS["viewer"]["can_edit_tasks"] is False
 
 
 @pytest.mark.asyncio
@@ -113,10 +115,31 @@ async def test_get_project_role_permissions_with_db_override():
 
 @pytest.mark.asyncio
 async def test_check_project_permission_admin_and_owner():
-    # Guild admin always True
-    assert await collab_service.check_project_permission(
-        project_id=10, user_id="u_admin", permission="can_delete_tasks", is_guild_admin=True
-    ) is True
+    # Admin bypass requires explicit same-guild context.
+    with (
+        patch.object(collab_service.db, "fetchone", new=AsyncMock(return_value={"guild_id": "g1"})),
+        patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+    ):
+        assert await collab_service.check_project_permission(
+            project_id=10,
+            user_id="u_admin",
+            permission="can_delete_tasks",
+            is_guild_admin=True,
+            caller_guild_id="g1",
+        ) is True
+        assert await collab_service.check_project_permission(
+            project_id=10,
+            user_id="u_admin",
+            permission="can_delete_tasks",
+            is_guild_admin=True,
+            caller_guild_id="partner-guild",
+        ) is False
+        assert await collab_service.check_project_permission(
+            project_id=10,
+            user_id="u_admin",
+            permission="can_delete_tasks",
+            is_guild_admin=True,
+        ) is False
 
     # Project owner always True
     with patch.object(collab_service.db, "fetchone", new=AsyncMock(return_value={"owner_id": "u_owner"})):

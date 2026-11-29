@@ -53,7 +53,13 @@ class ChangelogPreviewView(ui.View):
         from collaboration import service as collab_service
         try:
             proj = await collab_service.get_project(self.changelog.project_id, self.changelog.guild_id)
-            await collab_service.require_role(proj, uid, "member", is_guild_admin=is_admin)
+            await collab_service.require_role(
+                proj,
+                uid,
+                "member",
+                is_guild_admin=is_admin,
+                caller_guild_id=str(interaction.guild.id),
+            )
         except collab_service.ProjectPermissionError:
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
@@ -108,4 +114,3 @@ class ChangelogPreviewView(ui.View):
             file=discord.File(io.BytesIO(md_bytes), filename="CHANGELOG.md"),
             ephemeral=True,
         )
-

@@ -1681,6 +1681,8 @@ class TestRound6SystemWideBugfixes:
 
     @pytest.mark.asyncio
     async def test_custom_fields_honors_permission_revocation_and_hides_private_tasks(self) -> None:
+        from types import SimpleNamespace
+        from collaboration import service as collab_service
         from custom_fields import service as cf_service
         from custom_fields.models import CustomFieldType, ProjectCustomField
 
@@ -1697,7 +1699,10 @@ class TestRound6SystemWideBugfixes:
         }
         with (
             patch.object(cf_service.db, "afetchone", new=AsyncMock(return_value=task_row)),
-            patch("collaboration.service.check_project_permission", new=AsyncMock(return_value=False)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(
+                project_id=4, guild_id="g1", owner_id="owner_1",
+            ))),
+            patch("collaboration.service.require_project_permission", side_effect=collab_service.ProjectPermissionError("can_edit_tasks")),
         ):
             with pytest.raises(cf_service.CustomFieldAccessDenied):
                 await cf_service._fetch_task_for_field_write(50, "g1", actor_id="member_2", is_guild_admin=False)
@@ -3214,6 +3219,30 @@ class TestRound9SystemWideBugfixes:
 class TestRound10SystemWideBugfixes:
     """Regression tests for Round 10 system-wide bugfixes across all 8 categories."""
 
+    def test_postgres_config_reads_documented_environment_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from core.config import DatabaseConfig
+
+        values = {
+            "SUPABASE_HOST": "db.example.test",
+            "SUPABASE_PORT": "6543",
+            "SUPABASE_DB": "appdb",
+            "SUPABASE_USER": "app_user",
+            "SUPABASE_PASSWORD": "safe-placeholder",
+        }
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+
+        db_config = DatabaseConfig.from_env()
+        assert db_config.host == values["SUPABASE_HOST"]
+        assert db_config.port == 6543
+        assert db_config.database == values["SUPABASE_DB"]
+        assert db_config.user == values["SUPABASE_USER"]
+        assert db_config.password == values["SUPABASE_PASSWORD"]
+
+        monkeypatch.setenv("SUPABASE_PASSWORD", "")
+        with pytest.raises(SystemExit):
+            DatabaseConfig.from_env()
+
     @pytest.mark.asyncio
     async def test_janitor_audit_cutoff_uses_database_timestamp_type(self) -> None:
         from recovery.janitor import compact_old_audit_logs
@@ -3358,6 +3387,7 @@ class TestRound10SystemWideBugfixes:
             patch("custom_fields.service.db.afetchone", new=AsyncMock(return_value=shared_row)),
             patch("collaboration.service.get_project", new=AsyncMock(return_value=proj)),
             patch("collaboration.service.get_member_role", new=AsyncMock(return_value="member")),
+            patch("collaboration.service.check_project_permission", new=AsyncMock(return_value=True)),
         ):
             fetched = await cf_service._fetch_task_for_field_write(10, "HOME_GUILD", "member_2")
             assert fetched["task_id"] == 10
@@ -3590,7 +3620,7 @@ class TestRound10SystemWideBugfixes:
             sched = await optimize_day_schedule("u1", "UTC", start_time="10:30", end_time="15:00", focus_mins=120, break_mins=15)
             assert sched.blocks[0].start_str == "10:30"
             assert sched.blocks[0].end_str == "12:00"
-            assert sched.blocks[0].block_type == "DEEP_WORK"
+            assert sched.blocks[0].block_type == "FOCUS"
 
         # 5. build_standup_digest_embed truncates long entries <= 1024 and caps fields <= 25
         entries = [

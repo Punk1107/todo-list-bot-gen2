@@ -26,7 +26,7 @@ class TimeBlock:
     """Represents a scheduled block of time in the user's day."""
     start_str: str          # e.g. "09:00"
     end_str: str            # e.g. "09:45"
-    block_type: str         # "DEEP_WORK", "BREAK", "LUNCH", "BUFFER"
+    block_type: str         # "FOCUS", "BREAK", "LUNCH", "BUFFER"
     task_id: Optional[int] = None
     task_title: Optional[str] = None
     priority: Optional[int] = None
@@ -217,7 +217,7 @@ async def optimize_day_schedule(
                 TimeBlock(
                     start_str=_mins_to_str(curr),
                     end_str=_mins_to_str(curr + f_dur),
-                    block_type="DEEP_WORK",
+                    block_type="FOCUS",
                     task_id=task_item.task_id,
                     task_title=task_item.task,
                     priority=task_item.priority,
@@ -232,7 +232,7 @@ async def optimize_day_schedule(
                 TimeBlock(
                     start_str=_mins_to_str(curr),
                     end_str=_mins_to_str(curr + f_dur),
-                    block_type="DEEP_WORK",
+                    block_type="FOCUS",
                     task_title="🎯 จัดการงานย่อยและวางแผนล่วงหน้า / Open Focus & Deep Work",
                     is_break=False,
                     duration_mins=f_dur,

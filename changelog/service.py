@@ -311,7 +311,9 @@ async def set_release_channel(
 
     proj = await collab_service.get_project(project_id, guild_id)
     try:
-        await collab_service.require_role(proj, actor_id, "lead", is_guild_admin=is_guild_admin)
+        await collab_service.require_role(
+            proj, actor_id, "lead", is_guild_admin=is_guild_admin, caller_guild_id=guild_id
+        )
     except collab_service.ProjectPermissionError:
         raise ChangelogError("proj_no_permission")
 
@@ -354,4 +356,3 @@ async def resolve_releases_channel(
         if isinstance(ch, discord.TextChannel):
             return ch
     return None
-

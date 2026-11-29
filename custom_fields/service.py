@@ -123,7 +123,9 @@ async def create_field_definition(
 
     project = await collab_service.get_project(project_id, guild_id)
     try:
-        await collab_service.require_role(project, actor_id, "lead", is_guild_admin=is_guild_admin)
+        await collab_service.require_role(
+            project, actor_id, "lead", is_guild_admin=is_guild_admin, caller_guild_id=guild_id
+        )
     except collab_service.ProjectPermissionError:
         raise CustomFieldAccessDenied("proj_no_permission")
 
@@ -204,7 +206,9 @@ async def delete_field_definition(
 
     project = await collab_service.get_project(project_id, guild_id)
     try:
-        await collab_service.require_role(project, actor_id, "lead", is_guild_admin=is_guild_admin)
+        await collab_service.require_role(
+            project, actor_id, "lead", is_guild_admin=is_guild_admin, caller_guild_id=guild_id
+        )
     except collab_service.ProjectPermissionError:
         raise CustomFieldAccessDenied("proj_no_permission")
 
@@ -260,8 +264,10 @@ async def _fetch_task_for_field_write(
             if proj.owner_id != actor_id and role != "lead":
                 raise CustomFieldAccessDenied("proj_no_permission")
         try:
-            await collab_service.require_role(
-                proj, actor_id, "member", is_guild_admin=is_guild_admin, caller_guild_id=guild_id
+            await collab_service.require_project_permission(
+                proj, actor_id, "can_edit_tasks",
+                is_guild_admin=is_guild_admin,
+                caller_guild_id=guild_id,
             )
         except collab_service.ProjectPermissionError:
             raise CustomFieldAccessDenied("proj_no_permission")

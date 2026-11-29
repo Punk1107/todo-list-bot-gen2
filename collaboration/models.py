@@ -240,6 +240,7 @@ class ProjectTask:
 
 PROJECT_PERMISSIONS = (
     "can_create_tasks",
+    "can_edit_tasks",
     "can_change_deadline",
     "can_assign_tasks",
     "can_delete_tasks",
@@ -249,6 +250,7 @@ PROJECT_PERMISSIONS = (
 DEFAULT_ROLE_PERMISSIONS: dict[str, dict[str, bool]] = {
     "lead": {
         "can_create_tasks": True,
+        "can_edit_tasks": True,
         "can_change_deadline": True,
         "can_assign_tasks": True,
         "can_delete_tasks": True,
@@ -256,6 +258,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, dict[str, bool]] = {
     },
     "member": {
         "can_create_tasks": True,
+        "can_edit_tasks": True,
         "can_change_deadline": True,
         "can_assign_tasks": True,
         "can_delete_tasks": False,
@@ -263,6 +266,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, dict[str, bool]] = {
     },
     "viewer": {
         "can_create_tasks": False,
+        "can_edit_tasks": False,
         "can_change_deadline": False,
         "can_assign_tasks": False,
         "can_delete_tasks": False,

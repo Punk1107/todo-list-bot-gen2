@@ -56,10 +56,13 @@ async def _require_manage_permission(
         except collab_service.ProjectNotFound:
             raise AssignmentPermissionError("You do not have permission to manage assignees for this task.")
         if (
-            is_guild_admin
-            or project.owner_id == str(actor_id)
+            project.owner_id == str(actor_id)
             or await collab_service.check_project_permission(
-                int(proj_id), str(actor_id), "can_assign_tasks", is_guild_admin=is_guild_admin
+                int(proj_id),
+                str(actor_id),
+                "can_assign_tasks",
+                is_guild_admin=is_guild_admin,
+                caller_guild_id=str(guild_id),
             )
         ):
             return

@@ -1397,7 +1397,9 @@ class TaskDiscussionView(ui.View):
         reserved = False
         try:
             project = await service.get_project(self.project_id, self.guild_id)
-            await service.require_role(project, actor_id, "member", is_admin)
+            await service.require_role(
+                project, actor_id, "member", is_admin, caller_guild_id=self.guild_id
+            )
             task = await service.get_project_task(
                 self.selected_task_id, self.project_id, self.guild_id
             )

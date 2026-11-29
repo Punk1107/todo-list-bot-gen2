@@ -81,7 +81,11 @@ async def _fetch_accessible_task_row(
                             return None
                 else:
                     can_view = await collab_service.check_project_permission(
-                        int(t_proj_id), user_id, "can_view_tasks", is_guild_admin=same_guild_admin
+                        int(t_proj_id),
+                        user_id,
+                        "can_view_tasks",
+                        is_guild_admin=same_guild_admin,
+                        caller_guild_id=str(guild_id) if guild_id is not None else None,
                     )
                     if not can_view:
                         proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
@@ -128,7 +132,11 @@ async def _can_edit_task(
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
                 return role == "lead"
             if await collab_service.check_project_permission(
-                int(t_proj_id), user_id, "can_edit_tasks", is_guild_admin=same_guild_admin
+                int(t_proj_id),
+                user_id,
+                "can_edit_tasks",
+                is_guild_admin=same_guild_admin,
+                caller_guild_id=str(guild_id) if guild_id is not None else None,
             ):
                 return True
             proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))

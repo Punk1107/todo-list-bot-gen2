@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytz
@@ -59,6 +60,52 @@ async def test_bot_close_idempotent():
 
         assert mock_super_close.call_count == 1
         assert mock_db_close.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_bot_close_stops_cogs_and_clients_before_database():
+    """Keep the database available until cog loops and external clients stop."""
+    events = []
+
+    bot_inst = TodoBot.__new__(TodoBot)
+    bot_inst._is_closing = False
+    bot_inst._alert_dispatcher = None
+    bot_inst._webserver_runner = SimpleNamespace(
+        cleanup=AsyncMock(side_effect=lambda: events.append("webserver"))
+    )
+
+    with (
+        patch("main.config", SimpleNamespace(monitoring=SimpleNamespace(enabled=False))),
+        patch(
+            "discord.ext.commands.Bot.close",
+            new=AsyncMock(side_effect=lambda: events.append("cogs")),
+        ),
+        patch("realtime.service.stop_realtime", new=AsyncMock(side_effect=lambda: events.append("realtime"))),
+        patch("storage.service.close_client", new=AsyncMock(side_effect=lambda: events.append("storage"))),
+        patch("analytics.cog.close_client", new=AsyncMock(side_effect=lambda: events.append("analytics"))),
+        patch("core.database.db.close", new=AsyncMock(side_effect=lambda: events.append("database"))),
+    ):
+        await bot_inst.close()
+
+    assert events == ["cogs", "realtime", "storage", "analytics", "webserver", "database"]
+
+
+@pytest.mark.asyncio
+async def test_setup_hook_aborts_before_database_if_core_cog_fails():
+    """A missing required cog must not leave the bot starting without core features."""
+    bot_inst = TodoBot.__new__(TodoBot)
+
+    async def load_extension(cog):
+        if cog == "handlers.tasks_cog":
+            raise RuntimeError("core cog failed")
+
+    bot_inst.load_extension = AsyncMock(side_effect=load_extension)
+
+    with patch("core.database.db.initialize", new=AsyncMock()) as initialize:
+        with pytest.raises(RuntimeError, match="handlers.tasks_cog"):
+            await bot_inst.setup_hook()
+
+    initialize.assert_not_awaited()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
