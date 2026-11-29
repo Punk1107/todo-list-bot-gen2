@@ -59,7 +59,9 @@ class FocusCog(commands.Cog, name="Focus"):
                 async with conn.transaction():
                     task = await conn.fetchrow(
                         """SELECT task FROM tasks
-                           WHERE task_id=$1 AND owner_id=$2 AND status='Pending' AND is_deleted=FALSE""",
+                           WHERE task_id=$1 AND owner_id=$2
+                             AND status IN ('Pending', 'In_Progress')
+                             AND is_deleted=FALSE""",
                         task_id, uid,
                     )
                     if task is None:
@@ -186,15 +188,18 @@ class FocusCog(commands.Cog, name="Focus"):
 
     @tasks.loop(seconds=15)
     async def session_loop(self) -> None:
-        now = datetime.now(timezone.utc)
-        due = await db.afetchall(
-            """SELECT session_id FROM focus_sessions
-               WHERE status='active'
-                 AND (phase_ends_at <= $1 OR notification_pending=TRUE)""",
-            (now,),
-        )
-        for due_row in due:
-            await self._advance_or_notify(due_row["session_id"], now)
+        try:
+            now = datetime.now(timezone.utc)
+            due = await db.afetchall(
+                """SELECT session_id FROM focus_sessions
+                   WHERE status='active'
+                     AND (phase_ends_at <= $1 OR notification_pending=TRUE)""",
+                (now,),
+            )
+            for due_row in due or []:
+                await self._advance_or_notify(due_row["session_id"], now)
+        except Exception as exc:
+            log.error("Unexpected error in focus session_loop: %s", exc, exc_info=True)
 
     @session_loop.before_loop
     async def before_session_loop(self) -> None:
@@ -461,59 +466,67 @@ class FocusCog(commands.Cog, name="Focus"):
     @tasks.loop(seconds=20)
     async def voice_room_loop(self) -> None:
         """Periodic loop to advance active Focus Room phases and update channel statuses."""
-        now = datetime.now(timezone.utc)
-        rooms = await voice_service.get_all_active_voice_rooms()
-        for r in rooms:
-            cid = r["channel_id"]
-            phase = r["current_phase"]
-            if phase == "idle":
-                continue
+        try:
+            now = datetime.now(timezone.utc)
+            rooms = await voice_service.get_all_active_voice_rooms()
+        except Exception as exc:
+            log.error("Unexpected error fetching active voice rooms: %s", exc, exc_info=True)
+            return
 
-            channel = self.bot.get_channel(int(cid))
-            if not isinstance(channel, discord.VoiceChannel):
-                continue
+        for r in rooms or []:
+            try:
+                cid = str(r.get("channel_id") or "").strip()
+                phase = r.get("current_phase")
+                if phase == "idle" or not cid.isdigit():
+                    continue
 
-            non_bot_count = len([m for m in channel.members if not m.bot])
-            if non_bot_count == 0:
-                await voice_service.reset_room_to_idle(cid)
-                await voice_service.update_voice_channel_status(channel, None)
-                continue
+                channel = self.bot.get_channel(int(cid))
+                if not isinstance(channel, discord.VoiceChannel):
+                    continue
 
-            ends_at = r.get("phase_ends_at")
-            if not ends_at:
-                continue
-            if isinstance(ends_at, str):
-                ends_at = datetime.fromisoformat(ends_at)
-            if ends_at.tzinfo is None:
-                ends_at = ends_at.replace(tzinfo=timezone.utc)
+                non_bot_count = len([m for m in channel.members if not m.bot])
+                if non_bot_count == 0:
+                    await voice_service.reset_room_to_idle(cid)
+                    await voice_service.update_voice_channel_status(channel, None)
+                    continue
 
-            # Check if current phase has ended
-            if ends_at <= now:
-                if phase == "work":
-                    # Transition to Break
-                    bm = r["break_minutes"]
-                    next_ends = now + timedelta(minutes=bm)
-                    await voice_service.update_room_phase(cid, "break", r["current_round"], next_ends)
-                    await voice_service.update_voice_channel_status(channel, f"☕ Break Time ({bm} นาที)")
-                    if r.get("chime_enabled", True):
-                        asyncio.create_task(voice_service.play_chime_in_voice(channel, "break"))
+                ends_at = r.get("phase_ends_at")
+                if not ends_at:
+                    continue
+                if isinstance(ends_at, str):
+                    ends_at = datetime.fromisoformat(ends_at)
+                if ends_at.tzinfo is None:
+                    ends_at = ends_at.replace(tzinfo=timezone.utc)
+
+                # Check if current phase has ended
+                if ends_at <= now:
+                    if phase == "work":
+                        # Transition to Break
+                        bm = r["break_minutes"]
+                        next_ends = now + timedelta(minutes=bm)
+                        await voice_service.update_room_phase(cid, "break", r["current_round"], next_ends)
+                        await voice_service.update_voice_channel_status(channel, f"☕ Break Time ({bm} นาที)")
+                        if r.get("chime_enabled", True):
+                            asyncio.create_task(voice_service.play_chime_in_voice(channel, "break"))
+                    else:
+                        # Transition to next Work Round
+                        next_round = r["current_round"] + 1
+                        wm = r["work_minutes"]
+                        next_ends = now + timedelta(minutes=wm)
+                        await voice_service.update_room_phase(cid, "work", next_round, next_ends)
+                        await voice_service.update_voice_channel_status(channel, f"🍅 Focus Round {next_round} (เหลืออีก {wm} นาที)")
+                        if r.get("chime_enabled", True):
+                            asyncio.create_task(voice_service.play_chime_in_voice(channel, "work"))
                 else:
-                    # Transition to next Work Round
-                    next_round = r["current_round"] + 1
-                    wm = r["work_minutes"]
-                    next_ends = now + timedelta(minutes=wm)
-                    await voice_service.update_room_phase(cid, "work", next_round, next_ends)
-                    await voice_service.update_voice_channel_status(channel, f"🍅 Focus Round {next_round} (เหลืออีก {wm} นาที)")
-                    if r.get("chime_enabled", True):
-                        asyncio.create_task(voice_service.play_chime_in_voice(channel, "work"))
-            else:
-                # Update remaining minutes
-                rem_mins = max(1, int((ends_at - now).total_seconds() // 60))
-                if phase == "work":
-                    status_str = f"🍅 Focus Round {r['current_round']} (เหลืออีก {rem_mins} นาที)"
-                else:
-                    status_str = f"☕ Break Time (เหลืออีก {rem_mins} นาที)"
-                await voice_service.update_voice_channel_status(channel, status_str)
+                    # Update remaining minutes
+                    rem_mins = max(1, int((ends_at - now).total_seconds() // 60))
+                    if phase == "work":
+                        status_str = f"🍅 Focus Round {r['current_round']} (เหลืออีก {rem_mins} นาที)"
+                    else:
+                        status_str = f"☕ Break Time (เหลืออีก {rem_mins} นาที)"
+                    await voice_service.update_voice_channel_status(channel, status_str)
+            except Exception as room_exc:
+                log.error("Error advancing voice focus room %s: %s", r.get("channel_id"), room_exc, exc_info=True)
 
     @voice_room_loop.before_loop
     async def before_voice_room_loop(self) -> None:

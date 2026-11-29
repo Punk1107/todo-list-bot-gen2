@@ -32,8 +32,10 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         """Process incoming emoji reactions for task capture or quick completion."""
-        # 1. Ignore bot's own reactions
+        # 1. Ignore bot reactions (own or other bots)
         if self.bot.user and payload.user_id == self.bot.user.id:
+            return
+        if getattr(getattr(payload, "member", None), "bot", False):
             return
 
         emoji_str = str(payload.emoji.name)
@@ -147,21 +149,42 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
             return
 
         task_id = int(match.group(1))
-        # Update task status to completed only if actor is owner or assigned
+        guild_id_raw = getattr(payload, "guild_id", None)
+        guild_clause = ""
+        params: tuple = (task_id, user_id)
+        if isinstance(guild_id_raw, int):
+            guild_clause = "AND (guild_id IS NULL OR guild_id = $3)"
+            params = (task_id, user_id, str(guild_id_raw))
+
+        # Update task status to completed only if actor is owner or assigned,
+        # and task does not have pending DoD checklists, collective all_signoff, or active blockers.
         res = await db.execute(
-            """
+            f"""
             UPDATE tasks
             SET status = 'Completed', completed_at = NOW()
             WHERE task_id = $1
               AND is_deleted = FALSE
               AND status IN ('Pending', 'In_Progress')
+              {guild_clause}
+              AND COALESCE(assignment_mode, 'first_wins') != 'all_signoff'
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_checklists tc
+                  WHERE tc.task_id = tasks.task_id AND tc.is_done = FALSE
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM project_task_dependencies d
+                  JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                  WHERE d.task_id = tasks.task_id
+                    AND bt.is_deleted = FALSE
+                    AND bt.status != 'Completed'
+              )
               AND (
                   owner_id = $2
                   OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = tasks.task_id AND ta.user_id = $2)
                   OR EXISTS (SELECT 1 FROM task_assignments ta2 WHERE ta2.task_id = tasks.task_id AND ta2.user_id = $2)
               )
             """,
-            (task_id, user_id),
+            params,
         )
         if res and "UPDATE 1" in res:
             db.invalidate_stats(user_id)

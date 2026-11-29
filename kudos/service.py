@@ -52,22 +52,35 @@ async def send_kudos(
     if sent_count >= DAILY_KUDOS_LIMIT:
         raise ValueError(f"Daily kudos limit reached ({DAILY_KUDOS_LIMIT}/day). Please send more tomorrow!")
 
-    # Verify task if provided (block soft-deleted or unrelated guild/private tasks)
+    # Verify task if provided (block soft-deleted, private, or non-member project tasks)
     task_title: Optional[str] = None
     if task_id:
         t_row = await db.fetchone(
-            "SELECT task, owner_id, guild_id, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id = $1 AND is_deleted = FALSE",
+            """SELECT task, owner_id, guild_id, project_id, COALESCE(is_private, FALSE) AS is_private
+               FROM tasks WHERE task_id = $1 AND is_deleted = FALSE""",
             (int(task_id),),
         )
         if t_row:
             t_gid = t_row.get("guild_id") if hasattr(t_row, "get") else None
             t_owner = t_row.get("owner_id") if hasattr(t_row, "get") else None
+            t_proj = t_row.get("project_id") if hasattr(t_row, "get") else None
             t_private = bool(t_row.get("is_private")) if hasattr(t_row, "get") else False
-            if t_private and t_owner is not None and str(t_owner) != f_uid:
-                raise ValueError("Cannot attach a private task belonging to another user.")
+            if t_private:
+                raise ValueError("Cannot attach a private task to public kudos.")
             if t_gid is None and t_owner is not None and str(t_owner) != f_uid:
                 raise ValueError("Cannot attach a personal DM task belonging to another user.")
-            if (
+            if t_proj is not None and str(t_owner or "") != f_uid:
+                from collaboration import service as collab_service
+                try:
+                    proj = await collab_service.get_project(int(t_proj), str(guild_id))
+                except collab_service.ProjectNotFound:
+                    task_id = None
+                    proj = None
+                if proj is not None and proj.owner_id != f_uid:
+                    role = await collab_service.get_member_role(int(t_proj), f_uid)
+                    if role is None:
+                        raise ValueError("Cannot attach a task from a project you are not a member of.")
+            if task_id is not None and (
                 (t_gid is None and t_owner is None)
                 or str(t_gid or "") == str(guild_id)
                 or str(t_owner or "") == f_uid

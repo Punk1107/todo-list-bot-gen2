@@ -103,14 +103,15 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
                 t("err_suspicious", lang), ephemeral=True)
             return
 
-        await interaction.response.defer()
-
-        # Determine scope
+        # Determine scope before defer so personal results stay private in guild channels
         guild_id_val: Optional[str] = None
         owner_id_val: Optional[str] = None
         scope_val = scope.value if scope else "personal"
+        is_personal = (scope_val != "guild" or interaction.guild is None)
 
-        if scope_val == "guild" and interaction.guild:
+        await interaction.response.defer(ephemeral=is_personal)
+
+        if not is_personal and interaction.guild:
             guild_id_val = str(interaction.guild.id)
             scope_label  = t("recommend_scope_guild", lang)
         else:
@@ -169,7 +170,7 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
             active_filters=active_filters,
         )
 
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=is_personal)
         view._message = await interaction.original_response()
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -208,16 +209,18 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
         lang    = await get_user_lang(uid)
         tz_name = await get_user_timezone(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer()
+
+        # Determine scope before defer so personal recommendations stay private in guild channels
+        guild_id_val: Optional[str] = None
+        scope_val = scope.value if scope else "personal"
+        is_personal = (scope_val != "guild" or interaction.guild is None)
+
+        await interaction.response.defer(ephemeral=is_personal)
 
         # Clamp limit
         limit = max(1, min(limit, 10))
 
-        # Determine scope
-        guild_id_val: Optional[str] = None
-        scope_val = scope.value if scope else "personal"
-
-        if scope_val == "guild" and interaction.guild:
+        if not is_personal and interaction.guild:
             guild_id_val = str(interaction.guild.id)
             scope_label  = t("recommend_scope_guild", lang)
         else:
@@ -257,7 +260,7 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
             scope_label=scope_label,
         )
 
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=is_personal)
         view._message = await interaction.original_response()
 
 

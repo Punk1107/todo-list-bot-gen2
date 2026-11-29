@@ -345,19 +345,31 @@ async def execute_saved_filter(
 
     # Scope
     if crit.project_id is not None:
+        if not guild_id:
+            return []
         where_clauses.append(f"t.project_id = ${idx}")
         params.append(crit.project_id)
         idx += 1
-        if guild_id:
-            where_clauses.append(f"t.guild_id = ${idx}")
-            params.append(guild_id)
-            idx += 1
-        where_clauses.append(f"(COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = ${idx})")
+        where_clauses.append(f"t.guild_id = ${idx}")
+        params.append(guild_id)
+        idx += 1
+        user_ph = f"${idx}"
         params.append(user_id)
         idx += 1
-    elif guild_id:
+        where_clauses.append(f"(COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = {user_ph})")
         where_clauses.append(
-            f"(t.owner_id = ${idx} OR (t.guild_id = ${idx+1} AND COALESCE(t.is_private, FALSE) = FALSE))"
+            f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id "
+            f"AND (p.owner_id = {user_ph} OR EXISTS ("
+            f"SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {user_ph})))"
+        )
+    elif guild_id:
+        user_ph = f"${idx}"
+        guild_ph = f"${idx + 1}"
+        where_clauses.append(
+            f"(t.owner_id = {user_ph} OR (t.guild_id = {guild_ph} AND COALESCE(t.is_private, FALSE) = FALSE "
+            f"AND (t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id "
+            f"AND (p.owner_id = {user_ph} OR EXISTS ("
+            f"SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {user_ph}))))))"
         )
         params.extend([user_id, guild_id])
         idx += 2

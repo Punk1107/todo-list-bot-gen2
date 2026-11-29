@@ -105,25 +105,54 @@ async def _field_key_autocomplete(
     if not interaction.guild:
         return []
     gid = str(interaction.guild.id)
+    uid = str(interaction.user.id)
+    is_admin = bool(
+        hasattr(interaction.user, "guild_permissions")
+        and interaction.user.guild_permissions.administrator
+    )
     ns = getattr(interaction, "namespace", None)
     proj_id = getattr(ns, "project_id", None) if ns else None
     try:
+        params: list[object] = [gid]
+        access_sql = ""
+        if not is_admin:
+            access_sql = """
+                AND (
+                    p.owner_id = $2
+                    OR EXISTS (
+                        SELECT 1 FROM project_members pm
+                        WHERE pm.project_id = f.project_id AND pm.user_id = $2
+                    )
+                )
+            """
+            params.append(uid)
+
         if proj_id is not None:
+            proj_idx = len(params) + 1
+            like_idx = len(params) + 2
+            params.extend([int(proj_id), f"%{current}%"])
             rows = await db.afetchall(
-                """SELECT field_key, field_label, field_type
-                   FROM project_custom_fields
-                   WHERE guild_id = $1 AND project_id = $2
-                     AND (field_key ILIKE $3 OR field_label ILIKE $3)
-                   ORDER BY field_id ASC LIMIT 25""",
-                (gid, int(proj_id), f"%{current}%"),
+                f"""SELECT f.field_key, f.field_label, f.field_type
+                    FROM project_custom_fields f
+                    JOIN projects p ON p.project_id = f.project_id
+                    WHERE f.guild_id = $1 AND f.project_id = ${proj_idx}
+                      {access_sql}
+                      AND (f.field_key ILIKE ${like_idx} OR f.field_label ILIKE ${like_idx})
+                    ORDER BY f.field_id ASC LIMIT 25""",
+                tuple(params),
             )
         else:
+            like_idx = len(params) + 1
+            params.append(f"%{current}%")
             rows = await db.afetchall(
-                """SELECT DISTINCT field_key, field_label, field_type
-                   FROM project_custom_fields
-                   WHERE guild_id = $1 AND (field_key ILIKE $2 OR field_label ILIKE $2)
-                   ORDER BY field_key ASC LIMIT 25""",
-                (gid, f"%{current}%"),
+                f"""SELECT DISTINCT f.field_key, f.field_label, f.field_type
+                    FROM project_custom_fields f
+                    JOIN projects p ON p.project_id = f.project_id
+                    WHERE f.guild_id = $1
+                      {access_sql}
+                      AND (f.field_key ILIKE ${like_idx} OR f.field_label ILIKE ${like_idx})
+                    ORDER BY f.field_key ASC LIMIT 25""",
+                tuple(params),
             )
         return [
             app_commands.Choice(
@@ -402,6 +431,14 @@ class CustomFieldsCog(commands.Cog, name="CustomFields"):
             )
         except field_service.CustomFieldError as exc:
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
+            return
+        except Exception as exc:
+            from collaboration.service import ProjectNotFound
+            if isinstance(exc, ProjectNotFound):
+                await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+                return
+            log.error("field_delete error: %s", exc, exc_info=True)
+            await interaction.followup.send(t("err_db", lang), ephemeral=True)
             return
         await interaction.followup.send(
             t("field_deleted_msg", lang, field_key=field_key),

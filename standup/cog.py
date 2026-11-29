@@ -137,27 +137,33 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     @tasks.loop(minutes=1)
     async def standup_schedule_loop(self) -> None:
         """Periodic background loop that dispatches standup check-in prompt at configured time."""
-        now = datetime.now(timezone.utc)
-        current_hm = now.strftime("%H:%M")
-        today_date = now.date()
+        try:
+            now = datetime.now(timezone.utc)
+            current_hm = now.strftime("%H:%M")
+            today_date = now.date()
 
-        configs = await service.get_all_active_standup_configs()
-        for cfg in configs:
-            gid = cfg.guild_id
-            if cfg.standup_time == current_hm and self._sent_dates.get(gid) != today_date:
-                channel = self.bot.get_channel(int(cfg.channel_id))
-                if isinstance(channel, discord.TextChannel):
-                    self._sent_dates[gid] = today_date
-                    embed = discord.Embed(
-                        title="☀️ Daily Standup Time!",
-                        description="ได้เวลาอัปเดตงานประจำวันของทีมแล้ว! กรุณากดปุ่มด้านล่างเพื่อตอบแบบฟอร์ม 3 ข้อ:",
-                        color=0x5865F2,
-                    )
-                    view = StandupButtonView(guild_id=gid)
-                    try:
-                        await channel.send(embed=embed, view=view)
-                    except Exception as exc:
-                        log.warning("Could not dispatch standup prompt to channel %s: %s", channel.id, exc)
+            configs = await service.get_all_active_standup_configs()
+            for cfg in configs or []:
+                gid = cfg.guild_id
+                cid_str = str(cfg.channel_id or "").strip()
+                if not cid_str.isdigit():
+                    continue
+                if cfg.standup_time == current_hm and self._sent_dates.get(gid) != today_date:
+                    channel = self.bot.get_channel(int(cid_str))
+                    if isinstance(channel, discord.TextChannel):
+                        self._sent_dates[gid] = today_date
+                        embed = discord.Embed(
+                            title="☀️ Daily Standup Time!",
+                            description="ได้เวลาอัปเดตงานประจำวันของทีมแล้ว! กรุณากดปุ่มด้านล่างเพื่อตอบแบบฟอร์ม 3 ข้อ:",
+                            color=0x5865F2,
+                        )
+                        view = StandupButtonView(guild_id=gid)
+                        try:
+                            await channel.send(embed=embed, view=view)
+                        except Exception as exc:
+                            log.warning("Could not dispatch standup prompt to channel %s: %s", channel.id, exc)
+        except Exception as loop_exc:
+            log.error("Unexpected error in standup_schedule_loop: %s", loop_exc, exc_info=True)
 
     @standup_schedule_loop.before_loop
     async def before_standup_schedule_loop(self) -> None:

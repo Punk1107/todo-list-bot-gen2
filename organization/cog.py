@@ -48,7 +48,7 @@ class OrganizationCog(commands.Cog):
         interaction: discord.Interaction,
         project_id: Optional[int] = None,
     ) -> None:
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True)
 
         uid = str(interaction.user.id)
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
@@ -86,7 +86,7 @@ class OrganizationCog(commands.Cog):
             scope_name=scope_name,
             is_guild_admin=is_admin,
         )
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /filter group — Custom Saved Filters & Smart Lists
@@ -192,7 +192,7 @@ class OrganizationCog(commands.Cog):
     @app_commands.describe(name="ชื่อตัวกรองที่ต้องการเรียกดู / Saved filter name")
     @rate_limit_check("command")
     async def filter_use_cmd(self, interaction: discord.Interaction, name: str) -> None:
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True)
 
         uid = str(interaction.user.id)
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
@@ -208,7 +208,7 @@ class OrganizationCog(commands.Cog):
 
         tasks = await service.execute_saved_filter(saved, user_id=uid, guild_id=guild_id)
         embed = build_saved_filter_embed(saved, tasks, lang, theme_color)
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @filter_group.command(
         name="delete",

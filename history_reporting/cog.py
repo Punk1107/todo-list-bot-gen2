@@ -207,7 +207,7 @@ class HistoryReportingCog(commands.Cog, name="HistoryReporting"):
         # Snooze Bottleneck Analysis
         if retro_data.top_snoozed_tasks:
             snooze_lines = [
-                f"• **{t_info['name']}** &mdash; {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
+                f"• **{t_info['name']}** — {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
                 for t_info in retro_data.top_snoozed_tasks
             ]
             embed.add_field(
@@ -244,7 +244,7 @@ class HistoryReportingCog(commands.Cog, name="HistoryReporting"):
             ]
             embed.add_field(
                 name=f"🏷️ {t('retro_category_breakdown', lang)}",
-                value=" &bull; ".join(cat_lines),
+                value=" • ".join(cat_lines),
                 inline=False,
             )
 

@@ -119,7 +119,7 @@ class StorageCog(commands.Cog, name="Storage"):
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         # Verify task exists and user has write access to it
         task_row = await self._resolve_authorized_task(
@@ -177,10 +177,10 @@ class StorageCog(commands.Cog, name="Storage"):
                 inline=False,
             )
 
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
-        # Notify project channel if this is a shared project task
-        if project_id and interaction.guild:
+        # Notify project channel if this is a non-private shared project task
+        if project_id and interaction.guild and not task_row.get("is_private"):
             await self._notify_project_attachment(
                 attachment=attachment,
                 task_name=task_row["task"],
@@ -207,7 +207,7 @@ class StorageCog(commands.Cog, name="Storage"):
     ) -> None:
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         # Verify task exists and user has read access to it
         task_row = await self._resolve_authorized_task(
@@ -224,7 +224,7 @@ class StorageCog(commands.Cog, name="Storage"):
         files     = await storage_service.get_attachments(task_id)
         embed     = build_attachments_embed(task_id, task_name, files, lang)
         view      = TaskAttachmentsView(task_id, task_name, files, uid, lang)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # Helpers
