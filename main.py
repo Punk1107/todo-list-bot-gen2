@@ -90,6 +90,11 @@ COGS = [
     "assignments.cog",                      # /assign — Multi-Assignees & Role Collective Sign-Off (Gen 5.0)
     "privacy.cog",                          # /privacy — GDPR Right to be Forgotten Compliance (Gen 5.0)
 ]
+CORE_COGS = {
+    "handlers.tasks_cog",
+    "handlers.settings_cog",
+    "handlers.reminders_cog",
+}
 
 
 class TodoBot(commands.Bot):
@@ -106,6 +111,7 @@ class TodoBot(commands.Bot):
     async def setup_hook(self) -> None:  # noqa: D102
         # Load cogs here so they are registered before sync
         failed = 0
+        failed_core: list[str] = []
         for cog in COGS:
             try:
                 await self.load_extension(cog)
@@ -113,10 +119,16 @@ class TodoBot(commands.Bot):
             except Exception as exc:
                 failed += 1
                 log.error("[FAIL] Failed to load cog %s: %s", cog, exc, exc_info=True)
+                if cog in CORE_COGS:
+                    failed_core.append(cog)
 
-        if failed == len(COGS):
-            log.critical("All cogs failed to load — aborting")
-            return
+        if failed_core:
+            raise RuntimeError(
+                "Required core cogs failed to load; refusing partial startup: "
+                + ", ".join(failed_core)
+            )
+        if failed:
+            log.warning("%d optional cog(s) failed to load; continuing in degraded feature mode", failed)
 
         # Initialize database (async — creates asyncpg pool and runs migrations)
         from core.database import db
@@ -208,9 +220,8 @@ class TodoBot(commands.Bot):
             except Exception as exc:
                 log.warning("Monitoring shutdown error: %s", exc)
 
-        from core.database import db
-        log.info("Flushing BulkWriter before shutdown...")
-        await db.close()  # also stops BulkWriter
+        # Closing the bot unloads cogs and cancels their loops before external clients and DB.
+        await super().close()
 
         # Stop Supabase Realtime WebSocket listener
         try:
@@ -237,7 +248,9 @@ class TodoBot(commands.Bot):
             await self._webserver_runner.cleanup()
             log.info("Webserver stopped")
 
-        await super().close()
+        from core.database import db
+        log.info("Flushing BulkWriter before shutdown...")
+        await db.close()
 
 
 bot = TodoBot(

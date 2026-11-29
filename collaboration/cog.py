@@ -881,7 +881,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         # Only lead/owner/admin can configure notification channel
         try:
-            await service.require_role(project, uid, "lead", is_guild_admin=is_admin)
+            await service.require_role(
+                project, uid, "lead", is_guild_admin=is_admin, caller_guild_id=guild_id
+            )
         except service.ProjectPermissionError:
             await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
@@ -1166,7 +1168,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         try:
             project = await service.get_project(project_id, str(guild.id))
-            await service.require_role(project, uid, "lead", _is_admin(interaction))
+            await service.require_role(
+                project, uid, "lead", _is_admin(interaction), caller_guild_id=str(guild.id)
+            )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
@@ -1219,7 +1223,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         try:
             project = await service.get_project(project_id, str(guild.id))
-            await service.require_role(project, uid, "lead", _is_admin(interaction))
+            await service.require_role(
+                project, uid, "lead", _is_admin(interaction), caller_guild_id=str(guild.id)
+            )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
@@ -1302,7 +1308,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         is_admin = _is_admin(interaction)
         try:
             project = await service.get_project(project_id, str(interaction.guild.id))
-            await service.require_role(project, uid, "lead", is_admin)
+            await service.require_role(
+                project, uid, "lead", is_admin, caller_guild_id=str(interaction.guild.id)
+            )
         except service.ProjectNotFound:
             await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
@@ -1344,7 +1352,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         is_admin = _is_admin(interaction)
         try:
             project = await service.get_project(project_id, str(interaction.guild.id))
-            await service.require_role(project, uid, "lead", is_admin)
+            await service.require_role(
+                project, uid, "lead", is_admin, caller_guild_id=str(interaction.guild.id)
+            )
         except service.ProjectNotFound:
             await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return

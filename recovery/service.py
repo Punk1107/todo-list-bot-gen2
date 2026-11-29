@@ -44,7 +44,11 @@ async def soft_delete_task(
             from collaboration import service as collab_service
             # Check project role permission
             can_delete = await collab_service.check_project_permission(
-                int(t_proj_id), user_id, "can_delete_tasks", is_guild_admin=False
+                int(t_proj_id),
+                user_id,
+                "can_delete_tasks",
+                is_guild_admin=False,
+                caller_guild_id=str(guild_id) if guild_id is not None else None,
             )
             if not can_delete:
                 # Fall back to checking if user is lead

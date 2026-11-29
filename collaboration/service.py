@@ -124,8 +124,10 @@ async def require_role(
     Only home-guild admins bypass role checks (partner-guild admins in
     federated guilds cannot escalate past their project role).
     """
-    is_home_admin = is_guild_admin and (
-        caller_guild_id is None or str(caller_guild_id) == str(project.guild_id)
+    is_home_admin = (
+        is_guild_admin
+        and caller_guild_id is not None
+        and str(caller_guild_id) == str(project.guild_id)
     )
     if is_home_admin:
         return
@@ -144,22 +146,27 @@ async def check_project_permission(
     user_id: str,
     permission: str,
     is_guild_admin: bool = False,
+    *,
+    caller_guild_id: Optional[str] = None,
 ) -> bool:
-    """Check if user_id has a specific granular permission in project_id."""
-    if is_guild_admin:
-        return True
+    """Check a granular permission without allowing partner-guild admin escalation."""
+    if is_guild_admin and caller_guild_id is not None:
+        project_scope = await db.fetchone(
+            "SELECT guild_id FROM projects WHERE project_id=$1",
+            (project_id,),
+        )
+        if project_scope and str(project_scope["guild_id"]) == str(caller_guild_id):
+            return True
 
     # Project owner always has full privileges
-    try:
-        p_owner = await db.fetchone(
-            "SELECT owner_id FROM projects WHERE project_id=$1", (project_id,)
-        )
-        if p_owner is not None:
-            owner_val = p_owner.get("owner_id") if hasattr(p_owner, "get") else p_owner["owner_id"]
-            if owner_val and str(owner_val) == user_id:
-                return True
-    except Exception:
-        pass
+    p_owner = await db.fetchone(
+        "SELECT owner_id FROM projects WHERE project_id=$1",
+        (project_id,),
+    )
+    if p_owner is not None:
+        owner_val = p_owner.get("owner_id") if hasattr(p_owner, "get") else p_owner["owner_id"]
+        if owner_val and str(owner_val) == user_id:
+            return True
 
     role = await get_member_role(project_id, user_id)
     if role is None:
@@ -168,18 +175,15 @@ async def check_project_permission(
         return True
 
     # Check project_role_permissions table
-    try:
-        row = await db.fetchone(
-            """SELECT is_allowed FROM project_role_permissions
-               WHERE project_id=$1 AND role=$2 AND permission=$3""",
-            (project_id, role, permission),
-        )
-        if row is not None:
-            allowed = row.get("is_allowed") if hasattr(row, "get") else row["is_allowed"]
-            if allowed is not None:
-                return bool(allowed)
-    except Exception:
-        pass
+    row = await db.fetchone(
+        """SELECT is_allowed FROM project_role_permissions
+           WHERE project_id=$1 AND role=$2 AND permission=$3""",
+        (project_id, role, permission),
+    )
+    if row is not None:
+        allowed = row.get("is_allowed") if hasattr(row, "get") else row["is_allowed"]
+        if allowed is not None:
+            return bool(allowed)
 
     # Fallback to role defaults
     return DEFAULT_ROLE_PERMISSIONS.get(role, {}).get(permission, False)
@@ -194,13 +198,19 @@ async def require_project_permission(
     caller_guild_id: Optional[str] = None,
 ) -> None:
     """Raise ProjectPermissionError if user_id lacks the required granular permission."""
-    is_home_admin = is_guild_admin and (
-        caller_guild_id is None or str(caller_guild_id) == str(project.guild_id)
+    is_home_admin = (
+        is_guild_admin
+        and caller_guild_id is not None
+        and str(caller_guild_id) == str(project.guild_id)
     )
     if is_home_admin or project.owner_id == user_id:
         return
     allowed = await check_project_permission(
-        project.project_id, user_id, permission, is_guild_admin=is_home_admin
+        project.project_id,
+        user_id,
+        permission,
+        is_guild_admin=is_home_admin,
+        caller_guild_id=caller_guild_id,
     )
     if not allowed:
         raise ProjectPermissionError(permission)
@@ -235,7 +245,7 @@ async def set_project_role_permission(
         raise ValueError(f"Unknown project permission '{permission}'")
 
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
 
     await db.execute(
         """INSERT INTO project_role_permissions (project_id, role, permission, is_allowed, updated_at)
@@ -274,7 +284,7 @@ async def set_project_wip_limit(
 ) -> int:
     """Configure the Work-In-Progress (WIP) limit for In_Progress tasks. Requires Lead or Admin."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
 
     val = max(0, int(limit))
     await db.set_guild_setting(guild_id, f"proj_wip_{project_id}", str(val))
@@ -377,7 +387,7 @@ async def update_project_status(
 ) -> Project:
     """Archive or complete a project. Requires Lead or Admin."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     await db.execute(
         "UPDATE projects SET status=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
         (new_status, project_id, guild_id),
@@ -393,7 +403,7 @@ async def update_project_priority(
 ) -> Project:
     """Change a project's priority (0-7). Requires Lead or Admin."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     prio_val = max(0, min(7, int(priority)))
     await db.execute(
         "UPDATE projects SET priority=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
@@ -428,7 +438,7 @@ async def complete_project_with_tasks(
 ) -> Project:
     """Mark project as completed, optionally auto-completing all remaining pending/in_progress tasks. Requires Lead or Admin."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
 
     if complete_all_tasks:
         await gamification_service.complete_shared_project_tasks(
@@ -455,7 +465,7 @@ async def add_member(
 ) -> Project:
     """Add or update a member's role. Requires Lead or Admin."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     from utils.helpers import ensure_user
     await ensure_user(target_user_id)
     await db.execute(
@@ -478,7 +488,7 @@ async def remove_member(
     project = await get_project(project_id, guild_id)
     if target_user_id == project.owner_id:
         raise ProjectPermissionError("Cannot remove the project owner.")
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     await db.execute(
         "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
         (project_id, target_user_id),
@@ -775,7 +785,9 @@ async def add_project_task(
     Enforces can_create_tasks permission.
     """
     project = await get_project(project_id, guild_id)
-    await require_project_permission(project, creator_id, "can_create_tasks", is_guild_admin)
+    await require_project_permission(
+        project, creator_id, "can_create_tasks", is_guild_admin, caller_guild_id=guild_id
+    )
     from utils.helpers import ensure_user
     await ensure_user(creator_id)
     row = await db.fetchone(
@@ -838,7 +850,7 @@ async def toggle_task_privacy(
     project = await get_project(project_id, guild_id)
     task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
     if task.owner_id != actor_id and not is_guild_admin:
-        await require_role(project, actor_id, "lead", is_guild_admin)
+        await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     await db.execute(
         """UPDATE tasks SET is_private=$1, updated_at=NOW()
            WHERE task_id=$2 AND project_id=$3 AND guild_id=$4""",
@@ -959,12 +971,14 @@ async def add_task_dependency(
 ) -> None:
     """Make a project task depend on another task, rejecting cycles."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "member", is_guild_admin)
+    await require_role(project, actor_id, "member", is_guild_admin, caller_guild_id=guild_id)
     await get_project_task(task_id, project_id, guild_id)
     await get_project_task(blocked_by_task_id, project_id, guild_id)
     if task_id == blocked_by_task_id:
         raise ValueError("A task cannot depend on itself.")
-    await require_project_permission(project, actor_id, "can_manage_dependencies", is_guild_admin)
+    await require_project_permission(
+        project, actor_id, "can_manage_dependencies", is_guild_admin, caller_guild_id=guild_id
+    )
 
     cycle = await db.fetchone(
         """WITH RECURSIVE dependency_chain(task_id) AS (
@@ -1012,7 +1026,9 @@ async def remove_task_dependency(
 ) -> None:
     """Remove a dependency after validating both tasks and project membership."""
     project = await get_project(project_id, guild_id)
-    await require_project_permission(project, actor_id, "can_manage_dependencies", is_guild_admin)
+    await require_project_permission(
+        project, actor_id, "can_manage_dependencies", is_guild_admin, caller_guild_id=guild_id
+    )
     await get_project_task(task_id, project_id, guild_id)
     await get_project_task(blocked_by_task_id, project_id, guild_id)
     row = await db.fetchone(
@@ -1043,8 +1059,10 @@ async def assign_task_role(
 ) -> bool:
     """Assign a Discord role to a task; requires can_assign_tasks permission."""
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "member", is_guild_admin)
-    await require_project_permission(project, actor_id, "can_assign_tasks", is_guild_admin)
+    await require_role(project, actor_id, "member", is_guild_admin, caller_guild_id=guild_id)
+    await require_project_permission(
+        project, actor_id, "can_assign_tasks", is_guild_admin, caller_guild_id=guild_id
+    )
     task = await get_project_task(task_id, project_id, guild_id)
     if task.status in ("Completed", "Cancelled"):
         raise ValueError("Cannot assign a completed or cancelled task.")
@@ -1085,9 +1103,15 @@ async def delete_project_task(
     project = await get_project(project_id, guild_id)
     task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
     if task.owner_id != actor_id:
-        can_del = await check_project_permission(project_id, actor_id, "can_delete_tasks", is_guild_admin)
+        can_del = await check_project_permission(
+            project_id,
+            actor_id,
+            "can_delete_tasks",
+            is_guild_admin=is_guild_admin,
+            caller_guild_id=guild_id,
+        )
         if not can_del:
-            await require_role(project, actor_id, "lead", is_guild_admin)
+            await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     await db.execute(
         "UPDATE tasks SET is_deleted=TRUE, deleted_at=NOW() WHERE (task_id=$1 OR parent_task_id=$1) AND project_id=$2 AND guild_id=$3",
         (task_id, project_id, guild_id),
@@ -1174,7 +1198,7 @@ async def assign_task(
     Auto-promotes assignee to member if they're not already in the project.
     """
     project = await get_project(project_id, guild_id)
-    await require_role(project, actor_id, "lead", is_guild_admin)
+    await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     task = await get_project_task(task_id, project_id, guild_id)
 
     if task.status in ("Completed", "Cancelled"):

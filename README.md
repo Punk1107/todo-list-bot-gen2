@@ -2,14 +2,14 @@
 
 ### Enterprise-Grade Discord Productivity, Collaboration & Project Management System
 
-> Powered by **Supabase PostgreSQL (Schema v36)**, **Realtime CDC**, **17 Modular Cogs**, **9-Language NLP Date Engine**, **True LRU Caching**, **Row Level Security (RLS)**, and **Deno Edge Analytics** — engineered for agile teams and power users who demand zero-lag responsiveness, transparency, and data integrity.
+> Powered by **Supabase PostgreSQL (Schema v44)**, **Realtime CDC**, **32 Loaded Extensions**, **9-Language NLP Date Engine**, **LRU Caching**, optional **Row Level Security (RLS)**, and **Deno Edge Analytics** — engineered for agile teams and power users who demand responsive collaboration and reliable data handling.
 
 ---
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)
 ![discord.py](https://img.shields.io/badge/discord.py-2.4%2B-5865F2?logo=discord&logoColor=white)
-![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL%20v36-3ECF8E?logo=supabase&logoColor=white)
-![Modular Cogs](https://img.shields.io/badge/Modular%20Cogs-17%20Loaded-purple)
+![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL%20v44-3ECF8E?logo=supabase&logoColor=white)
+![Modular Cogs](https://img.shields.io/badge/Extensions-32%20Loaded-purple)
 ![Languages](https://img.shields.io/badge/Languages-9%20Supported-orange)
 ![Themes](https://img.shields.io/badge/Themes-10%20Curated-pink)
 ![Tests](https://img.shields.io/badge/Tests-18%20Suites%20Passing-brightgreen)
@@ -20,7 +20,7 @@
 ## 📑 Table of Contents
 
 1. [✨ What's New in Gen 4.0](#-whats-new-in-gen-40)
-2. [🏛️ System Architecture & 17 Modular Cogs](#-system-architecture--17-modular-cogs)
+2. [🏛️ System Architecture & 32 Loaded Extensions](#-system-architecture--32-loaded-extensions)
 3. [🌐 9-Language Support & Smart Date Engine](#-9-language-support--smart-date-engine)
 4. [📖 Complete Slash & Context Menu Command Directory](#-complete-slash--context-menu-command-directory)
    - [1. Personal Task Management](#1-personal-task-management)
@@ -43,12 +43,12 @@
 6. [⚡ Performance, Caching & Scalability](#-performance-caching--scalability)
 7. [🔄 Background Automation & Schedulers (8 Loops)](#-background-automation--schedulers-8-loops)
 8. [🛡️ Security & Row Level Security (RLS)](#-security--row-level-security-rls)
-9. [🐘 Database Schema History (Auto-Migrations v1 ➔ v36)](#-database-schema-history-auto-migrations-v1--v36)
+9. [🐘 Database Schema History (Auto-Migrations v1 ➔ v44)](#-database-schema-history-auto-migrations-v1--v44)
 10. [🌩️ Supabase Realtime & Edge Functions](#-supabase-realtime--edge-functions)
 11. [📅 Private Calendar Feeds & Async Webserver](#-private-calendar-feeds--async-webserver)
 12. [🚀 Installation & Deployment Guide](#-installation--deployment-guide)
 13. [⚙️ Environment Variables Reference](#-environment-variables-reference)
-14. [🧪 Test Suite & Quality Assurance (18 Modules)](#-test-suite--quality-assurance-18-modules)
+14. [🧪 Test Suite & Quality Assurance (59 Test Modules)](#-test-suite--quality-assurance-59-test-modules)
 15. [📂 Project File Structure Tree](#-project-file-structure-tree)
 
 ---
@@ -59,8 +59,8 @@ Gen 4.0 represents a massive leap beyond Gen 3.0, taking the system from a task 
 
 | Feature Area | Gen 1 / 2 | Gen 3.0 | **Gen 4.0 (Current Production)** |
 |---|---|---|---|
-| **Database & Schema** | SQLite monolithic (v1–v7) | Supabase PostgreSQL Schema v23 | **Supabase PostgreSQL Schema v28** (28 Auto-Migrations, 24 tables, Partial Indexes for zero-lag background queries) |
-| **Cog Architecture** | Monolithic / 6 Cogs | 14 Modular Cogs | **17 Modular Cogs** (+ `recovery`, `organization`, `history_reporting`) |
+| **Database & Schema** | SQLite monolithic (v1–v7) | Supabase PostgreSQL Schema v23 | **Supabase PostgreSQL Schema v44** (44 sequential migrations, partial indexes, and feature tables) |
+| **Cog Architecture** | Monolithic / 6 Cogs | 14 Modular Cogs | **32 Loaded Extensions** across core task, collaboration, and Gen 5 feature modules |
 | **Accidental Deletion & Recovery** | Permanent deletion immediately | Permanent deletion immediately | **Recycle Bin & Safe Soft Delete** (`/trash`, `/restore`, 30-day retention, cascading subtask restoration, focus session auto-halt) |
 | **Task Prioritization Framework** | Single Priority number | Priority 0–7 | **Eisenhower 4D Matrix** (`/matrix` Q1–Q4 Drill-down) + **Saved Smart Filters** (`/filter save\|list\|use\|delete` with JSONB criteria) |
 | **Audit Trail & History** | None | Raw `audit_log` table | **Task Audit Trail** (`/history` activity timeline + snooze counts) + **Weekly Retrospective** (`/retrospective` self-digest & coaching tips) |
@@ -97,7 +97,7 @@ Gen 4.0 represents a massive leap beyond Gen 3.0, taking the system from a task 
 
 ---
 
-## 🏛️ System Architecture & 17 Modular Cogs
+## 🏛️ System Architecture & 32 Loaded Extensions
 
 The application is built on an asynchronous, decoupled event-driven architecture powered by Python 3.11+, `discord.py` 2.4+, and `asyncpg`.
 
@@ -110,13 +110,13 @@ flowchart TD
     end
 
     subgraph Bot_Core ["🤖 Bot Core Layer (main.py)"]
-        LOADER["🧩 Extension Loader\n17 Modular Cogs"]
+        LOADER["🧩 Extension Loader\n32 Extensions"]
         DISPATCHER["🛡️ Security & Rate Limiting\ncore/security.py"]
         THEME["🎨 Theme Engine\ncore/theme.py (10 Themes)"]
         WEBSERVER["🌐 Async aiohttp Webserver\n/metrics · /ready · /calendar.ics"]
     end
 
-    subgraph Feature_Cogs ["📦 17 Modular Feature Cogs"]
+    subgraph Feature_Cogs ["📦 Core Feature Cogs"]
         direction TB
         COG_TASKS["handlers.tasks_cog\nPersonal Tasks, Stats, Export"]
         COG_COLLAB["collaboration.cog\nProjects, RBAC, Private Tasks"]
@@ -135,15 +135,16 @@ flowchart TD
         COG_REMINDERS["handlers.reminders_cog\n8 Background Schedulers"]
         COG_SETTINGS["handlers.settings_cog\ni18n, Categories, Themes"]
         COG_MONITOR["handlers.monitoring_cog\nHealth, Errors, Telemetry"]
+        COG_GEN5["15 Additional Extensions\nAgile · CPM Roadmaps · Reaction Capture · Standup · Time Tracking · Automation · Day Planner · Quests · Kudos · Knowledge Base · Custom Fields · Changelog · Federation · Assignments · Privacy"]
     end
 
     subgraph Data_Layer ["⚡ Data & Persistence Layer"]
-        DB_MGR["core/database.py\nSchema v28 Engine"]
+        DB_MGR["core/database.py\nSchema v44 Engine"]
         LRU_CACHE["🧠 True LRU Caches (OrderedDict)\nUserCache · StatsCache · QueryCache"]
         BULK_WRITER["📝 Bounded BulkWriter\n10,000 Cap · Chunked 50-Item Batches"]
         RLS["🔒 Row Level Security\nsecurity_rls (SET LOCAL user_id)"]
         REALTIME["⚡ Supabase Realtime\nPhoenix WS & Debounced Tracker"]
-        PG[("🐘 Supabase PostgreSQL\n24 Tables · Partial Indexes\nAuto-Migrations v1–v28")]
+        PG[("🐘 Supabase PostgreSQL\nFeature Tables · Partial Indexes\nAuto-Migrations v1–v44")]
     end
 
     DISCORD --> DISPATCHER
@@ -166,7 +167,7 @@ flowchart TD
 | Module / Directory | Responsibility | Primary Classes / Services |
 |---|---|---|
 | [`main.py`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/main.py) | Application entrypoint, Cog registration, lifecycle hooks, graceful shutdown | `TodoBot`, `on_ready`, `setup_hook`, `close` |
-| [`core/database.py`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/core/database.py) | **Schema v28** engine, connection pooling, True LRU caches, bounded `BulkWriter` | `DatabaseManager`, `QueryCache`, `BulkWriter`, `UserCache` |
+| [`core/database.py`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/core/database.py) | **Schema v44** engine, connection pooling, LRU caches, bounded `BulkWriter` | `DatabaseManager`, `QueryCache`, `BulkWriter`, `UserCache` |
 | [`core/security.py`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/core/security.py) | SQL/Script injection protection, thread-safe rate limiting, sanitization | `RateLimiter`, `InputValidator`, `@rate_limit_check` |
 | [`core/theme.py`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/core/theme.py) | 10 curated color palettes, dynamic progress bar rendering, embed theming | `Theme`, `THEMES`, `get_theme`, `render_themed_progress_bar` |
 | [`recovery/`](file:///c:/Users/User/Documents/to%20do%20list%20bot%20gen%202/recovery/cog.py) | Recycle Bin, 30-day soft deletion, subtask cascade restoration | `RecoveryCog`, `RecoveryService`, `TrashPaginationView` |
@@ -529,7 +530,7 @@ The `security_rls/` module enforces engine-level data privacy:
 
 ---
 
-## 🐘 Database Schema History (Auto-Migrations v1 ➔ v36)
+## 🐘 Database Schema History (Auto-Migrations v1 ➔ v44)
 
 The bot contains a built-in automated migration runner that verifies and migrates the PostgreSQL database sequentially on startup:
 
@@ -571,6 +572,14 @@ The bot contains a built-in automated migration runner that verifies and migrate
 | **v34** | `checklist_templates` table, `tasks.custom_fields` JSONB + GIN index | **Definition of Done Templates & Custom Dynamic Meta-Fields**: Reusable checklists and JSONB EAV attributes |
 | **v35** | `project_federation_guilds`, `task_assignees` tables | **Multi-Server Federation & Multi-Assignees**: Cross-guild shared projects and role-based assignments |
 | **v36** | `project_milestones`, `sprint_retros`, `tasks_archive` tables | **Strategic Roadmap & Janitor Retention**: Milestone health tracking, Sprint retrospectives, and background archiving |
+| **v37** | Voice focus rooms, standup configs/submissions, scheduled events, forum mappings | Voice Pomodoro rooms, asynchronous standups, and Discord event/forum integration |
+| **v38** | Active time timers, workload capacity, project budgets and hourly rates | Capacity planning, time tracking, and project costing |
+| **v39** | Task escalation state, project SLA policies and task SLA tracking | Automated escalation and service-level deadline monitoring |
+| **v40** | `pg_trgm` extension and task-name trigram index | Fuzzy task matching and duplicate detection support |
+| **v41** | `projects.lead_id` | Project lead ownership support for escalations |
+| **v42** | RPG profile fields, guild quests, quest participants, peer kudos | XP progression, server quests, and peer recognition |
+| **v43** | Enriched project documents/revisions, project custom fields, release channel | Knowledge Base search, task revision history, custom metadata, and release announcements |
+| **v44** | Federation, multi-assignee sign-offs, archive summaries, themes, display mode, checklist templates | Federation, janitor retention, personalization, and reusable DoD templates |
 
 ---
 
@@ -637,7 +646,7 @@ cp .env.example .env
 ```
 
 ### 3. Initialize Database & RLS
-The database schema automatically runs all **28 migrations** on first startup! To apply PostgreSQL Row Level Security policies:
+The database schema automatically runs all **44 migrations** sequentially on startup. PostgreSQL Row Level Security policies are a separate, optional deployment step; the default bot database calls do not automatically set a per-user RLS context. Do not treat the optional policies as the bot's sole authorization layer. Validate the database role and policy behavior in staging before applying them:
 ```bash
 python -m security_rls.migration_runner --apply
 ```
@@ -661,7 +670,12 @@ python main.py
 | Variable | Required | Default | Description |
 |---|:---:|:---:|---|
 | `DISCORD_TOKEN` | **Yes** | — | Discord Bot Token from Developer Portal |
-| `DATABASE_PATH` | **Yes** | — | PostgreSQL connection URI (`postgresql://postgres:...@...:5432/postgres`) |
+| `DATABASE_PATH` | No | — | Legacy setting; ignored. Configure PostgreSQL connection fields below |
+| `SUPABASE_HOST` | **Yes** | — | PostgreSQL host from Supabase Dashboard → Connect |
+| `SUPABASE_PORT` | No | `5432` | PostgreSQL port |
+| `SUPABASE_DB` | No | `postgres` | PostgreSQL database name |
+| `SUPABASE_USER` | **Yes** | — | PostgreSQL database user |
+| `SUPABASE_PASSWORD` | **Yes** | — | PostgreSQL database password |
 | `DB_POOL_SIZE` | No | `5` | Asyncpg connection pool size |
 | `DB_TIMEOUT` | No | `30` | Query timeout in seconds |
 | `DB_QUERY_CACHE_TTL` | No | `30.0` | L1 QueryCache expiration time in seconds (0 = disabled) |
@@ -676,8 +690,9 @@ python main.py
 | `RECURRING_INTERVAL_MIN`| No | `60` | Interval (minutes) for renewing recurring tasks |
 | `OVERDUE_REMIND_HOURS` | No | `6` | Frequency (hours) to re-notify about overdue tasks |
 | `DM_REMINDER_INTERVAL_MIN`| No | `15` | Interval (minutes) for 24h, 3h, and 1h deadline DM checks |
-| `SUPABASE_URL` | **Yes** | — | Supabase REST URL (`https://xyz.supabase.co`) |
-| `SUPABASE_KEY` | **Yes** | — | Supabase `service_role` secret key |
+| `SUPABASE_URL` | No | — | Supabase REST URL used by Storage/Realtime |
+| `SUPABASE_KEY` | No | — | Supabase API key; required only when Storage/Realtime are enabled |
+| `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | No | — | Alternate API key names accepted by Storage/Realtime config |
 | `SUPABASE_REALTIME_ENABLED`| No | `true` | Enable Supabase Realtime WebSocket listener |
 | `SUPABASE_REALTIME_HEARTBEAT_SEC`| No | `30` | Realtime Phoenix WebSocket heartbeat frequency |
 | `SUPABASE_REALTIME_DEBOUNCE_SEC`| No | `1.5` | Dashboard update debounce delay in seconds |
@@ -698,9 +713,9 @@ python main.py
 
 ---
 
-## 🧪 Test Suite & Quality Assurance (18 Modules)
+## 🧪 Test Suite & Quality Assurance (59 Test Modules)
 
-The test suite consists of **18 test modules** guaranteeing zero regressions across all features:
+The repository currently contains **59 Python test modules**. The suite provides regression coverage; it does not guarantee absence of all regressions:
 
 ```bash
 pytest tests/ -v
@@ -740,7 +755,7 @@ to do list bot gen 2/
 │
 ├── core/                           # Foundation Layer
 │   ├── config.py                   # Dataclass settings loaded from environment
-│   ├── database.py                 # Schema v28 engine, True LRU Caches, Bounded BulkWriter
+│   ├── database.py                 # Schema v44 engine, LRU Caches, Bounded BulkWriter
 │   ├── security.py                 # RateLimiter, InputValidator, SQL/XSS regex filter
 │   └── theme.py                    # 10 Curated Embed Color Themes & Progress Bar generator
 │
@@ -763,7 +778,7 @@ to do list bot gen 2/
 │   ├── service.py                  # Quadrant evaluation engine & JSONB filter query builder
 │   └── views.py                    # EisenhowerMatrixView with quadrant drill-down quick actions
 │
-├── history_reporting/              # Audit Trail & Weekly Retrospective (Cog #17)
+├── history_reporting/              # Audit Trail & Weekly Retrospective
 │   ├── cog.py                      # /history, /retrospective slash commands
 │   ├── models.py                   # TaskHistoryRecord, WeeklyRetrospectiveData models
 │   ├── service.py                  # Audit timeline parser, retrospective metrics, HTML exporter

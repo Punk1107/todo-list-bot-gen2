@@ -135,10 +135,26 @@ class TestPermissionModel:
 
     @pytest.mark.asyncio
     async def test_guild_admin_always_passes(self):
-        """Guild admin bypasses all permission checks."""
+        """Only a home-guild admin can bypass project role checks."""
         project = _make_project(owner_id="owner_1")
         with patch("collaboration.service.get_member_role", AsyncMock(return_value=None)):
-            await service.require_role(project, "random_user", "lead", is_guild_admin=True)
+            await service.require_role(
+                project,
+                "random_user",
+                "lead",
+                is_guild_admin=True,
+                caller_guild_id=project.guild_id,
+            )
+            with pytest.raises(service.ProjectPermissionError):
+                await service.require_role(
+                    project,
+                    "random_user",
+                    "lead",
+                    is_guild_admin=True,
+                    caller_guild_id="partner-guild",
+                )
+            with pytest.raises(service.ProjectPermissionError):
+                await service.require_role(project, "random_user", "lead", is_guild_admin=True)
 
     @pytest.mark.asyncio
     async def test_viewer_cannot_perform_member_actions(self):
@@ -290,7 +306,9 @@ class TestDependenciesAndRoleAssignments:
              patch("collaboration.service.db.query_cache.invalidate_tables") as invalidate, \
              patch("collaboration.service.log_activity", AsyncMock()):
             assigned = await service.assign_task_role(10, 1, "guild_A", 555, "member_1")
-        require_role.assert_awaited_once_with(project, "member_1", "member", False)
+        require_role.assert_awaited_once_with(
+            project, "member_1", "member", False, caller_guild_id="guild_A"
+        )
         assert assigned is True
         assert execute.await_count == 1
         assert execute.await_args.args[1] == (10, 1, "guild_A")
@@ -712,7 +730,9 @@ class TestProjectPriorityAndProgressControls:
              patch("core.database.db.execute", AsyncMock()), \
              patch("collaboration.service.log_activity", AsyncMock()):
             res = await service.update_project_priority(10, "g1", 6, "lead_user")
-            mock_req.assert_awaited_once_with(proj, "lead_user", "lead", False)
+            mock_req.assert_awaited_once_with(
+                proj, "lead_user", "lead", False, caller_guild_id="g1"
+            )
             assert res.priority == 6
             assert res.priority_emoji == "🔴"
 
