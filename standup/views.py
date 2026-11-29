@@ -13,6 +13,7 @@ from discord import ui
 from locales.i18n import t
 from standup import service
 from standup.models import DailyStandupEntry
+from utils.helpers import ensure_user, get_user_lang
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,12 @@ class StandupSubmitModal(ui.Modal):
         t_text = self.today_input.value.strip()
         b_text = self.blockers_input.value.strip()
 
+        if not y_text or not t_text:
+            await interaction.response.send_message("❌ Yesterday and Today fields cannot be empty.", ephemeral=True)
+            return
+
         try:
+            await ensure_user(uid, self.lang)
             await service.submit_standup(
                 guild_id=self.guild_id,
                 user_id=uid,
@@ -125,6 +131,8 @@ class StandupButtonView(ui.View):
         custom_id="btn_submit_standup",
     )
     async def btn_submit(self, interaction: discord.Interaction, button: ui.Button) -> None:
-        modal = StandupSubmitModal(guild_id=self.guild_id, lang=self.lang)
+        user_lang = await get_user_lang(str(interaction.user.id))
+        gid = str(interaction.guild_id or self.guild_id)
+        modal = StandupSubmitModal(guild_id=gid, lang=user_lang)
         await interaction.response.send_modal(modal)
 

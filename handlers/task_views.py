@@ -535,8 +535,9 @@ class EditTaskModal(ui.Modal):
         embed = build_task_embed(row, lang, tz_name)
         view  = TaskActionView(self.task_id, uid, lang,
                                current_priority=prio_val)
+        is_private = bool(row.get("is_private")) if hasattr(row, "get") else False
         await interaction.response.send_message(
-            t("task_edit_success", lang), embed=embed, view=view,
+            t("task_edit_success", lang), embed=embed, view=view, ephemeral=is_private,
         )
         if interaction.guild is not None:
             dm_embed = discord.Embed(
@@ -591,7 +592,10 @@ class DeleteConfirmView(ui.View):
             from recovery import service as recovery_service
             is_admin = interaction.user.guild_permissions.administrator if interaction.guild else False
             deleted = await recovery_service.soft_delete_task(
-                self.task_id, self.uid, is_guild_admin=is_admin
+                self.task_id,
+                self.uid,
+                is_guild_admin=is_admin,
+                guild_id=str(interaction.guild.id) if interaction.guild else None,
             )
             if not deleted:
                 await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
@@ -661,11 +665,19 @@ class SnoozeConfirmView(ui.View):
             return
 
         try:
-            await db.aexecute(
-                "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3",
+            res = await db.aexecute(
+                """UPDATE tasks
+                   SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW()
+                   WHERE task_id=$2 AND owner_id=$3
+                     AND is_deleted=FALSE
+                     AND status IN ('Pending', 'In_Progress')""",
                 (self.new_deadline_iso, self.task_id, self.uid),
             )
+            if isinstance(res, str) and res.endswith(" 0"):
+                await interaction.followup.send(t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True)
+                return
             await db.alog_action(self.uid, "task_snoozed", str(self.task_id), f"new_dl={self.new_deadline_iso}")
+            db.query_cache.invalidate_tables(["tasks"])
             db.invalidate_stats(self.uid)
         except Exception as exc:
             log.error("Task snooze failed: %s", exc)

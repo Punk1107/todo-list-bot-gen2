@@ -24,6 +24,19 @@ from locales.i18n import t
 log = logging.getLogger(__name__)
 
 
+def _safe_hex_color(raw: Optional[str], default: int = 0x5865F2) -> int:
+    """Safely parse a '#RRGGBB' hex color string without raising ValueError."""
+    if not raw or not isinstance(raw, str):
+        return default
+    cleaned = raw.strip().lstrip("#")
+    if len(cleaned) != 6:
+        return default
+    try:
+        return int(cleaned, 16)
+    except ValueError:
+        return default
+
+
 def _progress_bar(pct: int, length: int = 12) -> str:
     """ASCII/Emoji progress bar."""
     pct = max(0, min(100, int(pct)))
@@ -158,7 +171,7 @@ def build_poker_embed(session: PlanningPokerSession, lang: str = "th") -> discor
 
 def build_epic_embed(epic: Epic, tasks: list[dict[str, Any]], lang: str = "th") -> discord.Embed:
     """Build Epic view with Hierarchical Tree View."""
-    color = int(epic.color.lstrip("#"), 16) if epic.color.startswith("#") else 0x5865F2
+    color = _safe_hex_color(epic.color, default=0x5865F2)
     embed = discord.Embed(
         title=f"👑 Epic: {epic.name} (#{epic.epic_id})",
         color=color,
@@ -442,13 +455,45 @@ class RetroBoardView(ui.View):
         self.project_id = project_id
         self.lang = lang
 
+    async def _verify_project_access(
+        self,
+        interaction: discord.Interaction,
+        *,
+        require_write: bool = False,
+    ) -> bool:
+        """Ensure actor is an authorized member of this retrospective's project."""
+        if not interaction.guild:
+            await interaction.response.send_message(t("proj_guild_only", self.lang), ephemeral=True)
+            return False
+        uid = str(interaction.user.id)
+        guild_id = str(interaction.guild.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(self.project_id, guild_id)
+        except collab_service.ProjectNotFound:
+            await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+            return False
+        if is_admin or proj.owner_id == uid:
+            return True
+        role = await collab_service.get_member_role(self.project_id, uid)
+        allowed = ("owner", "lead", "member") if require_write else ("owner", "lead", "member", "viewer")
+        if role not in allowed:
+            await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+            return False
+        return True
+
     @ui.button(label="➕ Add Card", style=discord.ButtonStyle.primary, row=0)
     async def btn_add_card(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_project_access(interaction, require_write=True):
+            return
         modal = RetroAddCardModal(self.sprint_id, self.lang)
         await interaction.response.send_modal(modal)
 
     @ui.button(label="🗳️ Cast Dot Vote", style=discord.ButtonStyle.secondary, row=0)
     async def btn_vote(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_project_access(interaction, require_write=True):
+            return
         board = await service.get_retro_board(self.sprint_id)
         all_cards = board[RetroColumn.WELL.value] + board[RetroColumn.IMPROVE.value] + board[RetroColumn.ACTION.value]
         if not all_cards:
@@ -461,6 +506,8 @@ class RetroBoardView(ui.View):
 
     @ui.button(label="🔄 Refresh Board", style=discord.ButtonStyle.secondary, row=0)
     async def btn_refresh(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_project_access(interaction, require_write=False):
+            return
         board = await service.get_retro_board(self.sprint_id)
         uid = str(interaction.user.id)
         new_embed = build_retro_embed(self.sprint_id, board, self.lang, user_id=uid)
@@ -468,6 +515,8 @@ class RetroBoardView(ui.View):
 
     @ui.button(label="🚀 Convert Actions to Tasks", style=discord.ButtonStyle.success, row=1)
     async def btn_convert_actions(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_project_access(interaction, require_write=True):
+            return
         uid = str(interaction.user.id)
         count = await service.convert_action_items_to_tasks(self.sprint_id, self.project_id, uid)
         if count > 0:
@@ -498,9 +547,14 @@ class SprintCloseConfirmView(ui.View):
     async def btn_backlog(self, interaction: discord.Interaction, button: ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
-        sprint, done_cnt, carried_cnt, pts = await service.close_sprint(
-            self.sprint_id, self.project_id, uid, carryover_target="backlog"
-        )
+        try:
+            sprint, done_cnt, carried_cnt, pts = await service.close_sprint(
+                self.sprint_id, self.project_id, uid, carryover_target="backlog"
+            )
+        except Exception as exc:
+            log.error("SprintCloseConfirmView close_sprint failed: %s", exc)
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
         self.stop()
         summary_msg = t(
             "sprint_closed_summary",

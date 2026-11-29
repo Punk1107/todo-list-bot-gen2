@@ -336,11 +336,26 @@ class TaskSelectFromSearch(ui.Select):
         task_owner = str(row["owner_id"]) if "owner_id" in row.keys() and row["owner_id"] else self.uid
         is_private = bool(row["is_private"]) if "is_private" in row.keys() else False
         task_guild = str(row["guild_id"]) if "guild_id" in row.keys() and row["guild_id"] else None
+        task_proj = row["project_id"] if "project_id" in row.keys() else None
         inter_guild = str(interaction.guild.id) if interaction.guild else None
         if task_owner != self.uid:
             if is_private or not task_guild or task_guild != inter_guild:
                 await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
                 return
+            if task_proj is not None:
+                is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+                if not is_admin:
+                    from collaboration import service as collab_service
+                    try:
+                        proj = await collab_service.get_project(int(task_proj), task_guild)
+                    except collab_service.ProjectNotFound:
+                        await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                        return
+                    if proj.owner_id != self.uid:
+                        role = await collab_service.get_member_role(int(task_proj), self.uid)
+                        if role is None:
+                            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                            return
         categories = await db.afetchall(
             "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
             (task_owner,),
@@ -551,11 +566,26 @@ class TaskQuickActionFromRecommend(ui.Select):
         task_owner = str(row["owner_id"]) if "owner_id" in row.keys() and row["owner_id"] else self.uid
         is_private = bool(row["is_private"]) if "is_private" in row.keys() else False
         task_guild = str(row["guild_id"]) if "guild_id" in row.keys() and row["guild_id"] else None
+        task_proj = row["project_id"] if "project_id" in row.keys() else None
         inter_guild = str(interaction.guild.id) if interaction.guild else None
         if task_owner != self.uid:
             if is_private or not task_guild or task_guild != inter_guild:
                 await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
                 return
+            if task_proj is not None:
+                is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+                if not is_admin:
+                    from collaboration import service as collab_service
+                    try:
+                        proj = await collab_service.get_project(int(task_proj), task_guild)
+                    except collab_service.ProjectNotFound:
+                        await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                        return
+                    if proj.owner_id != self.uid:
+                        role = await collab_service.get_member_role(int(task_proj), self.uid)
+                        if role is None:
+                            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                            return
         categories = await db.afetchall(
             "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
             (task_owner,),

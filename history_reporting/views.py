@@ -97,7 +97,7 @@ class TaskHistoryView(ui.View):
                     else str(ev.created_at)[:16]
                 )
                 embed.add_field(
-                    name=f"{ev.icon} {created_str} &bull; <@{ev.user_id}>",
+                    name=f"{ev.icon} {created_str} • <@{ev.user_id}>",
                     value=f"╰ {ev.format_description()}",
                     inline=False,
                 )
