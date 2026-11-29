@@ -116,12 +116,18 @@ async def require_role(
     user_id: str,
     minimum_role: str,          # "viewer" | "member" | "lead"
     is_guild_admin: bool = False,
+    *,
+    caller_guild_id: Optional[str] = None,
 ) -> None:
     """
     Raise ProjectPermissionError if user_id does not meet minimum_role.
-    Guild admins bypass all checks.
+    Only home-guild admins bypass role checks (partner-guild admins in
+    federated guilds cannot escalate past their project role).
     """
-    if is_guild_admin:
+    is_home_admin = is_guild_admin and (
+        caller_guild_id is None or str(caller_guild_id) == str(project.guild_id)
+    )
+    if is_home_admin:
         return
     if project.owner_id == user_id:
         return  # owner always passes
@@ -184,12 +190,17 @@ async def require_project_permission(
     user_id: str,
     permission: str,
     is_guild_admin: bool = False,
+    *,
+    caller_guild_id: Optional[str] = None,
 ) -> None:
     """Raise ProjectPermissionError if user_id lacks the required granular permission."""
-    if is_guild_admin or project.owner_id == user_id:
+    is_home_admin = is_guild_admin and (
+        caller_guild_id is None or str(caller_guild_id) == str(project.guild_id)
+    )
+    if is_home_admin or project.owner_id == user_id:
         return
     allowed = await check_project_permission(
-        project.project_id, user_id, permission, is_guild_admin=is_guild_admin
+        project.project_id, user_id, permission, is_guild_admin=is_home_admin
     )
     if not allowed:
         raise ProjectPermissionError(permission)
@@ -399,9 +410,7 @@ async def update_project_manual_progress(
 ) -> Project:
     """Update manual progress percentage (0-100) for projects. Requires Member, Lead, or Admin."""
     project = await get_project(project_id, guild_id)
-    actor_role = await get_member_role(project_id, actor_id)
-    if not (actor_role is not None or is_guild_admin):
-        raise ProjectPermissionError("member")
+    await require_role(project, actor_id, "member", is_guild_admin, caller_guild_id=guild_id)
     prog_val = max(0, min(100, int(progress)))
     await db.execute(
         "UPDATE projects SET manual_progress=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
@@ -1111,10 +1120,22 @@ async def claim_task(
         if blockers:
             raise TaskBlocked(blockers)
 
-    # Auto-add claimant as member if not already in project
+    # Reject read-only viewers before checking WIP limits or mutating memberships
     existing_role = await get_member_role(project_id, claimer_id)
     if existing_role == "viewer":
         raise ProjectPermissionError("member")
+
+    if task.status == "Pending":
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+        if wip_limit > 0:
+            row = await db.fetchone(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
+                (project_id, guild_id),
+            )
+            current_wip = row["cnt"] if row else 0
+            if current_wip >= wip_limit:
+                raise WipLimitExceeded(current_wip, wip_limit)
+
     if existing_role is None:
         from utils.helpers import ensure_user
         await ensure_user(claimer_id)
@@ -1133,15 +1154,6 @@ async def claim_task(
     )
     # Move to In_Progress if still Pending
     if task.status == "Pending":
-        wip_limit = await get_project_wip_limit(project_id, guild_id)
-        if wip_limit is not None and wip_limit > 0:
-            row = await db.fetchone(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                (project_id, guild_id),
-            )
-            current_wip = row["cnt"] if row else 0
-            if current_wip >= wip_limit:
-                raise WipLimitExceeded(current_wip, wip_limit)
         await db.execute(
             "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
             " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
@@ -1171,6 +1183,15 @@ async def assign_task(
         blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
         if blockers:
             raise TaskBlocked(blockers)
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+        if wip_limit > 0:
+            row = await db.fetchone(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
+                (project_id, guild_id),
+            )
+            current_wip = row["cnt"] if row else 0
+            if current_wip >= wip_limit:
+                raise WipLimitExceeded(current_wip, wip_limit)
 
     # Ensure assignee is a user in our DB
     from utils.helpers import ensure_user
@@ -1188,15 +1209,6 @@ async def assign_task(
         (task_id, assignee_id),
     )
     if task.status == "Pending":
-        wip_limit = await get_project_wip_limit(project_id, guild_id)
-        if wip_limit is not None and wip_limit > 0:
-            row = await db.fetchone(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                (project_id, guild_id),
-            )
-            current_wip = row["cnt"] if row else 0
-            if current_wip >= wip_limit:
-                raise WipLimitExceeded(current_wip, wip_limit)
         await db.execute(
             "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
             " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
@@ -1268,7 +1280,7 @@ async def update_task_status(
             raise TaskBlocked(blockers)
 
     if new_status == "In_Progress" and task.status != "In_Progress":
-        wip_limit = await get_project_wip_limit(project_id, guild_id)
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
         if wip_limit and wip_limit > 0 and not is_guild_admin:
             row = await db.fetchone(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
@@ -1425,7 +1437,7 @@ async def get_project_board(
              )
              for r in (rows or [])]
 
-    wip_limit = await get_project_wip_limit(project_id, guild_id)
+    wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
 
     return BoardData(
         project     = project,

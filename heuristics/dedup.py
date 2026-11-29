@@ -104,6 +104,8 @@ async def find_potential_duplicate(
     owner_id: str,
     guild_id: Optional[str] = None,
     threshold: float = 0.80,
+    exclude_task_id: Optional[int] = None,
+    include_private: bool = False,
 ) -> Optional[dict[str, Any]]:
     """
     Finds existing open tasks that are >= threshold similar to task_name.
@@ -112,31 +114,58 @@ async def find_potential_duplicate(
     if not task_name or not task_name.strip():
         return None
 
-    # Query up to 100 recent open tasks for the user or public guild tasks
-    query = """
-        SELECT task_id, task, status, priority, created_at
-        FROM tasks
+    owner_filter = "t.owner_id = $1" if include_private else "(t.owner_id = $1 AND COALESCE(is_private, FALSE) = FALSE)"
+    exclude_clause = "AND t.task_id != $3" if exclude_task_id is not None else ""
+
+    # Query up to 100 recent open tasks the caller can legitimately see
+    query = f"""
+        SELECT t.task_id, t.task, t.status, t.priority, t.created_at
+        FROM tasks t
         WHERE (
-              owner_id = $1
-              OR (guild_id IS NOT NULL AND guild_id = $2 AND COALESCE(is_private, FALSE) = FALSE)
+              {owner_filter}
+              OR (
+                  t.guild_id IS NOT NULL
+                  AND t.guild_id = $2
+                  AND COALESCE(is_private, FALSE) = FALSE
+                  AND t.project_id IS NOT NULL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM projects p
+                          WHERE p.project_id = t.project_id AND p.owner_id = $1
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM project_members pm
+                          WHERE pm.project_id = t.project_id AND pm.user_id = $1
+                      )
+                  )
+              )
           )
-          AND status NOT IN ('Completed', 'Cancelled')
-          AND is_deleted = FALSE
-        ORDER BY task_id DESC
+          AND t.status NOT IN ('Completed', 'Cancelled')
+          AND t.is_deleted = FALSE
+          {exclude_clause}
+        ORDER BY t.task_id DESC
         LIMIT 100
     """
-    rows = await db.fetchall(query, (str(owner_id), str(guild_id) if guild_id else "NONE"))
+    params: tuple[Any, ...] = (
+        (str(owner_id), str(guild_id) if guild_id else "NONE", int(exclude_task_id))
+        if exclude_task_id is not None
+        else (str(owner_id), str(guild_id) if guild_id else "NONE")
+    )
+    rows = await db.fetchall(query, params)
 
     best_match: Optional[dict[str, Any]] = None
     best_sim = 0.0
 
     for r in rows:
+        tid = int(r["task_id"])
+        if exclude_task_id is not None and tid == int(exclude_task_id):
+            continue
         existing_title = str(r["task"] or "")
         sim = calculate_task_similarity(task_name, existing_title)
         if sim >= threshold and sim > best_sim:
             best_sim = sim
             best_match = {
-                "task_id": int(r["task_id"]),
+                "task_id": tid,
                 "task": existing_title,
                 "similarity": round(best_sim, 2),
                 "similarity_pct": int(round(best_sim * 100)),

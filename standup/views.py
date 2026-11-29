@@ -35,24 +35,41 @@ def build_standup_digest_embed(
         embed.description += f"\n\n*{t('standup_no_entries', lang)}*"
         return embed
 
-    for item in entries:
+    total_chars = len(embed.title or "") + len(embed.description or "")
+    shown = 0
+    for item in entries[:25]:
         user_mention = f"<@{item.user_id}>"
-        yesterday_fmt = service.format_standup_text_with_tasks(item.yesterday_text)
-        today_fmt = service.format_standup_text_with_tasks(item.today_text)
-        blocker_fmt = service.format_standup_text_with_tasks(item.blockers_text) if item.blockers_text else "— ไม่มี / None"
+        yesterday_fmt = service.format_standup_text_with_tasks(item.yesterday_text)[:300]
+        today_fmt = service.format_standup_text_with_tasks(item.today_text)[:300]
+        blocker_fmt = (
+            service.format_standup_text_with_tasks(item.blockers_text)[:250]
+            if item.blockers_text
+            else "— ไม่มี / None"
+        )
 
         lines = [
             f"**✅ เมื่อวานนี้ (Yesterday):**\n> {yesterday_fmt}",
             f"**🎯 วันนี้ (Today):**\n> {today_fmt}",
             f"**⚠️ อุปสรรค/ปัญหา (Blockers):**\n> {blocker_fmt}",
         ]
+        field_name = f"👤 สมาชิก: {user_mention}"[:256]
+        field_val = "\n".join(lines)[:1024]
+        if total_chars + len(field_name) + len(field_val) > 5800:
+            break
         embed.add_field(
-            name=f"👤 สมาชิก: {user_mention}",
-            value="\n".join(lines),
+            name=field_name,
+            value=field_val,
             inline=False,
         )
+        total_chars += len(field_name) + len(field_val)
+        shown += 1
 
-    embed.set_footer(text="Daily Standup · ตอบแบบฟอร์มได้ด้วยคำสั่ง /standup submit")
+    if len(entries) > shown:
+        embed.set_footer(
+            text=f"แสดง {shown}/{len(entries)} คน · Daily Standup · /standup submit"
+        )
+    else:
+        embed.set_footer(text="Daily Standup · ตอบแบบฟอร์มได้ด้วยคำสั่ง /standup submit")
     return embed
 
 
@@ -120,7 +137,7 @@ class StandupSubmitModal(ui.Modal):
 class StandupButtonView(ui.View):
     """View with a single button allowing team members to launch the Standup modal."""
 
-    def __init__(self, guild_id: str, lang: str = "th") -> None:
+    def __init__(self, guild_id: str = "", lang: str = "th") -> None:
         super().__init__(timeout=None)
         self.guild_id = guild_id
         self.lang = lang

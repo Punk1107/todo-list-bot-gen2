@@ -36,6 +36,7 @@ async def _verify_scope_access(
     task_id: Optional[int] = None,
     require_write: bool = False,
     is_guild_admin: bool = False,
+    allow_deleted_task: bool = False,
 ) -> Optional[int]:
     """Validate linked project_id / task_id permissions and infer project_id from task if omitted."""
     resolved_project_id = project_id
@@ -49,25 +50,28 @@ async def _verify_scope_access(
             (task_id,),
         )
         if not t_row or t_row.get("is_deleted"):
-            raise DocumentValidationError("doc_task_not_found")
-        t_guild = t_row.get("guild_id")
-        t_proj = t_row.get("project_id")
-        task_owner_id = str(t_row["owner_id"])
-        task_is_private = bool(t_row.get("is_private"))
+            if not allow_deleted_task:
+                raise DocumentValidationError("doc_task_not_found")
+            t_row = None
+        if t_row is not None:
+            t_guild = t_row.get("guild_id")
+            t_proj = t_row.get("project_id")
+            task_owner_id = str(t_row["owner_id"])
+            task_is_private = bool(t_row.get("is_private"))
 
-        if t_guild is None:
-            # Personal DM task: strictly accessible only by its owner (never guild admins)
-            if task_owner_id != user_id:
+            if t_guild is None:
+                # Personal DM task: strictly accessible only by its owner (never guild admins)
+                if task_owner_id != user_id:
+                    raise DocumentAccessDenied("permission_denied")
+            elif str(t_guild) != guild_id:
                 raise DocumentAccessDenied("permission_denied")
-        elif str(t_guild) != guild_id:
-            raise DocumentAccessDenied("permission_denied")
 
-        if t_proj is not None:
-            if resolved_project_id is not None and int(t_proj) != resolved_project_id:
-                raise DocumentValidationError("doc_task_project_mismatch")
-            resolved_project_id = int(t_proj)
-        elif task_owner_id != user_id and (task_is_private or not is_guild_admin):
-            raise DocumentAccessDenied("permission_denied")
+            if t_proj is not None:
+                if resolved_project_id is not None and int(t_proj) != resolved_project_id:
+                    raise DocumentValidationError("doc_task_project_mismatch")
+                resolved_project_id = int(t_proj)
+            elif task_owner_id != user_id and (task_is_private or not is_guild_admin):
+                raise DocumentAccessDenied("permission_denied")
 
     if resolved_project_id is not None:
         from collaboration import service as collab_service
@@ -95,6 +99,7 @@ async def _ensure_unique_slug(
 ) -> str:
     """Guarantee a collision-free slug within ``(guild_id, COALESCE(project_id, 0))``."""
     base = slugify_title(raw_slug)
+    prefix = base[:50]
     rows = await db.afetchall(
         """SELECT doc_id, LOWER(slug) AS slug
            FROM project_documents
@@ -102,7 +107,7 @@ async def _ensure_unique_slug(
              AND COALESCE(project_id, 0) = $2
              AND slug IS NOT NULL
              AND LOWER(slug) LIKE $3""",
-        (guild_id, project_id or 0, f"{base}%"),
+        (guild_id, project_id or 0, f"{prefix}%"),
     )
     existing = {
         str(r["slug"])
@@ -112,9 +117,13 @@ async def _ensure_unique_slug(
     if base not in existing:
         return base
     idx = 2
-    while f"{base}-{idx}" in existing:
+    while True:
+        suffix = f"-{idx}"
+        stem = base[: 60 - len(suffix)].rstrip("-_") or "doc"
+        candidate = f"{stem}{suffix}"
+        if candidate not in existing:
+            return candidate
         idx += 1
-    return f"{base}-{idx}"[:60]
 
 
 def _normalize_doc_type(doc_type: Optional[str]) -> str:
@@ -220,6 +229,7 @@ async def get_document(
         task_id=doc.task_id,
         require_write=False,
         is_guild_admin=is_guild_admin,
+        allow_deleted_task=(is_guild_admin or doc.author_id == user_id or doc.project_id is not None),
     )
     return doc
 

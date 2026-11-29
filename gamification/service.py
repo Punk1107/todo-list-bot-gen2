@@ -207,17 +207,20 @@ async def complete_personal_task(
     user_id: str,
     *,
     allow_assigned: bool = False,
+    role_authorized: bool = False,
 ) -> Optional[list[str]]:
     """Complete an owned or assigned task and record gamification data in the same transaction."""
     owner_to_invalidate: Optional[str] = None
-    if allow_assigned:
-        scope_clause = "(owner_id=$2 OR $2::text IS NOT NULL)"
-    else:
+    if role_authorized:
+        scope_clause = "$2::text IS NOT NULL"
+    elif allow_assigned:
         scope_clause = """(
             owner_id=$2
             OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id=tasks.task_id AND ta.user_id=$2)
             OR EXISTS (SELECT 1 FROM task_assignments ta2 WHERE ta2.task_id=tasks.task_id AND ta2.user_id=$2)
         )"""
+    else:
+        scope_clause = "owner_id=$2"
     async with db.acquire() as conn:
         async with conn.transaction():
             task = await conn.fetchrow(

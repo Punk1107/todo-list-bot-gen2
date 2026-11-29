@@ -20,7 +20,9 @@ from utils.helpers import ensure_user, get_user_lang
 
 log = logging.getLogger(__name__)
 
-TASK_ID_RE = re.compile(r"#(\d+)")
+# Match #123 task references while excluding Discord channel mentions (<#123456789012345678>)
+TASK_ID_RE = re.compile(r"(?<![<@&!])#(\d{1,9})\b")
+_MAX_INT32 = 2_147_483_647
 
 
 class ReactionCog(commands.Cog, name="ReactionTriggers"):
@@ -149,6 +151,8 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
             return
 
         task_id = int(match.group(1))
+        if task_id <= 0 or task_id > _MAX_INT32:
+            return
         guild_id_raw = getattr(payload, "guild_id", None)
         guild_clause = ""
         params: tuple = (task_id, user_id)

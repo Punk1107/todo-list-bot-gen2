@@ -171,9 +171,11 @@ class SupabaseStorageClient:
                 )
             data = await resp.json()
         signed_path = data.get("signedURL") or data.get("signedUrl", "")
-        # signedURL may be a relative path; make it absolute
-        if signed_path.startswith("/"):
+        # signedURL from Supabase is often "/object/sign/..." without "/storage/v1"
+        if signed_path.startswith(_STORAGE_PREFIX + "/"):
             return f"{self._base}{signed_path}"
+        if signed_path.startswith("/"):
+            return f"{self._base}{_STORAGE_PREFIX}{signed_path}"
         return signed_path
 
     # ── List ───────────────────────────────────────────────────────────────────

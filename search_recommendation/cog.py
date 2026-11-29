@@ -170,7 +170,7 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
             active_filters=active_filters,
         )
 
-        await interaction.followup.send(embed=embed, view=view, ephemeral=is_personal)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         view._message = await interaction.original_response()
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -210,12 +210,12 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
         tz_name = await get_user_timezone(uid)
         await ensure_user(uid, lang)
 
-        # Determine scope before defer so personal recommendations stay private in guild channels
+        # Always defer/respond ephemerally so private or restricted project tasks never leak publicly
         guild_id_val: Optional[str] = None
         scope_val = scope.value if scope else "personal"
         is_personal = (scope_val != "guild" or interaction.guild is None)
 
-        await interaction.response.defer(ephemeral=is_personal)
+        await interaction.response.defer(ephemeral=True)
 
         # Clamp limit
         limit = max(1, min(limit, 10))
@@ -260,7 +260,7 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
             scope_label=scope_label,
         )
 
-        await interaction.followup.send(embed=embed, view=view, ephemeral=is_personal)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         view._message = await interaction.original_response()
 
 

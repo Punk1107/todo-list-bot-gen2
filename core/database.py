@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import time
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
@@ -204,6 +205,43 @@ _KNOWN_TABLES = {
     "federation_invites", "task_role_assignments", "task_assignment_signoffs",
     "audit_log_summary", "user_themes", "guild_themes",
 }
+
+_SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
+_WRITE_START_RE = re.compile(r"^(?:insert|update|delete|create|alter|drop|truncate|merge|grant|revoke|refresh)\b", re.IGNORECASE)
+_CTE_WRITE_RE = re.compile(r"\b(?:insert|update|delete)\b", re.IGNORECASE)
+_SET_CLAUSE_RE = re.compile(r"\bset\b(.*?)(?:\bwhere\b|\breturning\b|$)", re.IGNORECASE | re.DOTALL)
+_HEARTBEAT_COLS = frozenset({"last_reminder", "last_active", "last_digest_date", "dm_reminded"})
+
+
+def _is_write_sql(sql: str) -> bool:
+    """Return True if SQL mutates data/schema (including INSERT/UPDATE/DELETE ... RETURNING and mutating CTEs)."""
+    stripped = _SQL_COMMENT_RE.sub("", sql).lstrip()
+    if _WRITE_START_RE.match(stripped):
+        return True
+    if stripped[:4].lower() == "with" and _CTE_WRITE_RE.search(stripped):
+        return True
+    return False
+
+
+def _is_heartbeat_only_sql(sql: str) -> bool:
+    """Return True only when an UPDATE solely modifies background heartbeat/reminder columns."""
+    stripped = _SQL_COMMENT_RE.sub("", sql).lstrip()
+    if not stripped[:6].lower().startswith("update"):
+        return False
+    m = _SET_CLAUSE_RE.search(stripped)
+    if not m:
+        return False
+    assignments = [part.strip() for part in m.group(1).split(",") if part.strip()]
+    if not assignments:
+        return False
+    for part in assignments:
+        if "=" not in part:
+            return False
+        col = part.split("=", 1)[0].strip().strip('"').lower()
+        if col not in _HEARTBEAT_COLS:
+            return False
+    return True
+
 
 def _detect_tables(sql: str) -> set[str]:
     """Detect which database tables are referenced in a SQL query string."""
@@ -1992,21 +2030,19 @@ class DatabaseManager:
         Retries on transient connection errors with exponential backoff.
         """
         p = self._normalize_args(args, params)
-        lower_sql = sql.lower()
-        if "last_reminder" in lower_sql or "last_active" in lower_sql or "last_digest_date" in lower_sql:
-            pass  # Background timestamp writes don't invalidate user query caches
-        else:
-            tables = _detect_tables(sql)
-            if tables:
-                self.query_cache.invalidate_tables(list(tables))
-            else:
-                self.query_cache.invalidate_all()
+        skip_invalidation = _is_heartbeat_only_sql(sql)
 
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
                 async with self._pool.acquire() as conn:
                     result = await conn.execute(sql, *p)
+                if not skip_invalidation:
+                    tables = _detect_tables(sql)
+                    if tables:
+                        self.query_cache.invalidate_tables(list(tables))
+                    else:
+                        self.query_cache.invalidate_all()
                 return result
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2060,25 +2096,16 @@ class DatabaseManager:
         Far more efficient than calling execute() N times for bulk operations.
         """
         all_tables: set[str] = set()
-        has_substantive = False
         has_unknown = False
 
         for stmt_sql, _ in statements:
-            lower = stmt_sql.lower()
-            if "last_reminder" in lower or "last_active" in lower or "last_digest_date" in lower:
+            if _is_heartbeat_only_sql(stmt_sql):
                 continue
-            has_substantive = True
             tables = _detect_tables(stmt_sql)
             if tables:
                 all_tables.update(tables)
             else:
                 has_unknown = True
-
-        if all_tables:
-            self.query_cache.invalidate_tables(list(all_tables))
-        elif has_unknown:
-            self.query_cache.invalidate_all()
-        # If no substantive writes (only timestamp updates), preserve query cache
 
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
@@ -2086,6 +2113,10 @@ class DatabaseManager:
                     async with conn.transaction():
                         for sql, params in statements:
                             await conn.execute(sql, *params)
+                if all_tables:
+                    self.query_cache.invalidate_tables(list(all_tables))
+                elif has_unknown:
+                    self.query_cache.invalidate_all()
                 return
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2102,18 +2133,28 @@ class DatabaseManager:
         raise RuntimeError("DB execute_batch failed after retries")
 
     async def fetchone(self, sql: str, *args: Any, params: Any = None) -> Optional[asyncpg.Record]:
-        """Fetch a single row. Results are L1-cached. Retries on transient connection errors."""
+        """Fetch a single row. Read results are L1-cached; write queries bypass cache and invalidate tables."""
         p = self._normalize_args(args, params)
-        cached = self.query_cache.get(sql, p)
-        if not isinstance(cached, _MissType):
-            return cached
+        is_write = _is_write_sql(sql)
+        if not is_write:
+            cached = self.query_cache.get(sql, p)
+            if not isinstance(cached, _MissType):
+                return cached
 
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
                 async with self._pool.acquire() as conn:
                     result = await conn.fetchrow(sql, *p)
-                self.query_cache.set(sql, p, result)
+                if is_write:
+                    if not _is_heartbeat_only_sql(sql):
+                        tables = _detect_tables(sql)
+                        if tables:
+                            self.query_cache.invalidate_tables(list(tables))
+                        else:
+                            self.query_cache.invalidate_all()
+                else:
+                    self.query_cache.set(sql, p, result)
                 return result
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2132,18 +2173,28 @@ class DatabaseManager:
         raise last_exc  # type: ignore[misc]
 
     async def fetchall(self, sql: str, *args: Any, params: Any = None) -> List[asyncpg.Record]:
-        """Fetch all rows. Results are L1-cached. Retries on transient connection errors."""
+        """Fetch all rows. Read results are L1-cached; write queries bypass cache and invalidate tables."""
         p = self._normalize_args(args, params)
-        cached = self.query_cache.get(sql, p)
-        if not isinstance(cached, _MissType):
-            return cached
+        is_write = _is_write_sql(sql)
+        if not is_write:
+            cached = self.query_cache.get(sql, p)
+            if not isinstance(cached, _MissType):
+                return cached
 
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
                 async with self._pool.acquire() as conn:
                     result = await conn.fetch(sql, *p)
-                self.query_cache.set(sql, p, result)
+                if is_write:
+                    if not _is_heartbeat_only_sql(sql):
+                        tables = _detect_tables(sql)
+                        if tables:
+                            self.query_cache.invalidate_tables(list(tables))
+                        else:
+                            self.query_cache.invalidate_all()
+                else:
+                    self.query_cache.set(sql, p, result)
                 return result
             except Exception as exc:
                 if self._is_transient_error(exc):

@@ -1,11 +1,9 @@
-"""
-security_rls/sql/01_rls_functions.sql — RLS Identity Resolution & Permission Helpers
-
-Defines database functions used across all Row Level Security (RLS) policies.
-Designed to work seamlessly with:
-  1. Supabase PostgREST / Edge Functions (auth.uid() and request.jwt.claims)
-  2. Direct asyncpg Bot connections (via SET LOCAL app.current_user_id = '...')
-"""
+-- security_rls/sql/01_rls_functions.sql — RLS Identity Resolution & Permission Helpers
+--
+-- Defines database functions used across all Row Level Security (RLS) policies.
+-- Designed to work seamlessly with:
+--   1. Supabase PostgREST / Edge Functions (auth.uid() and request.jwt.claims)
+--   2. Direct asyncpg Bot connections (via SET LOCAL app.current_user_id = '...')
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 1. Identity Resolution Helper
@@ -46,7 +44,7 @@ BEGIN
         RETURN NULL;
     END;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
 
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -72,7 +70,7 @@ BEGIN
           AND owner_id = p_user_id
     );
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
 
 
 CREATE OR REPLACE FUNCTION get_project_role(p_project_id INTEGER, p_user_id TEXT)
@@ -98,7 +96,7 @@ BEGIN
 
     RETURN v_role;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
 
 
 CREATE OR REPLACE FUNCTION can_manage_project_tasks(p_project_id INTEGER, p_user_id TEXT)
@@ -109,4 +107,4 @@ BEGIN
     v_role := get_project_role(p_project_id, p_user_id);
     RETURN v_role IN ('lead', 'member');
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;

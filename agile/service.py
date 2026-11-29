@@ -130,8 +130,13 @@ async def close_sprint(
     Returns: (Sprint, completed_tasks_count, carried_tasks_count, completed_points)
     """
     sprint = await get_sprint(sprint_id)
-    if not sprint:
-        raise SprintNotFoundError(f"Sprint #{sprint_id} not found.")
+    if not sprint or int(sprint.project_id) != int(project_id):
+        raise SprintNotFoundError(f"Sprint #{sprint_id} not found in Project #{project_id}.")
+
+    if carryover_target == "next" and next_sprint_id:
+        target_sprint = await get_sprint(next_sprint_id)
+        if not target_sprint or int(target_sprint.project_id) != int(project_id):
+            raise SprintNotFoundError(f"Target Sprint #{next_sprint_id} not found in Project #{project_id}.")
 
     # 1. Query tasks in this sprint
     tasks = await db.afetchall(
@@ -139,11 +144,11 @@ async def close_sprint(
         (sprint_id,),
     )
     completed_tasks = [t for t in tasks if t["status"] == "Completed"]
-    unfinished_tasks = [t for t in tasks if t["status"] != "Completed"]
+    unfinished_tasks = [t for t in tasks if t["status"] not in ("Completed", "Cancelled")]
 
     completed_points = sum(int(t["story_points"] or 0) for t in completed_tasks)
 
-    # 2. Carryover unfinished tasks
+    # 2. Carryover unfinished tasks (never carry over Completed or Cancelled tasks)
     carried_count = len(unfinished_tasks)
     if unfinished_tasks:
         if carryover_target == "next" and next_sprint_id:
@@ -151,7 +156,7 @@ async def close_sprint(
                 """
                 UPDATE tasks
                 SET sprint_id = $1
-                WHERE sprint_id = $2 AND status != 'Completed' AND is_deleted = FALSE
+                WHERE sprint_id = $2 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
                 """,
                 (next_sprint_id, sprint_id),
             )
@@ -160,7 +165,7 @@ async def close_sprint(
                 """
                 UPDATE tasks
                 SET sprint_id = NULL
-                WHERE sprint_id = $1 AND status != 'Completed' AND is_deleted = FALSE
+                WHERE sprint_id = $1 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
                 """,
                 (sprint_id,),
             )
@@ -539,7 +544,10 @@ async def get_epic(epic_id: int) -> Optional[Epic]:
 
 
 async def attach_task_to_epic(task_id: int, epic_id: int, project_id: int) -> bool:
-    """Link a task to an epic."""
+    """Link a task to an epic within the same project."""
+    epic = await get_epic(epic_id)
+    if not epic or int(epic.project_id) != int(project_id):
+        return False
     res = await db.aexecute(
         "UPDATE tasks SET epic_id = $1 WHERE task_id = $2 AND project_id = $3 AND is_deleted = FALSE",
         (epic_id, task_id, project_id),
@@ -555,12 +563,12 @@ async def get_epic_tree(epic_id: int) -> dict[str, Any]:
     if not epic:
         raise EpicNotFoundError(f"Epic #{epic_id} not found.")
 
-    # Fetch main tasks
+    # Fetch non-private tasks in this epic
     tasks = await db.afetchall(
         """
         SELECT task_id, task, status, priority, story_points, parent_task_id
         FROM tasks
-        WHERE epic_id = $1 AND is_deleted = FALSE
+        WHERE epic_id = $1 AND is_deleted = FALSE AND COALESCE(is_private, FALSE) = FALSE
         ORDER BY parent_task_id NULLS FIRST, task_id ASC
         """,
         (epic_id,),

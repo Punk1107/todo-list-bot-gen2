@@ -153,7 +153,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             content=t("doc_created_msg", lang, doc_id=created.doc_id, slug=created.slug or created.doc_id),
             embed=viewer.make_embed(),
             view=viewer,
-            ephemeral=is_task_linked,
+            ephemeral=(is_task_linked or project_id is not None),
         )
 
     @doc.command(name="view", description="📖 เปิดอ่านเอกสารวิกิ / View a Markdown wiki document")
@@ -172,7 +172,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
         )
         try:
             doc = await doc_service.get_document(gid, document, uid, is_guild_admin=is_admin)
-        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied) as exc:
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
             return
 
@@ -202,7 +202,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
         )
         try:
             doc = await doc_service.get_document(gid, document, uid, is_guild_admin=is_admin)
-        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied) as exc:
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.response.send_message(t(str(exc), lang), ephemeral=True)
             return
 
@@ -299,7 +299,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
         try:
             doc = await doc_service.get_document(gid, document, uid, is_guild_admin=is_admin)
             await doc_service.delete_document(gid, doc.doc_id, uid, is_guild_admin=is_admin)
-        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied) as exc:
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
             return
 

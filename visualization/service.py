@@ -175,10 +175,17 @@ async def get_sprint_cfd_data(sprint_id: int) -> Optional[dict[str, Any]]:
     in_prog_cnt = sum(1 for t in tasks if t.get("status") in ("In_Progress", "In Progress"))
     pending_cnt = sum(1 for t in tasks if t.get("status") not in ("Completed", "In_Progress", "In Progress"))
 
-    # Construct gradual accumulation series
-    completed_series = [max(0, int(completed_cnt * (i + 1) / num_days)) for i in range(num_days)]
+    # Construct gradual accumulation series ending at exact current counts on the final day
+    total_tracked = completed_cnt + in_prog_cnt + pending_cnt
+    completed_series = [
+        completed_cnt if i == num_days - 1 else max(0, int(completed_cnt * (i + 1) / num_days))
+        for i in range(num_days)
+    ]
     in_prog_series = [in_prog_cnt] * num_days
-    pending_series = [max(0, int(pending_cnt - (pending_cnt * i / (num_days * 1.5)))) for i in range(num_days)]
+    pending_series = [
+        pending_cnt if i == num_days - 1 else max(0, total_tracked - completed_series[i] - in_prog_series[i])
+        for i in range(num_days)
+    ]
 
     return {
         "title": sprint_row.get("name") or f"Sprint #{sprint_id}",

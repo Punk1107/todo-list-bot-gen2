@@ -53,7 +53,6 @@ class TaskImportCog(commands.Cog, name="Task Import"):
             return
 
         await ensure_user(uid, lang)
-        default_dl = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         statements = [
             (
                 """INSERT INTO tasks
@@ -61,7 +60,7 @@ class TaskImportCog(commands.Cog, name="Task Import"):
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END))""",
                 (
                     task.task,
-                    task.deadline if task.deadline is not None else default_dl,
+                    task.deadline,
                     task.priority,
                     task.status,
                     task.recurring,

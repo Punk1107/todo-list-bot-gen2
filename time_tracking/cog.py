@@ -223,10 +223,16 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             return
 
         timer, entry = res
+        priv_row = await db.fetchone(
+            "SELECT COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id = $1",
+            (timer.task_id,),
+        )
+        is_private = bool(priv_row["is_private"]) if priv_row else False
         embed = build_timer_embed(interaction.user.display_name, timer, is_stopped=True, logged_entry=entry)
         await interaction.response.send_message(
             content=f"✅ {t('time_timer_stopped', lang)}",
             embed=embed,
+            ephemeral=is_private,
         )
 
     @timer_subgroup.command(
@@ -492,6 +498,18 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         except collab_service.ProjectPermissionError:
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
+        except collab_service.TaskBlocked as exc:
+            blockers_str = ", ".join(f"#{b[0]} {b[1]}" for b in exc.blockers[:3])
+            await interaction.response.send_message(t("proj_task_blocked", lang, blockers=blockers_str), ephemeral=True)
+            return
+        except collab_service.WipLimitExceeded as exc:
+            await interaction.response.send_message(
+                f"⚠️ WIP limit reached ({exc.current}/{exc.limit}).", ephemeral=True
+            )
+            return
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
 
         response_text = f"✅ Assigned task **#{task_id}: {task.task[:60]}** to {member.mention}."
         if task.burnout_warning:
@@ -500,7 +518,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             burnout_text = t("workload_burnout_warning", lang, member=member.display_name, pct=pct_val)
             response_text += f"\n\n⚠️ **{burnout_text}**"
 
-        await interaction.response.send_message(response_text)
+        await interaction.response.send_message(response_text, ephemeral=bool(getattr(task, "is_private", False)))
 
 
 async def setup(bot: commands.Bot) -> None:

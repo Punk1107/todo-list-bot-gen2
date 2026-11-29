@@ -301,6 +301,9 @@ async def create_custom_template(
     priority: int = 0,
 ) -> TaskTemplate:
     """Create a new custom template in database."""
+    if owner_id and getattr(db, "_pool", None) is not None:
+        from utils.helpers import ensure_user
+        await ensure_user(str(owner_id))
     cleaned_name = name.strip()
     priority = max(0, min(7, int(priority)))
     json_str = json.dumps(items, ensure_ascii=False)
@@ -471,11 +474,14 @@ async def create_template_from_task(
         "subtasks": subtasks_data,
     }
 
+    # Never expose private source tasks as guild-shared templates
+    effective_guild_id = None if parent.get("is_private") else guild_id
+
     return await create_custom_template(
         name=name,
         items=items,
         owner_id=owner_id,
-        guild_id=guild_id,
+        guild_id=effective_guild_id,
         description=f"Template created from Task #{task_id}",
         category=parent.get("tags"),
         priority=int(parent.get("priority") or 0),
@@ -1097,6 +1103,10 @@ async def add_routine_rule(
     """Register an event-driven automation rule for a guild."""
     if event_type not in ("role_added", "member_join"):
         raise ValueError("Invalid event_type. Must be 'role_added' or 'member_join'.")
+
+    if getattr(db, "_pool", None) is not None:
+        from utils.helpers import ensure_user
+        await ensure_user(str(created_by))
 
     row = await db.afetchone(
         """INSERT INTO routine_event_rules

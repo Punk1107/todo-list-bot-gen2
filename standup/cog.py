@@ -33,6 +33,11 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._sent_dates: dict[str, date] = {}  # guild_id -> date prompt sent
+        if hasattr(bot, "add_view"):
+            try:
+                bot.add_view(StandupButtonView())
+            except Exception as exc:
+                log.debug("Could not register persistent StandupButtonView: %s", exc)
         self.standup_schedule_loop.start()
 
     def cog_unload(self) -> None:

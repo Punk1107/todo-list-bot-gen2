@@ -95,7 +95,7 @@ class DocCreateModal(ui.Modal):
             content=t("doc_created_msg", self.lang, doc_id=doc.doc_id, slug=doc.slug or doc.doc_id),
             embed=viewer.make_embed(),
             view=viewer,
-            ephemeral=(self.task_id is not None),
+            ephemeral=(self.task_id is not None or self.project_id is not None),
         )
 
 
@@ -292,7 +292,7 @@ class DocViewerView(ui.View):
                 actor_id=uid,
                 is_guild_admin=is_admin,
             )
-        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied) as exc:
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.response.send_message(t(str(exc), lang), ephemeral=True)
             return
         for item in self.children:
@@ -338,7 +338,7 @@ class _DocSelectDropdown(ui.Select):
                 user_id=uid,
                 is_guild_admin=is_admin,
             )
-        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied) as exc:
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.response.send_message(t(str(exc), lang), ephemeral=True)
             return
         viewer = DocViewerView(doc=doc, guild_id=self.guild_id, user_id=uid, lang=lang)

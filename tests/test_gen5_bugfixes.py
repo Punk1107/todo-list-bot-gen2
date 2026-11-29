@@ -1091,8 +1091,8 @@ class TestRound4SystemWideBugfixes:
             mock_batch.assert_awaited_once()
             statements = mock_batch.call_args.args[0]
             _, params = statements[0]
-            # params[1] is deadline (must not be None), params[7] is is_pinned (must be int 1, not bool)
-            assert isinstance(params[1], str) and len(params[1]) > 0
+            # params[1] preserves None under no_deadline; params[7] is is_pinned (must be int 1, not bool)
+            assert params[1] is None
             assert params[7] == 1 and type(params[7]) is int
 
     @pytest.mark.asyncio
@@ -3208,3 +3208,486 @@ class TestRound9SystemWideBugfixes:
             await gview.btn_cpm.callback(inter)
             assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
             assert "embed" not in inter.response.send_message.await_args.kwargs
+
+
+
+class TestRound10SystemWideBugfixes:
+    """Regression tests for Round 10 system-wide bugfixes across all 8 categories."""
+
+    @pytest.mark.asyncio
+    async def test_db_write_cache_bypass_ensure_user_no_poison_and_rls_sql(self) -> None:
+        from pathlib import Path
+        from core.database import _is_heartbeat_only_sql, _is_write_sql
+
+        # 1. _is_write_sql detects INSERT/UPDATE/DELETE ... RETURNING & mutating CTEs
+        assert _is_write_sql("UPDATE sprint_retros SET votes = votes + 1 RETURNING votes") is True
+        assert _is_write_sql("INSERT INTO tasks (task) VALUES ($1) RETURNING task_id") is True
+        assert _is_write_sql("WITH del AS (DELETE FROM audit_log RETURNING *) SELECT * FROM del") is True
+        assert _is_write_sql("SELECT * FROM tasks WHERE task_id = $1") is False
+
+        # 2. _is_heartbeat_only_sql does NOT skip real task edits/snoozes resetting last_reminder=NULL
+        assert _is_heartbeat_only_sql("UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1") is True
+        assert _is_heartbeat_only_sql(
+            "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2"
+        ) is False
+
+        # 3. ensure_user does not poison UserCache when ON CONFLICT DO NOTHING returns INSERT 0 0
+        uid = "round10_existing_user"
+        db.user_cache.invalidate(uid)
+        with patch.object(db, "aexecute", new=AsyncMock(return_value="INSERT 0 0")):
+            await ensure_user(uid, "en")
+        assert db.user_cache.get(uid) is None
+
+        # 4. 01_rls_functions.sql has valid SQL comments (no Python triple quotes) and SET search_path
+        sql_text = Path("security_rls/sql/01_rls_functions.sql").read_text(encoding="utf-8")
+        assert '"""' not in sql_text
+        assert "SET search_path = public, pg_temp" in sql_text
+
+    @pytest.mark.asyncio
+    async def test_runtime_crashes_rpg_status_kanban_wip_discussion_and_signed_url(self) -> None:
+        from types import SimpleNamespace
+        from collaboration.models import BoardData, Project, ProjectTask
+        from collaboration.views import TaskDiscussionView, build_board_embed
+        from gamification.cog import GamificationCog
+        from storage.client import SupabaseStorageClient
+
+        # 1. /rpg status invokes level.callback cleanly instead of crashing on Command object
+        bot = MagicMock()
+        bot.wait_until_ready = AsyncMock()
+        with patch("discord.ext.tasks.Loop.start"):
+            gcog = GamificationCog(bot)
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=10, display_name="Hero")
+        inter.guild_id = None
+        inter.response = MagicMock(send_message=AsyncMock())
+        with patch.object(gcog.level, "_callback", new=AsyncMock()) as mock_level_cb:
+            await _cb(gcog.rpg_status)(gcog, inter, None)
+            mock_level_cb.assert_awaited_once_with(gcog, inter, None)
+
+        # /rpg leaderboard rejects DMs
+        with patch("gamification.cog.get_user_lang", new=AsyncMock(return_value="en")):
+            await _cb(gcog.rpg_leaderboard)(gcog, inter)
+            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+        # 2. build_board_embed handles wip_limit=None on in_progress column without TypeError
+        now_utc = datetime.now(timezone.utc)
+        proj = Project(
+            project_id=5, guild_id="100", name="Proj", description="", owner_id="1",
+            status="active", emoji="📁", color="#5865F2", channel_id=None, role_id=None,
+            created_at=now_utc, updated_at=now_utc,
+        )
+        board = BoardData(project=proj, pending=[], in_progress=[], completed=[], cancelled=[])
+        board.wip_limit = None  # type: ignore[assignment]
+        embed = build_board_embed(board, "en", "in_progress")
+        assert embed.title is not None
+
+        # 3. TaskDiscussionView binds callback to task_select (not public_thread button)
+        pt = ProjectTask(
+            task_id=42, project_id=5, guild_id="100", task="Discuss", status="Pending",
+            priority=1, deadline="", owner_id="1", description=None, tags=None,
+            created_at=now_utc, updated_at=now_utc,
+        )
+        dview = TaskDiscussionView(5, "100", "en", "1", [pt])
+        assert dview.public_thread.callback != dview._select_task
+        dview.task_select._values.clear()
+        dview.task_select._values.append("42")
+        sel_inter = MagicMock(spec=discord.Interaction)
+        sel_inter.user = MagicMock(id=1)
+        sel_inter.response = MagicMock(edit_message=AsyncMock(), send_message=AsyncMock())
+        await dview._select_task(sel_inter)
+        assert dview.selected_task_id == 42
+
+        # 4. get_signed_url prepends /storage/v1 when Supabase returns /object/sign/...
+        client = SupabaseStorageClient("https://demo.supabase.co", "key", "bucket")
+        fake_resp = MagicMock(status=200, json=AsyncMock(return_value={"signedURL": "/object/sign/bucket/a.png?token=xyz"}))
+        fake_ctx = MagicMock(__aenter__=AsyncMock(return_value=fake_resp), __aexit__=AsyncMock(return_value=False))
+        fake_session = MagicMock(post=MagicMock(return_value=fake_ctx))
+        with patch.object(client, "_get_session", return_value=fake_session):
+            signed = await client.get_signed_url("a.png")
+            assert signed == "https://demo.supabase.co/storage/v1/object/sign/bucket/a.png?token=xyz"
+
+    @pytest.mark.asyncio
+    async def test_security_permissions_federation_gamification_eca_and_audit_filter(self) -> None:
+        from types import SimpleNamespace
+        from automation.cog import AutomationCog
+        from automation import engine as auto_engine
+        from collaboration.models import DEFAULT_ROLE_PERMISSIONS, PROJECT_PERMISSIONS, Project
+        from collaboration import service as collab_service
+        from gamification import service as gam_service
+        from history_reporting import service as hr_service
+
+        # 1. custom_fields._fetch_task_for_field_write allows project member (not blocked by non-existent can_edit_tasks)
+        from custom_fields import service as cf_service
+        now_utc = datetime.now(timezone.utc)
+        proj = Project(
+            project_id=5, guild_id="HOME_GUILD", name="HomeProj", description="", owner_id="owner1",
+            status="active", emoji="📁", color="#5865F2", channel_id=None, role_id=None,
+            created_at=now_utc, updated_at=now_utc,
+        )
+        shared_row = {
+            "task_id": 10, "project_id": 5, "guild_id": "HOME_GUILD",
+            "owner_id": "owner1", "is_private": False, "custom_fields": {},
+        }
+        with (
+            patch("custom_fields.service.db.afetchone", new=AsyncMock(return_value=shared_row)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=proj)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value="member")),
+        ):
+            fetched = await cf_service._fetch_task_for_field_write(10, "HOME_GUILD", "member_2")
+            assert fetched["task_id"] == 10
+
+        # 2. Partner-guild admin cannot bypass require_role on federated project
+        with patch("collaboration.service.get_member_role", new=AsyncMock(return_value="viewer")):
+            with pytest.raises(collab_service.ProjectPermissionError):
+                await collab_service.require_role(
+                    proj, "partner_admin", "lead", is_guild_admin=True, caller_guild_id="PARTNER_GUILD"
+                )
+
+        # 3. complete_personal_task(allow_assigned=True) uses real assignment EXISTS (not tautology)
+        mock_conn = MagicMock()
+        mock_conn.fetchrow = AsyncMock(return_value=None)
+        mock_conn.transaction = MagicMock(return_value=AsyncMock(__aenter__=AsyncMock(), __aexit__=AsyncMock()))
+        mock_acquire = MagicMock(return_value=AsyncMock(__aenter__=AsyncMock(return_value=mock_conn), __aexit__=AsyncMock()))
+        with patch("gamification.service.db.acquire", mock_acquire):
+            await gam_service.complete_personal_task(99, "u2", allow_assigned=True)
+            sql_used = mock_conn.fetchrow.await_args.args[0]
+            assert "$2::text IS NOT NULL" not in sql_used
+            assert "task_assignments" in sql_used
+
+        # 4. Automation /automation create blocks assign_role escalation above actor's top_role
+        auto_bot = MagicMock()
+        auto_bot.wait_until_ready = AsyncMock()
+        with patch("discord.ext.tasks.Loop.start"):
+            acog = AutomationCog(auto_bot)
+        admin_role = MagicMock(id=999, position=50, managed=False, is_default=MagicMock(return_value=False))
+        mod_inter = MagicMock(spec=discord.Interaction)
+        mod_inter.user = MagicMock(
+            id=12,
+            guild_permissions=SimpleNamespace(administrator=False, manage_guild=True),
+            top_role=SimpleNamespace(position=10),
+        )
+        mod_inter.guild_id = 100
+        mod_inter.guild = MagicMock(
+            id=100, owner_id=1, get_role=MagicMock(return_value=admin_role),
+            me=SimpleNamespace(top_role=SimpleNamespace(position=100)),
+        )
+        mod_inter.response = MagicMock(send_message=AsyncMock())
+        choice = MagicMock(value="task_created")
+        with (
+            patch("automation.cog.ensure_user", new=AsyncMock()),
+            patch("automation.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("automation.cog.engine.create_rule", new=AsyncMock()) as mock_create_rule,
+        ):
+            await _cb(acog.auto_create)(
+                acog, mod_inter, "Escalate", choice, "{}", '{"assign_role": {"role_id": "999", "target_user_id": "12"}}'
+            )
+            mock_create_rule.assert_not_awaited()
+            assert mod_inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+        # eval_conditions handles malformed int values safely
+        assert auto_engine.eval_conditions({"priority_gte": "not_a_number"}, {"priority": 5}) is False
+
+        # 5. get_task_audit_history filters audit_log by task-scoped actions
+        with (
+            patch("history_reporting.service._fetch_accessible_task_row", new=AsyncMock(return_value={
+                "task_id": 5, "task": "Demo", "owner_id": "u1", "status": "Pending",
+                "priority": 1, "deadline": None, "category_name": None, "created_at": now_utc, "is_deleted": False,
+            })),
+            patch("history_reporting.service.db.afetchall", new=AsyncMock(return_value=[])) as mock_audit,
+        ):
+            await hr_service.get_task_audit_history(5, "u1")
+            audit_sql = mock_audit.await_args.args[0]
+            assert "action LIKE 'task_%'" in audit_sql
+
+    @pytest.mark.asyncio
+    async def test_task_privacy_dedup_stats_refresh_reminders_and_recommend(self) -> None:
+        from types import SimpleNamespace
+        from handlers.reminders_cog import _build_digest_embed
+        from handlers.task_views import EditTaskModal, TaskConflictView
+        from handlers.tasks_cog import TaskStatsView
+        from heuristics import dedup
+        from search_recommendation.query_builder import SqlQueryBuilder
+
+        # 1. EditTaskModal rejects clearing deadline on recurring task and rejects Unicode digit priority
+        future_dt = datetime.now(timezone.utc) + timedelta(days=3)
+        rec_row = {
+            "task_id": 10, "task": "Daily", "deadline": future_dt.isoformat(),
+            "priority": 1, "description": "", "tags": "", "status": "Pending",
+            "owner_id": "1", "recurring": "daily", "recurrence_rule": None,
+        }
+        emodal = EditTaskModal(task_row=rec_row, lang="en", tz_name="UTC")
+        emodal.task_name._value = "Daily"
+        emodal.priority._value = "1"
+        emodal.deadline._value = ""
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=1)
+        inter.response = MagicMock(send_message=AsyncMock(), is_done=MagicMock(return_value=False))
+        with patch("handlers.task_views.get_user_timezone", new=AsyncMock(return_value="UTC")):
+            await emodal.on_submit(inter)
+            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+        # 2. TaskConflictView.btn_view blocks stranger
+        cview = TaskConflictView(
+            uid="1", lang="en", tz_name="UTC", task_name="T", suggested_name="T (2)",
+            validated_dt=future_dt, priority=1, description=None, tags=None,
+            category_id=None, parent_task_id=None, conflict_row={"task_id": 1},
+        )
+        stranger = MagicMock(spec=discord.Interaction)
+        stranger.user = MagicMock(id=999)
+        stranger.response = MagicMock(defer=AsyncMock())
+        stranger.followup = MagicMock(send=AsyncMock())
+        await cview.btn_view.callback(stranger)
+        assert stranger.followup.send.await_args.kwargs.get("ephemeral") is True
+
+        # 3. find_potential_duplicate excludes self via exclude_task_id and filters project_members
+        with patch("heuristics.dedup.db.fetchall", new=AsyncMock(return_value=[
+            {"task_id": 100, "task": "Deploy API", "status": "Pending", "priority": 1, "created_at": future_dt},
+            {"task_id": 99, "task": "Deploy API", "status": "Pending", "priority": 1, "created_at": future_dt},
+        ])) as mock_dedup:
+            match = await dedup.find_potential_duplicate("Deploy API", "u1", guild_id="g1", exclude_task_id=100)
+            assert match is not None and match["task_id"] == 99
+            assert "project_members" in mock_dedup.await_args.args[0]
+
+        # 4. TaskStatsView.btn_refresh blocks another user from overwriting stats
+        sview = TaskStatsView({}, "en", "Owner", None, owner_id="1")
+        stranger2 = MagicMock(spec=discord.Interaction)
+        stranger2.user = MagicMock(id=999)
+        stranger2.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
+        await sview.btn_refresh.callback(stranger2)
+        assert stranger2.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+        # 5. _build_digest_embed scopes public guild channel & includes In_Progress
+        now_utc = datetime.now(timezone.utc)
+        with (
+            patch("handlers.reminders_cog.db.afetchall", new=AsyncMock(return_value=[])) as mock_dg_all,
+            patch("handlers.reminders_cog.db.afetchone", new=AsyncMock(return_value={"pending_total": 0, "overdue_count": 0})),
+        ):
+            await _build_digest_embed("u1", "en", "UTC", now_utc, now_utc, public_guild_id="G1")
+            dg_sql = mock_dg_all.await_args_list[0].args[0]
+            assert "In_Progress" in dg_sql
+            assert "COALESCE(is_private, FALSE)=FALSE" in dg_sql
+
+        # 6. Recommendation query enforces project_members in guild mode
+        rec_sql, _ = SqlQueryBuilder().build_recommendation_candidates_query("u1", guild_id="G1")
+        assert "project_members" in rec_sql
+
+    @pytest.mark.asyncio
+    async def test_collab_agile_kb_and_changelog_integrity(self) -> None:
+        from types import SimpleNamespace
+        from agile import service as agile_service
+        from changelog import service as cl_service
+        from collaboration import service as collab_service
+        from knowledge_base import service as kb_service
+
+        # 1. viewer cannot update_project_manual_progress
+        now_utc = datetime.now(timezone.utc)
+        fake_proj = SimpleNamespace(project_id=5, guild_id="100", owner_id="owner1")
+        with (
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=fake_proj)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value="viewer")),
+        ):
+            with pytest.raises(collab_service.ProjectPermissionError):
+                await collab_service.update_project_manual_progress(5, "100", 50, "viewer1")
+
+        # 2. attach_task_to_epic rejects cross-project epic_id
+        with (
+            patch("agile.service.get_epic", new=AsyncMock(return_value=SimpleNamespace(epic_id=7, project_id=999))),
+            patch("agile.service.db.aexecute", new=AsyncMock()) as mock_attach_exec,
+        ):
+            ok = await agile_service.attach_task_to_epic(task_id=10, epic_id=7, project_id=5)
+            assert ok is False
+            mock_attach_exec.assert_not_awaited()
+
+        # 3. close_sprint rejects mismatched project_id before mutating any tasks
+        with (
+            patch("agile.service.get_sprint", new=AsyncMock(return_value=SimpleNamespace(sprint_id=3, project_id=999))),
+            patch("agile.service.db.aexecute", new=AsyncMock()) as mock_close_exec,
+        ):
+            with pytest.raises(agile_service.SprintNotFoundError):
+                await agile_service.close_sprint(sprint_id=3, project_id=5, user_id="u1")
+            mock_close_exec.assert_not_awaited()
+
+        # 4. _ensure_unique_slug handles 60-char duplicate slugs without colliding
+        slug60 = "a" * 60
+        with patch("knowledge_base.service.db.afetchall", new=AsyncMock(return_value=[{"doc_id": 1, "slug": slug60}])):
+            unique_slug = await kb_service._ensure_unique_slug("100", 5, slug60)
+            assert unique_slug != slug60
+            assert len(unique_slug) <= 60
+            assert unique_slug.endswith("-2")
+
+        # 5. changelog.set_release_channel does NOT overwrite guild-wide releases_channel_id
+        with (
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=fake_proj)),
+            patch("collaboration.service.require_role", new=AsyncMock()),
+            patch("changelog.service.db.aexecute", new=AsyncMock()),
+            patch("changelog.service.db.set_guild_setting", new=AsyncMock()) as mock_guild_set,
+        ):
+            await cl_service.set_release_channel(5, "100", 555, "owner1")
+            mock_guild_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_time_tracking_focus_day_planner_and_standup_fixes(self) -> None:
+        from datetime import date
+        from types import SimpleNamespace
+        from day_planner.optimizer import optimize_day_schedule
+        from focus import voice_service
+        from standup.models import DailyStandupEntry
+        from standup.views import build_standup_digest_embed
+        from time_tracking import service as tt_service
+
+        # 1. log_time rejects NaN/Inf and clamps >9999.99
+        with pytest.raises(ValueError):
+            await tt_service.log_time(1, "u1", float("nan"))
+
+        # 2. calculate_member_workload_capacity uses EXISTS (no LEFT JOIN task_assignments duplication)
+        with (
+            patch("time_tracking.service.get_user_capacity", new=AsyncMock(return_value=40.0)),
+            patch("time_tracking.service.db.fetchone", new=AsyncMock(return_value={"task_count": 1, "total_est": 8.0})) as mock_cap,
+        ):
+            await tt_service.calculate_member_workload_capacity("G1", "u1")
+            cap_sql = mock_cap.await_args.args[0]
+            assert "LEFT JOIN task_assignments" not in cap_sql
+            assert "EXISTS (SELECT 1 FROM task_assignments" in cap_sql
+            assert "task_assignees" in cap_sql
+
+        # 3. toggle_user_chime first toggle (no row yet, default True) switches to False
+        with (
+            patch("focus.voice_service.db.fetchone", new=AsyncMock(return_value=None)),
+            patch("focus.voice_service.db.execute", new=AsyncMock()),
+        ):
+            assert await voice_service.toggle_user_chime("u1") is False
+
+        # 4. day_planner schedules a pre-lunch focus block when starting at 10:30 with focus_mins=120
+        with patch("day_planner.optimizer.org_service.get_eisenhower_matrix", new=AsyncMock(return_value=SimpleNamespace(
+            q1_tasks=[], q2_tasks=[], q3_tasks=[], q4_tasks=[],
+        ))):
+            sched = await optimize_day_schedule("u1", "UTC", start_time="10:30", end_time="15:00", focus_mins=120, break_mins=15)
+            assert sched.blocks[0].start_str == "10:30"
+            assert sched.blocks[0].end_str == "12:00"
+            assert sched.blocks[0].block_type == "DEEP_WORK"
+
+        # 5. build_standup_digest_embed truncates long entries <= 1024 and caps fields <= 25
+        entries = [
+            DailyStandupEntry(
+                standup_id=i, guild_id="G1", user_id=str(i), standup_date=date(2026, 11, 29),
+                yesterday_text="Y" * 500, today_text="T" * 500, blockers_text="B" * 400,
+            )
+            for i in range(30)
+        ]
+        embed = build_standup_digest_embed("Guild", date(2026, 11, 29), entries, lang="en")
+        assert len(embed.fields) <= 25
+        for f in embed.fields:
+            assert len(f.value or "") <= 1024
+
+    @pytest.mark.asyncio
+    async def test_realtime_privacy_routine_and_visualization_fixes(self) -> None:
+        from realtime.client import PhoenixWSClient
+        from routine_workflows import service as rw_service
+        from visualization import service as vis_service
+        from visualization.sprint_charts import render_velocity_chart
+
+        # 1. PhoenixWSClient._join_channels sends a single phx_join with per-table subscriptions (not 3x duplicates)
+        rc = PhoenixWSClient("wss://demo.supabase.co/realtime/v1/websocket", "key")
+        rc.subscribe("public", "tasks", AsyncMock())
+        rc.subscribe("public", "project_activity_log", AsyncMock())
+        sent_msgs: list[str] = []
+
+        async def _fake_send(msg: str) -> None:
+            sent_msgs.append(msg)
+
+        with patch.object(rc, "_send", side_effect=_fake_send):
+            await rc._join_channels()
+        assert len(sent_msgs) == 1
+        assert '"table": "tasks"' in sent_msgs[0]
+        assert '"table": "project_activity_log"' in sent_msgs[0]
+
+        # 2. create_template_from_task strips guild_id when source task is private
+        priv_task = {
+            "task_id": 12, "task": "Secret", "owner_id": "u1", "guild_id": "G1",
+            "project_id": None, "is_private": True, "priority": 2, "tags": "ops",
+            "description": "classified", "created_at": datetime.now(timezone.utc), "deadline": None,
+        }
+        with (
+            patch("routine_workflows.service.db.afetchone", new=AsyncMock(return_value=priv_task)),
+            patch("routine_workflows.service.get_checklists", new=AsyncMock(return_value=[])),
+            patch("routine_workflows.service.db.afetchall", new=AsyncMock(return_value=[])),
+            patch("routine_workflows.service.create_custom_template", new=AsyncMock()) as mock_create_tpl,
+        ):
+            await rw_service.create_template_from_task(12, "SecretTpl", "u1", guild_id="G1")
+            assert mock_create_tpl.await_args.kwargs.get("guild_id") is None
+
+        # 3. get_sprint_cfd_data final pending_series[-1] matches exact pending_cnt
+        with (
+            patch("visualization.service.db.fetchone", new=AsyncMock(return_value={
+                "sprint_id": 1, "name": "S1", "start_date": datetime.now(timezone.utc) - timedelta(days=10),
+                "created_at": datetime.now(timezone.utc) - timedelta(days=10),
+            })),
+            patch("visualization.service.db.fetchall", new=AsyncMock(return_value=[
+                {"task_id": i, "status": "Pending", "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc)}
+                for i in range(10)
+            ])),
+        ):
+            cfd = await vis_service.get_sprint_cfd_data(1)
+            assert cfd["pending_series"][-1] == 10
+
+        # 4. render_velocity_chart handles negative points without Pillow ValueError crash
+        buf = render_velocity_chart("Proj", ["S1", "S2"], [-5.0, 10.0], [-2.0, 8.0])
+        assert len(buf.getvalue()) > 0
+
+    @pytest.mark.asyncio
+    async def test_reaction_import_calendar_janitor_csv_and_conflict_fixes(self) -> None:
+        from calendar_feed.service import render_icalendar
+        from discord_native.reaction_cog import TASK_ID_RE
+        from recovery import janitor
+        from task_import.service import parse_import_file
+        from utils.conflict_resolver import check_duplicate_task
+        from utils.helpers import build_csv_export
+
+        # 1. TASK_ID_RE ignores Discord channel mention snowflakes (<#1234567890123456789>)
+        assert TASK_ID_RE.search("See <#1234567890123456789>") is None
+        m = TASK_ID_RE.search("Task #42 completed")
+        assert m is not None and m.group(1) == "42"
+
+        # 2. CSV import accepts blank priority cell "" and keeps deadline=None under no_deadline
+        csv_bytes = b"task,priority,deadline\nWrite docs,,\n"
+        imported = parse_import_file(csv_bytes, "tasks.csv", "UTC", "no_deadline")
+        assert len(imported) == 1
+        assert imported[0].priority == 0
+        assert imported[0].deadline is None
+
+        # 3. render_icalendar skips malformed deadlines instead of crashing the whole feed
+        ics = render_icalendar([
+            {"task_id": 1, "task": "Bad", "deadline": "not-a-date", "description": None, "updated_at": None},
+            {"task_id": 2, "task": "Good", "deadline": "2026-12-31T10:00:00+00:00", "description": None, "updated_at": None},
+        ])
+        assert "SUMMARY:Good" in ics
+        assert "SUMMARY:Bad" not in ics
+
+        # 4. janitor.archive_completed_tasks excludes parents with non-eligible child subtasks
+        with patch("recovery.janitor.db.afetchall", new=AsyncMock(return_value=[])) as mock_jan:
+            await janitor.archive_completed_tasks(days=90, dry_run=True)
+            assert "NOT EXISTS" in mock_jan.await_args.args[0]
+            assert "parent_task_id" in mock_jan.await_args.args[0]
+
+        # 5. build_csv_export sanitizes leading-space/tab formula injection & handles dict-less rows
+        class _MiniRow:
+            def __init__(self, d: dict) -> None:
+                self._d = d
+            def keys(self):
+                return self._d.keys()
+            def __getitem__(self, k: str):
+                return self._d[k]
+
+        csv_out = build_csv_export([_MiniRow({
+            "task_id": 1, "task": " =CMD|'/C calc'!A0", "status": "Pending", "priority": 1,
+            "deadline": None, "recurring": None, "category_id": None, "tags": "\t+1+1",
+            "description": "\n=HYPERLINK(\"evil\")", "is_pinned": 0, "created_at": "2026-11-29",
+        })], "UTC").getvalue().decode("utf-8-sig")
+        assert "' =CMD" in csv_out
+        assert "'\t+1+1" in csv_out
+
+        # 6. check_duplicate_task pushes task_id != $N into SQL
+        with patch("utils.conflict_resolver.db.afetchone", new=AsyncMock(return_value=None)) as mock_dup:
+            await check_duplicate_task("u1", "My Task", exclude_task_id=42)
+            assert "task_id!=$3" in mock_dup.await_args.args[0]
+            assert mock_dup.await_args.args[1][2] == 42

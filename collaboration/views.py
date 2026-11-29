@@ -188,8 +188,9 @@ def build_board_embed(board: BoardData, lang: str, column: str = "pending", swim
     }
     tasks, col_emoji, col_name = column_map.get(column, column_map["pending"])
 
-    if column == "in_progress" and getattr(board, "wip_limit", 0) > 0:
-        limit = board.wip_limit
+    wip_limit_val = getattr(board, "wip_limit", None) or 0
+    if column == "in_progress" and wip_limit_val > 0:
+        limit = wip_limit_val
         cnt = len(board.in_progress)
         if cnt >= limit:
             col_emoji = "⚠️"
@@ -1023,42 +1024,66 @@ class ProjectDashboardView(ui.View):
 
     @ui.button(label="📎 Files", style=discord.ButtonStyle.secondary, custom_id="proj_dash_files", row=0)
     async def btn_files(self, interaction: discord.Interaction, button: ui.Button) -> None:
-        """Show attachments across all project tasks."""
+        """Show attachments across all accessible project tasks."""
         lang = self.lang
         await interaction.response.defer(ephemeral=True)
-        from storage import service as storage_svc
+        uid = str(interaction.user.id) if interaction.user else ""
+        is_admin = bool(
+            interaction.guild
+            and getattr(interaction.user, "guild_permissions", None)
+            and interaction.user.guild_permissions.administrator
+        )
+        try:
+            proj = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(
+                proj, uid, "viewer", is_guild_admin=is_admin, caller_guild_id=self.guild_id
+            )
+        except (service.ProjectNotFound, service.ProjectPermissionError):
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+            return
+
         from core.config import config as bot_config
         if not bot_config.storage.enabled:
             await interaction.followup.send(t("storage_disabled", lang), ephemeral=True)
             return
         from core.database import db
-        att_rows = await db.fetchall(
-            """SELECT * FROM task_attachments
-                WHERE project_id=$1
-                ORDER BY created_at DESC""",
-            (self.project_id,),
+        actor_role = await service.get_member_role(self.project_id, uid)
+        can_see_private = (
+            (is_admin and str(self.guild_id) == str(proj.guild_id))
+            or proj.owner_id == uid
+            or actor_role == "lead"
         )
+        if can_see_private:
+            att_rows = await db.fetchall(
+                """SELECT a.* FROM task_attachments a
+                   JOIN tasks t ON t.task_id = a.task_id
+                   WHERE a.project_id=$1 AND t.is_deleted=FALSE
+                   ORDER BY a.created_at DESC""",
+                (self.project_id,),
+            )
+        else:
+            att_rows = await db.fetchall(
+                """SELECT a.* FROM task_attachments a
+                   JOIN tasks t ON t.task_id = a.task_id
+                   WHERE a.project_id=$1
+                     AND t.is_deleted=FALSE
+                     AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)
+                   ORDER BY a.created_at DESC""",
+                (self.project_id, uid),
+            )
         if not att_rows:
             await interaction.followup.send(t("storage_no_attachments", lang), ephemeral=True)
             return
         from storage.models import TaskAttachment
         all_attachments = [TaskAttachment.from_record(r) for r in att_rows]
-        from storage.views import build_attachments_embed, TaskAttachmentsView
-        uid = str(interaction.user.id) if interaction.user else ""
+        from storage.views import build_attachments_embed
         embed = build_attachments_embed(
             task_id=self.project_id,
             task_name=f"Project #{self.project_id} — All Files",
             attachments=all_attachments,
             lang=lang,
         )
-        view = TaskAttachmentsView(
-            task_id=self.project_id,
-            task_name="",
-            attachments=all_attachments,
-            uid=uid,
-            lang=lang,
-        )
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @ui.button(label="➕ Add Task", style=discord.ButtonStyle.secondary, custom_id="proj_dash_add_task", row=1)
     async def btn_add_task(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1332,21 +1357,21 @@ class TaskDiscussionView(ui.View):
             )
             for task in tasks[:25]
         ]
-        self.add_item(ui.Select(
+        self.task_select = ui.Select(
             placeholder=t("proj_thread_select_task", lang),
             min_values=1,
             max_values=1,
             options=options,
             row=0,
-        ))
-        self.children[0].callback = self._select_task  # type: ignore[method-assign]
+        )
+        self.task_select.callback = self._select_task  # type: ignore[method-assign]
+        self.add_item(self.task_select)
 
     async def _select_task(self, interaction: discord.Interaction) -> None:
         if str(interaction.user.id) != self.uid:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
-        select = self.children[0]
-        self.selected_task_id = int(select.values[0])  # type: ignore[attr-defined]
+        self.selected_task_id = int(self.task_select.values[0])
         await interaction.response.edit_message(
             content=t("proj_thread_selected", self.lang, task_id=self.selected_task_id),
             view=self,
