@@ -128,8 +128,8 @@ def parse_import_file(
             ok, name_or_error = validator.validate_task_name(str(raw_name or ""))
             if not ok:
                 raise ValueError("Task name is required or invalid.")
-            priority_raw = str(_get(record, "priority", default="0")).strip()
-            if not priority_raw.isdigit() or int(priority_raw) not in range(8):
+            priority_raw = str(_get(record, "priority", default="0") or "0").strip()
+            if not priority_raw.isascii() or not priority_raw.isdigit() or int(priority_raw) not in range(8):
                 raise ValueError("Priority must be an integer from 0 to 7.")
             status = str(_get(record, "status", default="Pending") or "Pending").strip()
             if status not in _STATUSES:

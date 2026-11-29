@@ -158,11 +158,12 @@ async def get_task_audit_history(
         return None
     task_owner = str(row["owner_id"])
 
-    # Fetch audit log records for this task (using migration 26 index idx_audit_target_created)
+    # Fetch audit log records for this task (task-scoped actions only to avoid cross-entity target_id collisions)
     audit_rows = await db.afetchall(
         """SELECT log_id, user_id, action, target_id, detail, created_at
            FROM audit_log
            WHERE target_id = $1
+             AND (action LIKE 'task_%' OR action IN ('template_used', 'checklist_toggled'))
            ORDER BY created_at DESC""",
         (str(task_id),),
     )

@@ -178,15 +178,19 @@ class GamificationCog(commands.Cog, name="Gamification"):
         interaction: discord.Interaction,
         member: Optional[discord.Member] = None,
     ) -> None:
-        await self.level(interaction, member)
+        await self.level.callback(self, interaction, member)
 
     @rpg_group.command(
         name="leaderboard",
         description="🏆 อันดับเลเวลและ EXP สูงสุดในเซิร์ฟเวอร์ / Server RPG Level & EXP Leaderboard",
     )
+    @app_commands.guild_only()
     async def rpg_leaderboard(self, interaction: discord.Interaction) -> None:
         lang = await get_user_lang(str(interaction.user.id))
-        guild_id = str(interaction.guild_id) if interaction.guild_id else None
+        if not interaction.guild_id:
+            await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
+            return
+        guild_id = str(interaction.guild_id)
 
         leaders = await rpg.get_rpg_leaderboard(guild_id, limit=10)
         title = t("rpg_leaderboard_title", lang)

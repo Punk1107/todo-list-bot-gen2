@@ -298,13 +298,15 @@ async def ensure_user(user_id, lang: Optional[str] = None,
     if lang is None and discord_locale is not None:
         lang = locale_to_lang(discord_locale)
     user_lang = lang or config.bot.default_lang
-    await db.aexecute(
+    res = await db.aexecute(
         "INSERT INTO users (user_id, timezone, lang) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
         (uid, config.bot.default_timezone, user_lang),
     )
-    # Warm UserCache immediately so subsequent calls to get_user_lang,
-    # get_user_timezone, etc. in the same command flow hit L1 cache without DB round-trips
-    if db.user_cache.get(uid) is None:
+    # Only warm UserCache with defaults when a new user row was actually inserted.
+    # If ON CONFLICT DO NOTHING skipped inserting ("INSERT 0 0"), leave cache cold
+    # so existing users' custom role/timezone/lang/theme are loaded from DB instead of poisoned.
+    already_existed = isinstance(res, str) and res.strip().endswith(" 0")
+    if not already_existed and db.user_cache.get(uid) is None:
         db.user_cache.set(
             uid,
             lang=user_lang,
@@ -1574,12 +1576,27 @@ def build_csv_export(tasks, tz_name: str) -> io.BytesIO:
         "Category", "Tags", "Description", "Pinned", "Created",
     ])
     def _sanitize_csv_cell(val: Any) -> Any:
-        if isinstance(val, str) and val.startswith(("=", "+", "-", "@")):
-            return "'" + val
+        if isinstance(val, str):
+            stripped = val.lstrip(" \t\r\n")
+            if stripped.startswith(("=", "+", "-", "@")) or val.startswith(("\t", "\r")):
+                return "'" + val
         return val
 
+    def _row_val(r: Any, key: str, default: Any = "") -> Any:
+        if hasattr(r, "get"):
+            val = r.get(key, default)
+            return default if val is None else val
+        if hasattr(r, "keys") and key in r.keys():
+            val = r[key]
+            return default if val is None else val
+        try:
+            val = r[key]
+            return default if val is None else val
+        except (KeyError, IndexError, TypeError):
+            return default
+
     for row in tasks:
-        created_val = row.get("created_at") if hasattr(row, "get") else row["created_at"]
+        created_val = _row_val(row, "created_at", None)
         if isinstance(created_val, datetime):
             if created_val.tzinfo is None:
                 created_val = pytz.utc.localize(created_val)
@@ -1592,16 +1609,16 @@ def build_csv_export(tasks, tz_name: str) -> io.BytesIO:
             created_str = str(created_val or "")
 
         w.writerow([
-            row.get("task_id") if hasattr(row, "get") else row["task_id"],
-            _sanitize_csv_cell(row.get("task") if hasattr(row, "get") else row["task"]),
-            row.get("status") if hasattr(row, "get") else row["status"],
-            row.get("priority", 0) if hasattr(row, "get") else row["priority"],
-            format_deadline(row.get("deadline") if hasattr(row, "get") else row["deadline"], tz_name),
-            (row.get("recurring") if hasattr(row, "get") else row.get("recurring", "")) or "",
-            (row.get("category_id") if hasattr(row, "get") else row.get("category_id", "")) or "",
-            _sanitize_csv_cell((row.get("tags") if hasattr(row, "get") else row.get("tags", "")) or ""),
-            _sanitize_csv_cell(((row.get("description") if hasattr(row, "get") else row.get("description", "")) or "").replace("\n", " ")),
-            bool(row.get("is_pinned", 0)) if hasattr(row, "get") else False,
+            _row_val(row, "task_id", ""),
+            _sanitize_csv_cell(_row_val(row, "task", "")),
+            _row_val(row, "status", ""),
+            _row_val(row, "priority", 0),
+            format_deadline(_row_val(row, "deadline", None), tz_name),
+            _row_val(row, "recurring", "") or "",
+            _row_val(row, "category_id", "") or "",
+            _sanitize_csv_cell(_row_val(row, "tags", "") or ""),
+            _sanitize_csv_cell((str(_row_val(row, "description", "") or "")).replace("\n", " ")),
+            bool(_row_val(row, "is_pinned", 0)),
             created_str,
         ])
     return io.BytesIO(out.getvalue().encode("utf-8-sig"))  # BOM for Excel

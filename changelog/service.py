@@ -319,8 +319,7 @@ async def set_release_channel(
         "UPDATE projects SET release_channel_id = $1, updated_at = NOW() WHERE project_id = $2 AND guild_id = $3",
         (channel_id, project_id, guild_id),
     )
-    await db.set_guild_setting(guild_id, "releases_channel_id", str(channel_id))
-    db.query_cache.invalidate_tables(["projects", "guild_settings"])
+    db.query_cache.invalidate_tables(["projects"])
 
 
 async def resolve_releases_channel(

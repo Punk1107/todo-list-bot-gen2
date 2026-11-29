@@ -69,8 +69,9 @@ def render_burndown_chart(
     plot_width = plot_right - plot_left
     plot_height = plot_bottom - plot_top
 
-    # Y-axis scaling
-    max_y = max(1.0, float(total_points) * 1.1)
+    # Y-axis scaling (account for scope creep in ideal_burn/actual_burn so lines stay inside plot bounds)
+    max_series = max([float(total_points), *(float(x) for x in ideal_burn), *(float(x) for x in actual_burn)], default=1.0)
+    max_y = max(1.0, max_series * 1.1)
 
     # Draw horizontal grid lines & Y labels (5 steps)
     for i in range(5):
@@ -317,25 +318,27 @@ def render_velocity_chart(
     # Draw grouped bars for each sprint
     for idx, name in enumerate(sprint_names):
         center_x = plot_left + (idx * slot_width) + (slot_width / 2.0)
-        p_pt = planned_points[idx] if idx < len(planned_points) else 0.0
-        c_pt = completed_points[idx] if idx < len(completed_points) else 0.0
+        p_pt = max(0.0, float(planned_points[idx])) if idx < len(planned_points) else 0.0
+        c_pt = max(0.0, float(completed_points[idx])) if idx < len(completed_points) else 0.0
 
-        p_height = (p_pt / max_y) * plot_height
-        c_height = (c_pt / max_y) * plot_height
+        p_height = min(plot_height, (p_pt / max_y) * plot_height)
+        c_height = min(plot_height, (c_pt / max_y) * plot_height)
 
         # Planned bar (Left)
         p_x1 = int(center_x - bar_width - 2)
-        p_y1 = int(plot_bottom - p_height)
+        p_y1 = min(plot_bottom, max(plot_top, int(plot_bottom - p_height)))
         p_x2 = int(center_x - 2)
-        draw.rectangle([(p_x1, p_y1), (p_x2, plot_bottom)], fill=color_planned)
+        if p_y1 < plot_bottom:
+            draw.rectangle([(p_x1, p_y1), (p_x2, plot_bottom)], fill=color_planned)
         if p_pt > 0:
             draw.text((p_x1 + 2, max(plot_top + 2, p_y1 - 12)), f"{p_pt:.0f}", fill=text_secondary, font=font)
 
         # Completed bar (Right)
         c_x1 = int(center_x + 2)
-        c_y1 = int(plot_bottom - c_height)
+        c_y1 = min(plot_bottom, max(plot_top, int(plot_bottom - c_height)))
         c_x2 = int(center_x + bar_width + 2)
-        draw.rectangle([(c_x1, c_y1), (c_x2, plot_bottom)], fill=color_completed)
+        if c_y1 < plot_bottom:
+            draw.rectangle([(c_x1, c_y1), (c_x2, plot_bottom)], fill=color_completed)
         if c_pt > 0:
             draw.text((c_x1 + 2, max(plot_top + 2, c_y1 - 12)), f"{c_pt:.0f}", fill=color_completed, font=font)
 

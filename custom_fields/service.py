@@ -251,15 +251,19 @@ async def _fetch_task_for_field_write(
     if not is_guild_admin and str(row["owner_id"]) != actor_id:
         from collaboration import service as collab_service
         proj_id = int(row["project_id"])
-        if row.get("is_private"):
+        try:
             proj = await collab_service.get_project(proj_id, guild_id)
+        except collab_service.ProjectNotFound:
+            raise CustomFieldAccessDenied("proj_no_permission")
+        if row.get("is_private"):
             role = await collab_service.get_member_role(proj_id, actor_id)
             if proj.owner_id != actor_id and role != "lead":
                 raise CustomFieldAccessDenied("proj_no_permission")
-        can_edit = await collab_service.check_project_permission(
-            proj_id, actor_id, "can_edit_tasks", is_guild_admin=is_guild_admin
-        )
-        if not can_edit:
+        try:
+            await collab_service.require_role(
+                proj, actor_id, "member", is_guild_admin=is_guild_admin, caller_guild_id=guild_id
+            )
+        except collab_service.ProjectPermissionError:
             raise CustomFieldAccessDenied("proj_no_permission")
     return dict(row)
 

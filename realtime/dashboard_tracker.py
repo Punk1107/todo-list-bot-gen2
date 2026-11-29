@@ -117,7 +117,8 @@ class DashboardTracker:
                 "Dashboard update error for project %d: %s", project_id, exc, exc_info=True
             )
         finally:
-            self._pending_updates.pop(project_id, None)
+            if self._pending_updates.get(project_id) is asyncio.current_task():
+                self._pending_updates.pop(project_id, None)
 
     async def _do_update(self, bot: "discord.Client", project_id: int) -> None:
         """Fetch fresh stats and edit the registered dashboard message."""

@@ -26,7 +26,7 @@ class TimeBlock:
     """Represents a scheduled block of time in the user's day."""
     start_str: str          # e.g. "09:00"
     end_str: str            # e.g. "09:45"
-    block_type: str         # "FOCUS", "BREAK", "LUNCH", "BUFFER"
+    block_type: str         # "DEEP_WORK", "BREAK", "LUNCH", "BUFFER"
     task_id: Optional[int] = None
     task_title: Optional[str] = None
     priority: Optional[int] = None
@@ -161,9 +161,10 @@ async def optimize_day_schedule(
     first_task_title: Optional[str] = None
 
     while curr < end_total_mins:
-        # Check if lunch break is due
+        # Check if lunch break is due (only jump straight to lunch when < 15m remain before lunch;
+        # otherwise schedule a trimmed pre-lunch focus block ending at lunch_start)
         if not lunch_scheduled and (start_total_mins < lunch_end and end_total_mins > lunch_start):
-            if curr >= lunch_start or (curr + focus_mins > lunch_start + 15):
+            if curr >= lunch_start or (lunch_start - curr) < 15:
                 # Schedule lunch break
                 l_start = max(curr, lunch_start)
                 l_end = min(l_start + 60, end_total_mins)
@@ -216,7 +217,7 @@ async def optimize_day_schedule(
                 TimeBlock(
                     start_str=_mins_to_str(curr),
                     end_str=_mins_to_str(curr + f_dur),
-                    block_type="FOCUS",
+                    block_type="DEEP_WORK",
                     task_id=task_item.task_id,
                     task_title=task_item.task,
                     priority=task_item.priority,
@@ -231,7 +232,7 @@ async def optimize_day_schedule(
                 TimeBlock(
                     start_str=_mins_to_str(curr),
                     end_str=_mins_to_str(curr + f_dur),
-                    block_type="FOCUS",
+                    block_type="DEEP_WORK",
                     task_title="🎯 จัดการงานย่อยและวางแผนล่วงหน้า / Open Focus & Deep Work",
                     is_break=False,
                     duration_mins=f_dur,
@@ -273,4 +274,3 @@ async def optimize_day_schedule(
         first_task_id=first_task_id,
         first_task_title=first_task_title,
     )
-

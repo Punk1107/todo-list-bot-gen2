@@ -34,8 +34,12 @@ async def log_time(
     is_billable: Optional[bool] = None,
 ) -> TimeLogEntry:
     """Log spent hours on a task manually or via timer."""
-    clean_hours = max(0.01, round(float(hours), 2))
-    clean_note = note.strip() if note and note.strip() else None
+    import math
+    raw_hours = float(hours)
+    if not math.isfinite(raw_hours) or raw_hours <= 0:
+        raise ValueError("Hours must be a finite positive number.")
+    clean_hours = min(9999.99, max(0.01, round(raw_hours, 2)))
+    clean_note = note.strip()[:500] if note and note.strip() else None
 
     # Determine default billable status if not specified
     billable = False if is_billable is None else bool(is_billable)
@@ -138,11 +142,23 @@ async def get_active_timer(user_id: str) -> Optional[ActiveTimer]:
 
 
 async def stop_timer(user_id: str) -> Optional[Tuple[ActiveTimer, TimeLogEntry]]:
-    """Stop active stopwatch timer and automatically record logged hours."""
-    timer = await get_active_timer(user_id)
-    if not timer:
+    """Atomically remove active stopwatch timer first (preventing double-log races) and record logged hours."""
+    deleted_row = await db.fetchone(
+        """
+        DELETE FROM active_time_timers att
+        USING tasks t
+        WHERE att.user_id = $1
+          AND att.task_id = t.task_id
+          AND t.is_deleted = FALSE
+        RETURNING att.*, t.task AS task_title
+        """,
+        (user_id,),
+    )
+    db.query_cache.invalidate_table("active_time_timers")
+    if not deleted_row:
         return None
 
+    timer = ActiveTimer.from_row(deleted_row)
     elapsed_h = timer.elapsed_hours()
     # Ensure minimum 0.01 hours (approx. 36 seconds)
     logged_h = max(0.01, elapsed_h)
@@ -154,10 +170,6 @@ async def stop_timer(user_id: str) -> Optional[Tuple[ActiveTimer, TimeLogEntry]]
         hours=logged_h,
         note=timer.note,
     )
-
-    # Delete active timer
-    await db.execute("DELETE FROM active_time_timers WHERE user_id = $1", (user_id,))
-    db.query_cache.invalidate_table("active_time_timers")
 
     return timer, log_entry
 
@@ -376,18 +388,23 @@ async def calculate_member_workload_capacity(
     capacity = await get_user_capacity(user_id)
 
     # Sum estimated_hours for active (Pending / In_Progress) tasks assigned to user
+    # Uses EXISTS subqueries instead of LEFT JOIN to avoid multiplying SUM(estimated_hours)
+    # when a task has multiple assignees.
     row = await db.fetchone(
         """
         SELECT
-            COUNT(DISTINCT t.task_id) AS task_count,
+            COUNT(*) AS task_count,
             COALESCE(SUM(t.estimated_hours), 0.0) AS total_est
         FROM tasks t
-        LEFT JOIN task_assignments ta ON t.task_id = ta.task_id
         LEFT JOIN projects p ON t.project_id = p.project_id
-        WHERE (ta.user_id = $1 OR t.owner_id = $1)
+        WHERE (
+              t.owner_id = $1
+              OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.task_id AND ta.user_id = $1)
+              OR EXISTS (SELECT 1 FROM task_assignees ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = $1)
+          )
           AND t.status IN ('Pending', 'In_Progress')
           AND t.is_deleted = FALSE
-          AND (p.guild_id = $2 OR (t.project_id IS NULL AND t.owner_id = $1))
+          AND (p.guild_id = $2 OR (t.project_id IS NULL AND t.guild_id = $2))
         """,
         (user_id, guild_id),
     )

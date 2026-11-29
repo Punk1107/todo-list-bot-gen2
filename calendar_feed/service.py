@@ -92,7 +92,10 @@ def render_icalendar(rows, now: datetime | None = None) -> str:
         "METHOD:PUBLISH",
     ]
     for row in rows:
-        lines.extend(_build_event(row, current))
+        try:
+            lines.extend(_build_event(row, current))
+        except (ValueError, TypeError, KeyError):
+            continue
     lines.append("END:VCALENDAR")
     return "\r\n".join(_fold_ical_line(line) for line in lines) + "\r\n"
 
@@ -110,7 +113,9 @@ async def build_calendar_feed(token: str) -> str:
     tasks = await db.afetchall(
         """SELECT task_id, task, description, deadline, updated_at
            FROM tasks
-           WHERE owner_id=$1 AND deadline IS NOT NULL
+           WHERE owner_id=$1
+             AND deadline IS NOT NULL
+             AND NULLIF(TRIM(deadline), '') IS NOT NULL
              AND is_deleted = FALSE
              AND status NOT IN ('Completed', 'Cancelled')
            ORDER BY deadline ASC, task_id ASC""",

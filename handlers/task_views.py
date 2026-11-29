@@ -422,7 +422,7 @@ class EditTaskModal(ui.Modal):
             return
 
         prio_raw = self.priority.value.strip()
-        if not prio_raw.isdigit() or int(prio_raw) not in range(8):
+        if not prio_raw.isascii() or not prio_raw.isdigit() or int(prio_raw) not in range(8):
             await _safe_respond(interaction, t("task_invalid_priority", lang))
             return
         prio_val = int(prio_raw)
@@ -447,11 +447,11 @@ class EditTaskModal(ui.Modal):
                     err_msg = t(e.i18n_key, lang, **e.kwargs)
                     await _safe_respond(interaction, err_msg)
                     return
-        elif self._initial_deadline_str:
-            deadline_changed = True
         elif self._has_recurrence:
             await _safe_respond(interaction, t("task_deadline_required_for_recurring", lang))
             return
+        elif self._initial_deadline_str:
+            deadline_changed = True
 
         description: Optional[str] = None
         if self.description.value:
@@ -857,6 +857,9 @@ class TaskConflictView(ui.View):
     @ui.button(style=discord.ButtonStyle.secondary, row=1, custom_id="conflict_view")
     async def btn_view(self, interaction: discord.Interaction, button: ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
+        if str(interaction.user.id) != self.uid:
+            await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+            return
         lang    = self.lang
         tz_name = self.tz_name
         try:
@@ -1448,7 +1451,7 @@ class TaskActionView(ui.View):
         from storage.views import build_attachments_embed, TaskAttachmentsView
 
         task_row = await db.afetchone(
-            "SELECT task_id, task, owner_id, project_id, guild_id, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,)
+            "SELECT task_id, task, owner_id, project_id, guild_id, COALESCE(is_private, FALSE) AS is_private, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,)
         )
         if not task_row:
             await interaction.followup.send(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
@@ -1546,7 +1549,7 @@ class TaskActionView(ui.View):
         from routine_workflows.views import TaskChecklistView
 
         task_row = await db.afetchone(
-            "SELECT task_id, task, owner_id, project_id, guild_id, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,)
+            "SELECT task_id, task, owner_id, project_id, guild_id, COALESCE(is_private, FALSE) AS is_private, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,)
         )
         if not task_row:
             await interaction.followup.send(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
@@ -1620,7 +1623,7 @@ class TaskActionView(ui.View):
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True, thinking=True)
         row = await db.afetchone(
-            "SELECT task_id, task, owner_id, project_id, guild_id, custom_fields, is_deleted FROM tasks WHERE task_id=$1",
+            "SELECT task_id, task, owner_id, project_id, guild_id, COALESCE(is_private, FALSE) AS is_private, custom_fields, is_deleted FROM tasks WHERE task_id=$1",
             (self.task_id,),
         )
         if not row or row.get("is_deleted"):

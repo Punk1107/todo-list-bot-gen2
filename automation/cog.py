@@ -168,6 +168,35 @@ class AutomationCog(commands.Cog, name="Automation"):
             await interaction.response.send_message(f"❌ รูปแบบ action_json ไม่ถูกต้อง: {e}", ephemeral=True)
             return
 
+        # Guard against privilege escalation via assign_role ECA actions
+        role_act = act_dict.get("assign_role")
+        if role_act is not None:
+            if not isinstance(role_act, dict) or not interaction.guild:
+                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                return
+            try:
+                target_role_id = int(role_act.get("role_id", 0))
+            except (ValueError, TypeError):
+                await interaction.response.send_message("❌ Invalid role_id in assign_role action.", ephemeral=True)
+                return
+            target_role = interaction.guild.get_role(target_role_id)
+            if target_role is None or target_role.is_default() or getattr(target_role, "managed", False):
+                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                return
+            is_guild_owner = (
+                getattr(interaction.guild, "owner_id", None) is not None
+                and interaction.guild.owner_id == interaction.user.id
+            )
+            actor_top = getattr(interaction.user, "top_role", None)
+            if not is_guild_owner and actor_top is not None and target_role.position >= actor_top.position:
+                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                return
+            bot_member = getattr(interaction.guild, "me", None)
+            bot_top = getattr(bot_member, "top_role", None)
+            if bot_top is not None and target_role.position >= bot_top.position:
+                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                return
+
         rule_id = await engine.create_rule(
             guild_id=guild_id,
             name=name,

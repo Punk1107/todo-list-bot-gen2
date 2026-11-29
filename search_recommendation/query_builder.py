@@ -255,9 +255,20 @@ FROM tasks t
         ]
 
         if guild_id:
-            # Shared project mode: tasks in this guild (excluding other users' private tasks)
+            # Shared project mode: tasks in this guild accessible to the user
+            uid_p = p(user_id)
             where_clauses.append(f"t.guild_id = {p(guild_id)}")
-            where_clauses.append(f"(COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = {p(user_id)})")
+            where_clauses.append(
+                f"((COALESCE(t.is_private, FALSE) = FALSE AND ("
+                f"t.owner_id = {uid_p} "
+                f"OR (t.project_id IS NOT NULL AND ("
+                f"EXISTS (SELECT 1 FROM projects pr WHERE pr.project_id = t.project_id AND pr.owner_id = {uid_p}) "
+                f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {uid_p})"
+                f")) "
+                f"OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.task_id AND ta.user_id = {uid_p}) "
+                f"OR EXISTS (SELECT 1 FROM task_assignees ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = {uid_p})"
+                f")) OR t.owner_id = {uid_p})"
+            )
         else:
             # Personal mode: tasks owned by the user (no guild scope)
             where_clauses.append(f"t.owner_id = {p(user_id)}")

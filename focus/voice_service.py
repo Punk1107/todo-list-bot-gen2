@@ -35,7 +35,9 @@ async def bind_voice_room(
             is_active = TRUE,
             work_minutes = EXCLUDED.work_minutes,
             break_minutes = EXCLUDED.break_minutes,
-            current_phase = 'idle'
+            current_phase = 'idle',
+            current_round = 1,
+            phase_ends_at = NULL
         RETURNING *
         """,
         (guild_id, channel_id, user_id, work_minutes, break_minutes),
@@ -47,7 +49,7 @@ async def bind_voice_room(
 async def unbind_voice_room(channel_id: str) -> bool:
     """Unbind and deactivate a voice focus room."""
     res = await db.execute(
-        "UPDATE voice_focus_rooms SET is_active = FALSE WHERE channel_id = $1",
+        "UPDATE voice_focus_rooms SET is_active = FALSE WHERE channel_id = $1 AND is_active = TRUE",
         (channel_id,),
     )
     db.query_cache.invalidate_table("voice_focus_rooms")
@@ -108,7 +110,9 @@ async def toggle_user_chime(user_id: str) -> bool:
         "SELECT chime_enabled FROM user_chime_settings WHERE user_id = $1",
         (user_id,),
     )
-    new_val = False if row and row["chime_enabled"] else True
+    # Default is True when no row exists, so first toggle switches ON -> OFF (False)
+    current = bool(row["chime_enabled"]) if row else True
+    new_val = not current
     await db.execute(
         """
         INSERT INTO user_chime_settings (user_id, chime_enabled)

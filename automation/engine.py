@@ -37,14 +37,20 @@ def eval_conditions(condition_json: dict[str, Any], context: dict[str, Any]) -> 
 
     # Priority comparisons
     if "priority_gte" in condition_json:
-        req = int(condition_json["priority_gte"])
-        actual = int(context.get("priority", 0))
+        try:
+            req = int(condition_json["priority_gte"])
+            actual = int(context.get("priority", 0))
+        except (ValueError, TypeError):
+            return False
         if actual < req:
             return False
 
     if "priority_lte" in condition_json:
-        req = int(condition_json["priority_lte"])
-        actual = int(context.get("priority", 0))
+        try:
+            req = int(condition_json["priority_lte"])
+            actual = int(context.get("priority", 0))
+        except (ValueError, TypeError):
+            return False
         if actual > req:
             return False
 
@@ -82,9 +88,12 @@ def eval_conditions(condition_json: dict[str, Any], context: dict[str, Any]) -> 
 
     # Project ID match
     if "project_id" in condition_json:
-        req_pid = int(condition_json["project_id"])
-        actual_pid = context.get("project_id")
-        if actual_pid is None or int(actual_pid) != req_pid:
+        try:
+            req_pid = int(condition_json["project_id"])
+            actual_pid = context.get("project_id")
+            if actual_pid is None or int(actual_pid) != req_pid:
+                return False
+        except (ValueError, TypeError):
             return False
 
     return True
@@ -189,7 +198,7 @@ async def execute_actions(
         except Exception as e:
             log.warning("Automation move_to_sprint failed: %s", e)
 
-    # 4. Assign Role
+    # 4. Assign Role (enforce role hierarchy to prevent privilege escalation)
     role_act = action_json.get("assign_role")
     if role_act and guild and isinstance(role_act, dict):
         role_id = role_act.get("role_id")
@@ -199,8 +208,45 @@ async def execute_actions(
                 role = guild.get_role(int(role_id))
                 member = guild.get_member(int(user_id))
                 if role and member:
-                    await member.add_roles(role, reason="Automation rule trigger")
-                    results.append(f"Assigned role {role.name} to {member.display_name}")
+                    bot_member = getattr(guild, "me", None)
+                    bot_top = getattr(bot_member, "top_role", None)
+                    role_pos = getattr(role, "position", None)
+                    bot_top_pos = getattr(bot_top, "position", None)
+                    is_default_fn = getattr(role, "is_default", None)
+                    blocked = (
+                        (callable(is_default_fn) and is_default_fn() is True)
+                        or (getattr(role, "managed", False) is True)
+                        or (
+                            isinstance(role_pos, int)
+                            and isinstance(bot_top_pos, int)
+                            and role_pos >= bot_top_pos
+                        )
+                    )
+                    creator_id = context.get("rule_created_by")
+                    if not blocked and creator_id is not None:
+                        try:
+                            creator = guild.get_member(int(creator_id))
+                        except (ValueError, TypeError):
+                            creator = None
+                        is_owner = (
+                            getattr(guild, "owner_id", None) is not None
+                            and creator is not None
+                            and guild.owner_id == creator.id
+                        )
+                        creator_top_pos = getattr(getattr(creator, "top_role", None), "position", None)
+                        if (
+                            creator is not None
+                            and not is_owner
+                            and isinstance(role_pos, int)
+                            and isinstance(creator_top_pos, int)
+                            and role_pos >= creator_top_pos
+                        ):
+                            blocked = True
+                    if blocked:
+                        log.warning("Blocked unsafe automation assign_role role_id=%s in guild=%s", role_id, getattr(guild, "id", None))
+                    else:
+                        await member.add_roles(role, reason="Automation rule trigger")
+                        results.append(f"Assigned role {role.name} to {member.display_name}")
             except Exception as e:
                 log.warning("Automation assign_role failed: %s", e)
 
@@ -250,10 +296,14 @@ async def dispatch_event(
     )
 
     for row in rows:
-        rule = ECARule.from_row(row)
-        if eval_conditions(rule.condition_json, context):
-            actions_res = await execute_actions(bot, rule.action_json, context, guild=guild)
-            all_results.extend(actions_res)
+        try:
+            rule = ECARule.from_row(row)
+            if eval_conditions(rule.condition_json, context):
+                rule_ctx = {**context, "rule_created_by": rule.created_by}
+                actions_res = await execute_actions(bot, rule.action_json, rule_ctx, guild=guild)
+                all_results.extend(actions_res)
+        except Exception as exc:
+            log.warning("Automation rule evaluation failed: %s", exc)
 
     return all_results
 

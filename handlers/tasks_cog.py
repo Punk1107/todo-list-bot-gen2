@@ -308,6 +308,8 @@ class TasksCog(commands.Cog, name="Tasks"):
                 owner_id=uid,
                 guild_id=str(interaction.guild_id) if interaction.guild_id else None,
                 threshold=0.80,
+                exclude_task_id=task_id,
+                include_private=(interaction.guild is None),
             )
             if dup and dup["task_id"] != task_id:
                 dup_msg = t(
@@ -796,12 +798,22 @@ class TasksCog(commands.Cog, name="Tasks"):
                 return
             from collaboration import service as collab_service
             try:
-                await collab_service.get_project(project_id, gid)
+                proj = await collab_service.get_project(project_id, gid)
             except collab_service.ProjectNotFound:
                 await interaction.response.send_message(
                     t("proj_not_found", lang, project_id=project_id), ephemeral=True
                 )
                 return
+            is_admin = bool(
+                interaction.guild
+                and getattr(interaction.user, "guild_permissions", None)
+                and interaction.user.guild_permissions.administrator
+            )
+            if not is_admin and proj.owner_id != uid:
+                role = await collab_service.get_member_role(project_id, uid)
+                if role is None:
+                    await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                    return
 
         if not gid and not target_uid:
             target_uid = uid
@@ -959,7 +971,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         username   = interaction.user.display_name
 
         embed = build_task_stats_embed(data, lang, username, avatar_url, view_mode="overview")
-        view  = TaskStatsView(data, lang, username, avatar_url)
+        view  = TaskStatsView(data, lang, username, avatar_url, owner_id=uid)
         await interaction.followup.send(embed=embed, view=view)
         await db.alog_action(uid, "task_stats_viewed")
 
@@ -1022,12 +1034,14 @@ class TaskStatsView(discord.ui.View):
         lang: str,
         username: str,
         avatar_url: Optional[str],
+        owner_id: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=300)
         self._data       = data
         self._lang       = lang
         self._username   = username
         self._avatar_url = avatar_url
+        self._owner_id   = str(owner_id) if owner_id is not None else None
         self._view_mode  = "overview"  # current active tab
         # Localize button labels at init so they start in the user's language
         self.btn_overview.label = t("btn_overview_tab", lang)
@@ -1064,6 +1078,9 @@ class TaskStatsView(discord.ui.View):
     async def btn_refresh(self, interaction: discord.Interaction,
                           button: discord.ui.Button) -> None:
         uid = str(interaction.user.id)
+        if self._owner_id is not None and uid != self._owner_id:
+            await interaction.response.send_message(t("permission_denied", self._lang), ephemeral=True)
+            return
         await interaction.response.defer(thinking=True, ephemeral=True)
         # Invalidate cache so we get fresh data
         db.stats_cache.invalidate(f"analytics:{uid}")
@@ -1074,7 +1091,8 @@ class TaskStatsView(discord.ui.View):
             self._avatar_url, view_mode=self._view_mode,
         )
         # Edit original message with fresh embed + updated view
-        await interaction.message.edit(embed=embed, view=self)
+        if interaction.message:
+            await interaction.message.edit(embed=embed, view=self)
         await interaction.followup.send(
             t("stats_refreshed", self._lang), ephemeral=True
         )

@@ -122,11 +122,31 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
             (uid, DELETED_USER_SENTINEL_ID),
         )
 
-    # Shared checklist templates stay usable; personal ones are deleted below
+    # Shared checklist templates stay usable; disambiguate names colliding with deleted_user
+    await db.aexecute(
+        """UPDATE checklist_templates ct
+           SET name = LEFT(ct.name, 80) || ' (#' || ct.template_id::text || ')'
+           WHERE ct.owner_id = $1
+             AND ct.is_shared = TRUE
+             AND EXISTS (
+                 SELECT 1 FROM checklist_templates dup
+                 WHERE COALESCE(dup.guild_id, 'global') = COALESCE(ct.guild_id, 'global')
+                   AND COALESCE(dup.owner_id, 'system') = $2
+                   AND LOWER(dup.name) = LOWER(ct.name)
+             )""",
+        (uid, DELETED_USER_SENTINEL_ID),
+    )
     await db.aexecute(
         "UPDATE checklist_templates SET owner_id=$2 WHERE owner_id=$1 AND is_shared=TRUE",
         (uid, DELETED_USER_SENTINEL_ID),
     )
+
+    # Anonymize assigned_by PII columns
+    for assign_tbl in ("task_assignees", "task_role_assignments", "project_task_role_assignments"):
+        await db.aexecute(
+            f"UPDATE {assign_tbl} SET assigned_by=$2 WHERE assigned_by=$1",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
 
     # Anonymize non-FK actor logs cleanly as '[Deleted User]'
     await db.aexecute(

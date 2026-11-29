@@ -18,6 +18,21 @@ import pytz
 
 log = logging.getLogger(__name__)
 
+
+class _DatabaseProxy:
+    """Delegate DB calls at runtime so tests and runtime can replace db safely."""
+
+    async def afetchone(self, *args, **kwargs):
+        from core.database import db
+        return await db.afetchone(*args, **kwargs)
+
+    async def afetchall(self, *args, **kwargs):
+        from core.database import db
+        return await db.afetchall(*args, **kwargs)
+
+
+db = _DatabaseProxy()
+
 # How far ahead a deadline can be set (years)
 _MAX_YEARS_AHEAD = 10
 # How many seconds of grace to allow for near-simultaneous submissions
@@ -42,8 +57,6 @@ async def check_duplicate_task(
     - If exclude_task_id is given, the task with that ID is ignored (useful for edits).
     - Returns the conflicting task row dict if found, otherwise None.
     """
-    from core.database import db  # lazy import to avoid circular imports
-
     name_lower = task_name.strip().lower()
 
     if parent_task_id is not None:
@@ -57,7 +70,7 @@ async def check_duplicate_task(
               AND parent_task_id=$2
               AND LOWER(TRIM(task))=$3
         """
-        params: tuple = (uid, parent_task_id, name_lower)
+        params_list: list = [uid, parent_task_id, name_lower]
     else:
         # Top-level task scope
         sql = """
@@ -69,14 +82,18 @@ async def check_duplicate_task(
               AND parent_task_id IS NULL
               AND LOWER(TRIM(task))=$2
         """
-        params = (uid, name_lower)
+        params_list = [uid, name_lower]
 
-    row = await db.afetchone(sql, params)
+    if exclude_task_id is not None:
+        sql += f"\n              AND task_id!=${len(params_list) + 1}"
+        params_list.append(int(exclude_task_id))
+
+    row = await db.afetchone(sql, tuple(params_list))
 
     if row is None:
         return None
 
-    # Exclude the task currently being edited
+    # Defensive guard in case a mocked DB ignores SQL predicate
     if exclude_task_id is not None and row["task_id"] == exclude_task_id:
         return None
 
@@ -93,8 +110,6 @@ async def suggest_unique_task_name(
     e.g. "My Task" -> "My Task (2)" -> "My Task (3)" ...
     Only considers Pending tasks.
     """
-    from core.database import db
-
     clean_name = base_name.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     if parent_task_id is not None:
         sql = """

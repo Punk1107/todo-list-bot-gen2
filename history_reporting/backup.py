@@ -67,24 +67,27 @@ async def _fetch_attachment_bytes(
     session: aiohttp.ClientSession,
 ) -> Optional[bytes]:
     """Download one attachment from Supabase Storage (signed URL first, public fallback)."""
-    target_url: Optional[str] = None
+    candidate_urls: list[str] = []
     if config.storage.enabled and storage_path:
         try:
             from storage import service as storage_service
-            target_url = await storage_service._get_client().get_signed_url(storage_path, expires_in=300)
+            signed_url = await storage_service._get_client().get_signed_url(storage_path, expires_in=300)
+            if signed_url:
+                candidate_urls.append(signed_url)
         except Exception as exc:
             log.debug("Signed URL fallback for %s: %s", storage_path, exc)
-    if not target_url and public_url:
-        target_url = public_url
-    if not target_url:
+    if public_url and public_url not in candidate_urls:
+        candidate_urls.append(public_url)
+    if not candidate_urls:
         return None
 
-    try:
-        async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            if resp.status == 200:
-                return await resp.read()
-    except Exception as exc:
-        log.warning("Could not download attachment %s: %s", storage_path, exc)
+    for target_url in candidate_urls:
+        try:
+            async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status == 200:
+                    return await resp.read()
+        except Exception as exc:
+            log.warning("Could not download attachment %s: %s", storage_path, exc)
     return None
 
 
@@ -103,19 +106,23 @@ async def build_backup_bundle(
     if clean_scope == "server":
         tasks_rows = await db.afetchall(
             """SELECT * FROM tasks
-               WHERE guild_id=$1 AND is_deleted=FALSE
+               WHERE guild_id=$1
+                 AND is_deleted=FALSE
+                 AND (COALESCE(is_private, FALSE)=FALSE OR owner_id=$2)
                ORDER BY created_at DESC""",
-            (str(guild_id),),
+            (str(guild_id), str(user_id)),
         )
         cats_rows = await db.afetchall(
             "SELECT * FROM categories WHERE owner_id='system' OR owner_id=$1 ORDER BY name",
             (str(user_id),),
         )
         docs_rows = await db.afetchall(
-            """SELECT * FROM project_documents
-               WHERE guild_id=$1
-               ORDER BY updated_at DESC""",
-            (str(guild_id),),
+            """SELECT pd.* FROM project_documents pd
+               LEFT JOIN tasks t ON t.task_id = pd.task_id
+               WHERE pd.guild_id=$1
+                 AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)))
+               ORDER BY pd.updated_at DESC""",
+            (str(guild_id), str(user_id)),
         )
     else:
         tasks_rows = await db.afetchall(
@@ -129,10 +136,18 @@ async def build_backup_bundle(
             (str(user_id),),
         )
         docs_rows = await db.afetchall(
-            """SELECT * FROM project_documents
-               WHERE author_id=$1
-                  OR project_id IN (SELECT project_id FROM project_members WHERE user_id=$1)
-               ORDER BY updated_at DESC""",
+            """SELECT pd.* FROM project_documents pd
+               LEFT JOIN tasks t ON t.task_id = pd.task_id
+               WHERE (
+                   pd.author_id=$1
+                   OR pd.project_id IN (
+                       SELECT project_id FROM project_members WHERE user_id=$1
+                       UNION
+                       SELECT project_id FROM projects WHERE owner_id=$1
+                   )
+               )
+                 AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$1)))
+               ORDER BY pd.updated_at DESC""",
             (str(user_id),),
         )
 
@@ -270,10 +285,15 @@ async def build_backup_bundle(
                     return_exceptions=False,
                 )
 
+            used_att_paths: set[str] = set()
             for att, content in downloaded:
                 tid = att.get("task_id", 0)
                 fname = _safe_filename(str(att.get("file_name") or "attachment.bin"))
                 arc_name = f"attachments/{tid}_{fname}"
+                if arc_name in used_att_paths:
+                    att_id = att.get("attachment_id") or len(used_att_paths)
+                    arc_name = f"attachments/{tid}_{att_id}_{fname}"
+                used_att_paths.add(arc_name)
                 if content is not None and len(content) <= approx_budget:
                     zf.writestr(arc_name, content)
                     approx_budget -= len(content)

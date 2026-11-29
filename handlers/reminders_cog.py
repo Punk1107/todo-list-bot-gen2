@@ -42,10 +42,14 @@ async def _build_digest_embed(
     tz_name: str,
     local_now: datetime,
     utc_now: datetime,
+    *,
+    public_guild_id: Optional[str] = None,
 ) -> discord.Embed:
     """
     Build the rich Daily Digest embed for a user.
     Shared between the scheduled loop and the on-demand /digest slash command.
+    When ``public_guild_id`` is provided (posting to a guild channel), private
+    tasks and tasks from other guilds are excluded to avoid leaking sensitive info.
     """
     local_tz     = pytz.timezone(tz_name)
     day_start    = local_now.replace(hour=0, minute=0, second=0).astimezone(UTC).isoformat()
@@ -54,33 +58,47 @@ async def _build_digest_embed(
         hour=23, minute=59, second=59
     ).astimezone(UTC).isoformat()
 
+    scope_sql = (
+        " AND COALESCE(is_private, FALSE)=FALSE AND guild_id=$4"
+        if public_guild_id is not None
+        else ""
+    )
+    count_scope_sql = (
+        " AND COALESCE(is_private, FALSE)=FALSE AND guild_id=$3"
+        if public_guild_id is not None
+        else ""
+    )
+    today_params = (uid, day_start, day_end, public_guild_id) if public_guild_id is not None else (uid, day_start, day_end)
+    count_params = (uid, utc_now.isoformat(), public_guild_id) if public_guild_id is not None else (uid, utc_now.isoformat())
+    upcoming_params = (uid, day_end, upcoming_end, public_guild_id) if public_guild_id is not None else (uid, day_end, upcoming_end)
+
     (
         today_tasks,
         counts_row,
         upcoming_tasks,
     ) = await asyncio.gather(
         db.afetchall(
-            """SELECT task_id, task, deadline, priority
+            f"""SELECT task_id, task, deadline, priority
                FROM tasks
-               WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE
-                 AND deadline BETWEEN $2 AND $3
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE
+                 AND deadline BETWEEN $2 AND $3{scope_sql}
                ORDER BY priority DESC, deadline ASC LIMIT 10""",
-            (uid, day_start, day_end),
+            today_params,
         ),
         db.afetchone(
-            """SELECT COUNT(*) AS pending_total,
+            f"""SELECT COUNT(*) AS pending_total,
                       COUNT(*) FILTER (WHERE deadline < $2) AS overdue_count
                FROM tasks
-               WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE""",
-            (uid, utc_now.isoformat()),
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE{count_scope_sql}""",
+            count_params,
         ),
         db.afetchall(
-            """SELECT task_id, task, deadline, priority
+            f"""SELECT task_id, task, deadline, priority
                FROM tasks
-               WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE
-                 AND deadline > $2 AND deadline <= $3
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE
+                 AND deadline > $2 AND deadline <= $3{scope_sql}
                ORDER BY deadline ASC LIMIT 3""",
-            (uid, day_end, upcoming_end),
+            upcoming_params,
         ),
     )
 
@@ -322,7 +340,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                           u.user_id, u.channel_id, u.timezone, u.lang, u.notify_enabled
                    FROM tasks t
                    JOIN users u ON t.owner_id = u.user_id
-                   WHERE t.status = 'Pending'
+                   WHERE t.status IN ('Pending', 'In_Progress')
                      AND t.is_deleted = FALSE
                      AND t.deadline <= $1
                      AND t.deadline > $2
@@ -472,7 +490,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 async with conn.transaction():
                     expired = await conn.fetch(
                         """SELECT * FROM tasks
-                           WHERE status='Pending'
+                           WHERE status IN ('Pending', 'In_Progress')
                              AND is_deleted = FALSE
                              AND (recurring IS NOT NULL OR recurrence_rule IS NOT NULL)
                              AND deadline < $1
@@ -572,7 +590,8 @@ class RemindersCog(commands.Cog, name="Reminders"):
             for user in users:
                 uid        = user["user_id"]
                 tz_name    = user["timezone"] or "Asia/Bangkok"
-                digest_hour = int(user["digest_hour"] or 8)
+                raw_hour   = user["digest_hour"]
+                digest_hour = int(raw_hour) if raw_hour is not None else 8
 
                 # ── Compute user local time ────────────────────────────────────────
                 try:
@@ -603,7 +622,10 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 lang = user["lang"] or "th"
 
                 try:
-                    embed = await _build_digest_embed(uid, lang, tz_name, local_now, now)
+                    pub_gid = str(channel.guild.id) if getattr(channel, "guild", None) else None
+                    embed = await _build_digest_embed(
+                        uid, lang, tz_name, local_now, now, public_guild_id=pub_gid
+                    )
                     view  = DailyDigestView(lang)
                     await channel.send(f"<@{uid}>", embed=embed, view=view)
                     self._digest_sent_today.add(uid)
@@ -771,7 +793,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                               u.user_id, u.timezone, u.lang, u.notify_enabled
                        FROM tasks t
                        JOIN users u ON t.owner_id = u.user_id
-                       WHERE t.status = 'Pending'
+                       WHERE t.status IN ('Pending', 'In_Progress')
                          AND t.is_deleted = FALSE
                          AND t.deadline BETWEEN $1 AND $2
                          AND (t.dm_reminded & $3) = 0

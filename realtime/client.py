@@ -70,6 +70,7 @@ class PhoenixWSClient:
         self._running = False
         self._ref = 0
         self._connected = False
+        self._has_connected_once = False
         self._connect_attempts = 0
         # Metrics
         self._messages_received = 0
@@ -92,25 +93,31 @@ class PhoenixWSClient:
         """Main loop — connects, subscribes, and reconnects on failure."""
         self._running = True
         while self._running:
+            disconnect_reason: Optional[str] = None
             try:
                 await self._connect_and_run()
+                if not self._running:
+                    break
+                disconnect_reason = "stream ended"
             except asyncio.CancelledError:
                 self._running = False
                 break
             except Exception as exc:
-                self._connect_attempts += 1
-                if self._max_reconnect and self._connect_attempts > self._max_reconnect:
-                    log.error(
-                        "Realtime WS exceeded max reconnect attempts (%d). Giving up.",
-                        self._max_reconnect,
-                    )
-                    break
-                delay = self._backoff_delay()
-                log.warning(
-                    "Realtime WS disconnected (%s). Reconnecting in %.1fs (attempt %d)…",
-                    exc, delay, self._connect_attempts,
+                disconnect_reason = str(exc)
+
+            self._connect_attempts += 1
+            if self._max_reconnect and self._connect_attempts > self._max_reconnect:
+                log.error(
+                    "Realtime WS exceeded max reconnect attempts (%d). Giving up.",
+                    self._max_reconnect,
                 )
-                await asyncio.sleep(delay)
+                break
+            delay = self._backoff_delay()
+            log.warning(
+                "Realtime WS disconnected (%s). Reconnecting in %.1fs (attempt %d)…",
+                disconnect_reason, delay, self._connect_attempts,
+            )
+            await asyncio.sleep(delay)
         log.info("Realtime WS client stopped.")
 
     async def stop(self) -> None:
@@ -170,7 +177,10 @@ class PhoenixWSClient:
                 self._ws = ws
                 self._connected = True
                 self._connect_attempts = 0
-                self._reconnects += 1 if self._reconnects > 0 else 0
+                if self._has_connected_once:
+                    self._reconnects += 1
+                else:
+                    self._has_connected_once = True
                 log.info("Realtime WS connected to %s", self._url)
 
                 # Join all-tables channel ("realtime:*") and specific table channels
@@ -197,26 +207,26 @@ class PhoenixWSClient:
                     self._connected = False
 
     async def _join_channels(self) -> None:
-        """Subscribe to Supabase Realtime channels for our tables."""
-        # Wildcard channel catches all tables
-        channels = {"realtime:*"}
-        # Also add per-table channels for tables we have callbacks for
-        for key in self._subscribers:
-            schema, table = key.split(":", 1)
-            channels.add(f"realtime:{schema}:{table}")
+        """Subscribe to Supabase Realtime once per table (avoids triplicate CDC delivery)."""
+        if self._subscribers:
+            changes = []
+            for key in sorted(self._subscribers):
+                schema, table = key.split(":", 1)
+                changes.append({"event": "*", "schema": schema, "table": table})
+            topic = "realtime:bot"
+        else:
+            changes = [{"event": "*", "schema": "public"}]
+            topic = "realtime:*"
 
-        for channel in channels:
-            msg = self._build_msg(channel, "phx_join", {
-                "config": {
-                    "broadcast": {"self": False},
-                    "presence":  {"key":  ""},
-                    "postgres_changes": [
-                        {"event": "*", "schema": "public"},
-                    ],
-                }
-            })
-            await self._send(msg)
-            log.debug("Realtime: joined channel %s", channel)
+        msg = self._build_msg(topic, "phx_join", {
+            "config": {
+                "broadcast": {"self": False},
+                "presence":  {"key":  ""},
+                "postgres_changes": changes,
+            }
+        })
+        await self._send(msg)
+        log.debug("Realtime: joined channel %s (%d subscriptions)", topic, len(changes))
 
     async def _heartbeat_loop(self) -> None:
         """Send Phoenix heartbeat every _heartbeat_sec seconds."""

@@ -44,7 +44,18 @@ async def archive_completed_tasks(
             WHERE status IN ('Completed', 'Cancelled')
               AND is_deleted = FALSE
               AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_days} days'
-            ORDER BY task_id ASC
+              AND NOT EXISTS (
+                  SELECT 1 FROM tasks child
+                  WHERE child.parent_task_id = tasks.task_id
+                    AND (
+                        child.is_deleted = FALSE
+                        AND (
+                            child.status NOT IN ('Completed', 'Cancelled')
+                            OR COALESCE(child.completed_at, child.updated_at) >= NOW() - INTERVAL '{safe_days} days'
+                        )
+                    )
+              )
+            ORDER BY task_id DESC
             LIMIT $1""",
         (safe_batch,),
     )
@@ -143,15 +154,18 @@ async def archive_completed_tasks(
 
 async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
     """Aggregate raw `audit_log` rows older than `days` into `audit_log_summary`."""
+    from datetime import datetime, timedelta, timezone
     safe_days = max(1, int(days))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=safe_days)
     grouped = await db.afetchall(
-        f"""SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
-                   action,
-                   COUNT(*) AS event_count,
-                   COUNT(DISTINCT user_id) AS unique_users
-            FROM audit_log
-            WHERE created_at < NOW() - INTERVAL '{safe_days} days'
-            GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action"""
+        """SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
+                  action,
+                  COUNT(*) AS event_count,
+                  COUNT(DISTINCT user_id) AS unique_users
+           FROM audit_log
+           WHERE created_at < $1
+           GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action""",
+        (cutoff,),
     )
     rows = list(grouped or [])
     total_events = sum(int(r["event_count"] or 0) for r in rows)
@@ -170,7 +184,8 @@ async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
         )
 
     await db.aexecute(
-        f"DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL '{safe_days} days'"
+        "DELETE FROM audit_log WHERE created_at < $1",
+        (cutoff,),
     )
     db.query_cache.invalidate_tables(["audit_log", "audit_log_summary"])
     log.info("Janitor compacted %d audit log rows older than %d days", total_events, safe_days)
