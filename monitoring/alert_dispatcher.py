@@ -146,11 +146,8 @@ class AlertDispatcher:
         """
         target_ch_id = self._default_channel_id
         if not target_ch_id:
-            # Fallback to any configured guild channel
-            if self._guild_channels:
-                target_ch_id = next(iter(self._guild_channels.values()))
-            else:
-                return
+            # Never leak host-wide health metrics into a tenant guild's admin log channel
+            return
 
         if snapshot.is_healthy:
             return   # No alert needed

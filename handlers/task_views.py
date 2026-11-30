@@ -1024,10 +1024,13 @@ class PriorityEditSelect(ui.Select):
 
         new_priority = int(self.values[0])
         try:
-            await db.aexecute(
-                "UPDATE tasks SET priority=$1, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3",
+            res = await db.aexecute(
+                "UPDATE tasks SET priority=$1, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE",
                 (new_priority, view.task_id, view.uid),
             )
+            if isinstance(res, str) and res.endswith(" 0"):
+                await interaction.followup.send(t("task_not_found", lang, task_id=view.task_id), ephemeral=True)
+                return
             await db.alog_action(view.uid, "task_priority_changed",
                                  str(view.task_id), str(new_priority))
             db.invalidate_stats(view.uid)
@@ -1085,10 +1088,13 @@ class CategorySelect(ui.Select):
         new_cat = int(self.values[0])
         cat_val: Optional[int] = None if new_cat == 0 else new_cat
         try:
-            await db.aexecute(
-                "UPDATE tasks SET category_id=$1, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3",
+            res = await db.aexecute(
+                "UPDATE tasks SET category_id=$1, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE",
                 (cat_val, view.task_id, view.uid),
             )
+            if isinstance(res, str) and res.endswith(" 0"):
+                await interaction.followup.send(t("task_not_found", lang, task_id=view.task_id), ephemeral=True)
+                return
             await db.alog_action(view.uid, "task_category_changed", str(view.task_id), str(cat_val))
         except Exception as exc:
             log.error("Category update failed: %s", exc)
@@ -1320,11 +1326,15 @@ class TaskActionView(ui.View):
             return
         current_pinned = bool(pin_row["is_pinned"])
         new_val = 0 if current_pinned else 1
-        await db.aexecute(
-            "UPDATE tasks SET is_pinned=$1 WHERE task_id=$2 AND owner_id=$3",
+        res = await db.aexecute(
+            "UPDATE tasks SET is_pinned=$1, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE",
             (new_val, self.task_id, self.uid),
         )
+        if isinstance(res, str) and res.endswith(" 0"):
+            await interaction.followup.send(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
+            return
         self.is_pinned = bool(new_val)
+        db.invalidate_stats(self.uid)
         action_str = "task_pinned" if self.is_pinned else "task_unpinned"
         await db.alog_action(self.uid, action_str, str(self.task_id))
         self._update_pin_label()

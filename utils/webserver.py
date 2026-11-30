@@ -51,7 +51,7 @@ async def _ready(request: web.Request) -> web.Response:
         return web.json_response({"ready": True}, status=200)
     except Exception as exc:
         log.warning("Readiness probe failed: %s", exc)
-        return web.json_response({"ready": False, "error": str(exc)}, status=503)
+        return web.json_response({"ready": False, "error": "Database unavailable"}, status=503)
 
 
 async def _metrics(request: web.Request) -> web.Response:
@@ -63,7 +63,8 @@ async def _metrics(request: web.Request) -> web.Response:
             "database": db.metrics,
         })
     except Exception as exc:
-        return web.json_response({"error": str(exc)}, status=500)
+        log.warning("Metrics endpoint failed: %s", exc)
+        return web.json_response({"error": "Metrics unavailable"}, status=500)
 
 
 async def _calendar_feed(request: web.Request) -> web.Response:

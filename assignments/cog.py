@@ -276,11 +276,40 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
+        role_authorized = bool(
+            not is_owner
+            and is_assigned
+            and not await service.is_user_assigned_to_task(task_id, uid, [])
+        )
+
+        if task_row.get("project_id") is not None:
+            blocker_row = await db.afetchone(
+                """SELECT d.blocked_by_task_id
+                   FROM project_task_dependencies d
+                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                   WHERE d.task_id=$1
+                     AND bt.is_deleted=FALSE
+                     AND bt.status != 'Completed'
+                   LIMIT 1""",
+                (task_id,),
+            )
+            if blocker_row is not None:
+                await interaction.followup.send(
+                    f"⛔ Task **#{task_id}** is blocked by incomplete task **#{blocker_row['blocked_by_task_id']}**.",
+                    ephemeral=True,
+                )
+                return
+
         res = await service.handle_task_completion_attempt(
             task_id, uid, role_member_ids=role_members
         )
         if res.completed:
-            await gamification_service.complete_personal_task(task_id, uid, allow_assigned=True)
+            awarded = await gamification_service.complete_personal_task(
+                task_id, uid, allow_assigned=True, role_authorized=role_authorized
+            )
+            if awarded is None:
+                await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
+                return
             await interaction.followup.send(
                 f"✅ {t('assign_signoff_all_done', lang, task_id=task_id)}",
                 ephemeral=True,

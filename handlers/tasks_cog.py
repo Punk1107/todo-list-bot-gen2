@@ -430,7 +430,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         uid     = str(interaction.user.id)
         lang    = await get_user_lang(uid)
         tz_name = await get_user_timezone(uid)
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         row = await db.afetchone("SELECT * FROM tasks WHERE task_id=$1", (task_id,))
         if not row:
@@ -480,18 +480,31 @@ class TasksCog(commands.Cog, name="Tasks"):
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
 
-        row = await db.afetchone("SELECT task, status, owner_id, is_deleted FROM tasks WHERE task_id=$1", (task_id,))
+        row = await db.afetchone(
+            "SELECT task, status, owner_id, project_id, guild_id, is_deleted FROM tasks WHERE task_id=$1",
+            (task_id,),
+        )
         if not row:
             await interaction.followup.send(
                 t("task_not_found", lang, task_id=task_id), ephemeral=True
             )
             return
-        if row["owner_id"] != uid:
+        task_gid = row.get("guild_id")
+        is_owner = str(row["owner_id"]) == uid
+        role_authorized = False
+        if not is_owner:
             from assignments import service as assign_service
+            if task_gid is not None and (
+                not interaction.guild_id or str(interaction.guild_id) != str(task_gid)
+            ):
+                await interaction.followup.send(t("task_not_owned", lang), ephemeral=True)
+                return
             actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
             if not await assign_service.is_user_assigned_to_task(task_id, uid, actor_roles):
                 await interaction.followup.send(t("task_not_owned", lang), ephemeral=True)
                 return
+            if not await assign_service.is_user_assigned_to_task(task_id, uid, []):
+                role_authorized = True
         if row.get("is_deleted"):
             await interaction.followup.send(
                 t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
@@ -503,6 +516,24 @@ class TasksCog(commands.Cog, name="Tasks"):
         if row["status"] == "Cancelled":
             await interaction.followup.send(t("task_already_cancelled", lang), ephemeral=True)
             return
+
+        if row.get("project_id") is not None:
+            blocker_row = await db.afetchone(
+                """SELECT d.blocked_by_task_id
+                   FROM project_task_dependencies d
+                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                   WHERE d.task_id=$1
+                     AND bt.is_deleted=FALSE
+                     AND bt.status != 'Completed'
+                   LIMIT 1""",
+                (task_id,),
+            )
+            if blocker_row is not None:
+                await interaction.followup.send(
+                    f"⛔ Task **#{task_id}** is blocked by incomplete task **#{blocker_row['blocked_by_task_id']}**.",
+                    ephemeral=True,
+                )
+                return
 
         if not force:
             from routine_workflows import service as routine_service
@@ -528,9 +559,26 @@ class TasksCog(commands.Cog, name="Tasks"):
         from assignments.cog import _resolve_role_member_ids
 
         summary_pre = await assign_service.get_assignment_summary(task_id)
+        if (
+            summary_pre.assignment_mode == "all_signoff"
+            and summary_pre.role_ids
+            and (
+                interaction.guild is None
+                or (task_gid is not None and str(interaction.guild_id) != str(task_gid))
+            )
+        ):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
+        is_same_guild_admin = bool(
+            interaction.guild
+            and task_gid is not None
+            and str(interaction.guild_id) == str(task_gid)
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
+        )
+        allow_force_signoff = bool(force and (is_owner or is_same_guild_admin))
         signoff_res = await assign_service.handle_task_completion_attempt(
-            task_id, uid, role_member_ids=role_members, force=force, summary=summary_pre
+            task_id, uid, role_member_ids=role_members, force=allow_force_signoff, summary=summary_pre
         )
         if not signoff_res.completed:
             waiting = ", ".join(f"<@{u}>" for u in signoff_res.pending_users) or "—"
@@ -540,7 +588,9 @@ class TasksCog(commands.Cog, name="Tasks"):
             )
             return
 
-        awarded = await gamification_service.complete_personal_task(task_id, uid, allow_assigned=True)
+        awarded = await gamification_service.complete_personal_task(
+            task_id, uid, allow_assigned=True, role_authorized=role_authorized
+        )
         if awarded is None:
             await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
             return

@@ -161,13 +161,17 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
             return
 
         # Persist preference to DB (users.weekly_digest)
+        from utils.helpers import ensure_user
         try:
+            await ensure_user(user_id, lang)
             await db.execute(
                 "UPDATE users SET weekly_digest = $1 WHERE user_id = $2",
                 (1 if enabled else 0, user_id),
             )
         except Exception as exc:
             log.warning("Could not persist weekly_digest for user %s: %s", user_id, exc)
+            await interaction.followup.send(t("err_db", lang), ephemeral=True)
+            return
 
         key = "analytics_weekly_enabled" if enabled else "analytics_weekly_disabled"
         embed = discord.Embed(
@@ -187,6 +191,7 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
     )
     async def analytics_sparkline(self, interaction: discord.Interaction) -> None:
         """Renders 7-day productivity sparklines and Braille focus wave."""
+        await interaction.response.defer(ephemeral=True)
         user_id = str(interaction.user.id)
         activity_7d = await viz_service.get_user_7day_activity(user_id)
         total_7d = sum(activity_7d)
@@ -208,7 +213,7 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
             color=0x5865F2,
         )
         embed.set_footer(text="Pure In-Bot Text Sparklines · Zero external network latency")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 

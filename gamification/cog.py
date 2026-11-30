@@ -221,7 +221,20 @@ class GamificationCog(commands.Cog, name="Gamification"):
         embed = discord.Embed(title=title, description=desc, color=discord.Color.gold())
 
         v_until = profile.get("vacation_until")
-        v_str = f"🌴 Active (until {v_until})" if v_until else "💼 Normal"
+        is_vacation_active = False
+        if v_until is not None:
+            from datetime import date as _date, datetime as _dt, timezone as _tz
+            today_utc = _dt.now(_tz.utc).date()
+            if isinstance(v_until, _dt):
+                is_vacation_active = v_until.date() >= today_utc
+            elif isinstance(v_until, _date):
+                is_vacation_active = v_until >= today_utc
+            elif isinstance(v_until, str):
+                try:
+                    is_vacation_active = _date.fromisoformat(v_until[:10]) >= today_utc
+                except ValueError:
+                    is_vacation_active = False
+        v_str = f"🌴 Active (until {v_until})" if is_vacation_active else "💼 Normal"
         embed.add_field(
             name="🔥 Streak & Balance",
             value=(

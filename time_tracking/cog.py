@@ -121,8 +121,9 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
 
-        if hours <= 0:
-            await interaction.response.send_message("❌ Hours must be greater than 0.", ephemeral=True)
+        import math
+        if not math.isfinite(hours) or hours <= 0 or hours > 1000:
+            await interaction.response.send_message("❌ Hours must be a finite number between 0.01 and 1000.", ephemeral=True)
             return
 
         # Check task existence and access authorization
@@ -288,8 +289,12 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
 
         gid = str(interaction.guild_id) if interaction.guild_id else None
         period_key = period.value if period else "week"
+        is_admin = bool(
+            interaction.guild
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
+        )
         timesheet = await service.get_user_timesheet(
-            uid, period=period_key, guild_id=gid, viewer_id=caller_uid
+            uid, period=period_key, guild_id=gid, viewer_id=caller_uid, is_guild_admin=is_admin
         )
         embed = build_timesheet_embed(target_user.display_name, timesheet, lang=lang)
         view = TimesheetExportView(timesheet, target_user.display_name, lang=lang, caller_id=caller_uid)
@@ -318,6 +323,10 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         target_uid = str(member.id) if member else None
         gid = str(interaction.guild_id) if interaction.guild_id else None
 
+        is_admin = bool(
+            interaction.guild
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
+        )
         if project_id is not None:
             if not gid:
                 await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
@@ -328,8 +337,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             except collab_service.ProjectNotFound:
                 await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
                 return
-            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
-            if not is_admin and project.owner_id != uid:
+            is_home_admin = is_admin and str(project.guild_id) == gid
+            if not is_home_admin and project.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
                     await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
@@ -347,10 +356,12 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             project_id=project_id,
             user_id=target_uid,
             guild_id=gid,
+            viewer_id=uid,
+            is_guild_admin=is_admin,
         )
 
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /workload (set-hours & capacity)

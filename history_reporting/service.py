@@ -140,10 +140,7 @@ async def _can_edit_task(
             ):
                 return True
             proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
-            if proj.owner_id == user_id:
-                return True
-            role = await collab_service.get_member_role(int(t_proj_id), user_id)
-            return role in ("lead", "member")
+            return proj.owner_id == user_id
         except Exception:
             return False
     return False
@@ -945,7 +942,10 @@ async def get_weekly_retrospective_data(
     for t_row in pending_tasks:
         dl = t_row.get("deadline")
         if dl:
-            dt = dl if isinstance(dl, datetime) else datetime.fromisoformat(str(dl))
+            try:
+                dt = dl if isinstance(dl, datetime) else datetime.fromisoformat(str(dl).replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
             if dt.tzinfo is None:
                 dt = pytz.utc.localize(dt)
             if dt < now_utc:
@@ -963,8 +963,7 @@ async def get_weekly_retrospective_data(
            WHERE user_id = $1 AND action = 'task_snoozed'
              AND created_at >= $2 AND created_at <= $3
            GROUP BY target_id
-           ORDER BY snooze_cnt DESC
-           LIMIT 3""",
+           ORDER BY snooze_cnt DESC""",
         (user_id, start_utc_naive, end_utc_naive),
     )
     snooze_total = 0
@@ -972,15 +971,16 @@ async def get_weekly_retrospective_data(
     for sr in (snooze_rows or []):
         cnt = int(sr["snooze_cnt"])
         snooze_total += cnt
-        target_tid = sr["target_id"]
-        # Find task title
-        t_match = next((x for x in user_tasks if str(x["task_id"]) == str(target_tid)), None)
-        title = t_match["task"] if t_match else f"Task #{target_tid}"
-        top_snoozed.append({
-            "task_id": target_tid,
-            "name": title,
-            "snooze_count": cnt,
-        })
+        if len(top_snoozed) < 3:
+            target_tid = sr["target_id"]
+            # Find task title
+            t_match = next((x for x in user_tasks if str(x["task_id"]) == str(target_tid)), None)
+            title = t_match["task"] if t_match else f"Task #{target_tid}"
+            top_snoozed.append({
+                "task_id": target_tid,
+                "name": title,
+                "snooze_count": cnt,
+            })
 
     # 5. Category distribution
     cat_dist: Dict[str, int] = {}

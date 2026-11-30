@@ -68,7 +68,7 @@ async def get_milestone(milestone_id: int) -> Optional[ProjectMilestone]:
                COALESCE(SUM(t.story_points), 0) AS total_points,
                COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM project_milestones m
-        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE
+        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
         WHERE m.milestone_id = $1
         GROUP BY m.milestone_id, m.project_id, m.title, m.target_date, m.status
         """,
@@ -89,7 +89,7 @@ async def get_project_milestones(project_id: int) -> List[ProjectMilestone]:
                COALESCE(SUM(t.story_points), 0) AS total_points,
                COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM project_milestones m
-        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE
+        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
         WHERE m.project_id = $1
         GROUP BY m.milestone_id, m.project_id, m.title, m.target_date, m.status
         ORDER BY m.target_date ASC
@@ -222,18 +222,24 @@ async def _identify_bottlenecks(project_id: int, milestone_id: int) -> List[dict
     rows = await db.afetchall(
         """
         SELECT t.task_id, t.task, t.status, t.deadline,
-               COUNT(d.task_id) AS blocked_dependents_count
+               COUNT(dep.task_id) AS blocked_dependents_count
         FROM tasks t
         LEFT JOIN project_task_dependencies d ON d.blocked_by_task_id = t.task_id
+        LEFT JOIN tasks dep
+          ON dep.task_id = d.task_id
+         AND dep.is_deleted = FALSE
+         AND dep.status NOT IN ('Completed', 'Cancelled')
         WHERE t.project_id = $1
+          AND t.milestone_id = $2
           AND t.status NOT IN ('Completed', 'Cancelled')
           AND COALESCE(t.is_private, FALSE) = FALSE
           AND t.is_deleted = FALSE
         GROUP BY t.task_id, t.task, t.status, t.deadline
-        HAVING COUNT(d.task_id) > 0 OR t.deadline < $2
-        ORDER BY COUNT(d.task_id) DESC, t.deadline ASC NULLS LAST
+        HAVING COUNT(dep.task_id) > 0
+            OR (NULLIF(TRIM(t.deadline), '') IS NOT NULL AND t.deadline < $3)
+        ORDER BY COUNT(dep.task_id) DESC, t.deadline ASC NULLS LAST
         LIMIT 5
         """,
-        (project_id, now_iso),
+        (project_id, milestone_id, now_iso),
     )
     return [dict(r) for r in (rows or [])]

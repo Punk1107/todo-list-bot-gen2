@@ -109,7 +109,12 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
         scope_val = scope.value if scope else "personal"
         is_personal = (scope_val != "guild" or interaction.guild is None)
 
-        await interaction.response.defer(ephemeral=is_personal)
+        await interaction.response.defer(ephemeral=True)
+
+        is_admin = bool(
+            interaction.guild
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
+        )
 
         if not is_personal and interaction.guild:
             guild_id_val = str(interaction.guild.id)
@@ -144,6 +149,8 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
             filter=SearchFilter(
                 owner_id=owner_id_val,
                 guild_id=guild_id_val,
+                caller_id=uid,
+                is_guild_admin=is_admin,
                 status=status.value if status else None,
                 priority_min=priority,
             ),

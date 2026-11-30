@@ -15,6 +15,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+import re
 import discord
 import pytz
 
@@ -600,7 +601,7 @@ def parse_deadline(
     raw = text.strip()
     now_utc = now or datetime.now(pytz.utc)
     if now_utc.tzinfo is None:
-        now_utc = tz.localize(now_utc)
+        now_utc = tz.localize(now_utc).astimezone(pytz.utc)
     else:
         now_utc = now_utc.astimezone(pytz.utc)
     now_local = now_utc.astimezone(tz)
@@ -736,9 +737,16 @@ def parse_deadline(
                         y_candidate += 1
                     naive = datetime.strptime(f"{y_candidate}/{raw}", year_fmt)
             else:
-                naive = datetime.strptime(raw, fmt)
+                # Convert Thai Buddhist Era 4-digit years (>= 2400) before strptime
+                # so leap days like 29/02/2571 (BE) -> 29/02/2028 (CE) parse cleanly.
+                normalized_raw = re.sub(
+                    r"(?<!\d)(2[4-9]\d{2})(?!\d)",
+                    lambda m_yr: str(int(m_yr.group(1)) - 543),
+                    raw,
+                )
+                naive = datetime.strptime(normalized_raw, fmt)
 
-            # Thai Buddhist Era: year >= 2400 means it's a BE year
+            # Thai Buddhist Era safety net
             if naive.year >= 2400:
                 naive = naive.replace(year=naive.year - 543)
 
@@ -1008,6 +1016,8 @@ def build_task_embed(row, lang: str, tz_name: str,
         desc_display = desc_val[:500]
         # Use blockquote for better readability instead of codeblock
         desc_lines = "\n".join(f"> {line}" for line in desc_display.splitlines()) or f"> {desc_display}"
+        if len(desc_lines) > 1024:
+            desc_lines = desc_lines[:1021] + "..."
         embed.add_field(
             name=t("task_detail_desc", lang),
             value=desc_lines,
@@ -1029,7 +1039,10 @@ def build_task_embed(row, lang: str, tz_name: str,
             for tag in tags_val.split(",")
             if tag.strip()
         )
-        embed.add_field(name=t("task_detail_tags", lang), value=tag_display, inline=True)
+        if tag_display:
+            if len(tag_display) > 1024:
+                tag_display = tag_display[:1021] + "..."
+            embed.add_field(name=t("task_detail_tags", lang), value=tag_display, inline=True)
 
     # ── Recurring ────────────────────────────────────────────────────────────
     rec_val = row.get("recurring") if hasattr(row, "get") else (row["recurring"] if "recurring" in row else None)
@@ -1065,6 +1078,8 @@ def build_task_embed(row, lang: str, tz_name: str,
             checklist_lines.append(t("subtasks_more", lang, count=len(subtasks) - 10))
         if checklist_lines:
             sub_val += "\n" + "\n".join(checklist_lines)
+        if len(sub_val) > 1024:
+            sub_val = sub_val[:1021] + "..."
         embed.add_field(
             name=t("task_detail_subtasks", lang),
             value=sub_val,
@@ -1094,9 +1109,12 @@ def build_task_embed(row, lang: str, tz_name: str,
             lines.append(f"{'✅' if is_c_done else '⬜'} {c_title}")
         if len(checklists) > 5:
             lines.append(f"... +{len(checklists) - 5}")
+        chk_value = f"{chk_bar}\n" + "\n".join(lines)
+        if len(chk_value) > 1024:
+            chk_value = chk_value[:1021] + "..."
         embed.add_field(
             name=f"📋 {t('dod_field_title', lang)} ({done_chk}/{total_chk})",
-            value=f"{chk_bar}\n" + "\n".join(lines),
+            value=chk_value,
             inline=False,
         )
 
@@ -1207,7 +1225,7 @@ def build_task_list_embed(
     worst_color = 0x5865F2  # default blurple
     if tasks:
         for row in tasks:
-            if row["status"] not in ("Pending", "Overdue"):
+            if row["status"] not in ("Pending", "In_Progress", "Overdue"):
                 continue
             c = urgency_color(row["deadline"], row["status"])
             # Priority: red > orange > yellow > blurple > green
@@ -1285,7 +1303,8 @@ def build_task_list_embed(
                     f"   ╰ {deadline_line}"
                 )
 
-        embed.description = "\n".join(lines) if is_compact else "\n\n".join(lines)
+        desc_joined = "\n".join(lines) if is_compact else "\n\n".join(lines)
+        embed.description = (desc_joined[:4093] + "...") if len(desc_joined) > 4096 else desc_joined
 
     page_str = f"📄 {page}/{total_pages}" if is_compact else f"📄 {page} / {total_pages}"
     embed.set_footer(text=page_str if is_compact else f"{page_str}  ·  {t('footer_text', lang)}")

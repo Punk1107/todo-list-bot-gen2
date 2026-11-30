@@ -42,11 +42,23 @@ class DailyStandupEntry:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "DailyStandupEntry":
+        raw_date = row.get("standup_date")
+        if isinstance(raw_date, datetime):
+            parsed_date = raw_date.date()
+        elif isinstance(raw_date, date):
+            parsed_date = raw_date
+        elif isinstance(raw_date, str):
+            try:
+                parsed_date = date.fromisoformat(raw_date[:10])
+            except ValueError:
+                parsed_date = date.today()
+        else:
+            parsed_date = date.today()
         return cls(
             standup_id=int(row["standup_id"]),
             guild_id=str(row["guild_id"]),
             user_id=str(row["user_id"]),
-            standup_date=row["standup_date"] if isinstance(row["standup_date"], date) else date.today(),
+            standup_date=parsed_date,
             yesterday_text=str(row["yesterday_text"]),
             today_text=str(row["today_text"]),
             blockers_text=str(row["blockers_text"]) if row.get("blockers_text") else None,

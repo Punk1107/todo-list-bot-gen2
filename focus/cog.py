@@ -231,6 +231,7 @@ class FocusCog(commands.Cog, name="Focus"):
                                WHERE session_id=$1""",
                             session_id,
                         )
+                        db.query_cache.invalidate_table("focus_sessions")
                         return
 
                     if row["notification_pending"]:
@@ -337,8 +338,8 @@ class FocusCog(commands.Cog, name="Focus"):
             await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
             return
 
-        wm = work_minutes if work_minutes and work_minutes > 0 else 25
-        bm = break_minutes if break_minutes and break_minutes > 0 else 5
+        wm = min(240, work_minutes) if work_minutes and work_minutes > 0 else 25
+        bm = min(120, break_minutes) if break_minutes and break_minutes > 0 else 5
         guild_id = str(interaction.guild.id)
         cid = str(channel.id)
 

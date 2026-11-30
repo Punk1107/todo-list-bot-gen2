@@ -126,7 +126,7 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             return
 
         is_task_linked = task_id is not None
-        await interaction.response.defer(ephemeral=is_task_linked)
+        await interaction.response.defer(ephemeral=(is_task_linked or project_id is not None))
         ok, content_or_err = await self._read_markdown_attachment(file, lang)
         if not ok:
             await interaction.followup.send(content_or_err, ephemeral=True)

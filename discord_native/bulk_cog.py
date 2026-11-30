@@ -49,6 +49,7 @@ class BulkTaskSelect(ui.Select):
         page_ids = {int(option.value) for option in self.options}
         view.selected_ids.difference_update(page_ids)
         view.selected_ids.update(int(value) for value in self.values)
+        view.confirming_delete = False
         await view.refresh(interaction)
 
 
@@ -109,6 +110,7 @@ class BulkTaskView(ui.View):
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
         self.page = max(0, self.page - 1)
+        self.confirming_delete = False
         await self.refresh(interaction)
 
     @ui.button(label="▶", style=discord.ButtonStyle.secondary, row=1)
@@ -117,6 +119,7 @@ class BulkTaskView(ui.View):
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
         self.page = min(max(0, (self.total - 1) // _PAGE_SIZE), self.page + 1)
+        self.confirming_delete = False
         await self.refresh(interaction)
 
     @ui.button(label="Apply", style=discord.ButtonStyle.success, row=2)
@@ -199,7 +202,7 @@ class BulkTaskView(ui.View):
                         continue
                     new_deadline = calculate_defensive_snooze(row["deadline"])
                     updated = await db.afetchone(
-                        """UPDATE tasks SET deadline=$1, updated_at=NOW()
+                        """UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW()
                            WHERE task_id=$2 AND owner_id=$3 AND parent_task_id IS NULL
                              AND status IN ('Pending','In_Progress')
                              AND is_deleted = FALSE

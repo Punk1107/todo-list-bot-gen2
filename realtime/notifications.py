@@ -38,7 +38,10 @@ def build_task_completed_embed(
     """Celebratory embed when a shared-project task is completed."""
     from locales.i18n import t
 
-    color = int(project_color.lstrip("#"), 16) if project_color.startswith("#") else 0x57F287
+    try:
+        color = int(project_color.lstrip("#"), 16) if isinstance(project_color, str) and project_color.startswith("#") else 0x57F287
+    except ValueError:
+        color = 0x57F287
 
     embed = discord.Embed(
         title=t("rt_task_completed_title", lang),
@@ -79,7 +82,10 @@ def build_task_claimed_embed(
     """Embed when a member claims/self-assigns a task."""
     from locales.i18n import t
 
-    color = int(project_color.lstrip("#"), 16) if project_color.startswith("#") else 0x5865F2
+    try:
+        color = int(project_color.lstrip("#"), 16) if isinstance(project_color, str) and project_color.startswith("#") else 0x5865F2
+    except ValueError:
+        color = 0x5865F2
 
     embed = discord.Embed(
         title=t("rt_task_claimed_title", lang),

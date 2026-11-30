@@ -132,12 +132,18 @@ class DashboardTracker:
                 channel = await bot.fetch_channel(entry.channel_id)
 
             message = channel.get_partial_message(entry.message_id)  # type: ignore[union-attr]
-        except Exception as exc:
+        except (discord.NotFound, discord.Forbidden) as exc:
             log.warning(
-                "Dashboard update: could not get message project=%d: %s",
+                "Dashboard update: channel/message gone for project=%d: %s",
                 project_id, exc,
             )
             self.unregister(project_id)
+            return
+        except Exception as exc:
+            log.warning(
+                "Dashboard update: transient error getting message project=%d: %s",
+                project_id, exc,
+            )
             return
 
         # Import here to avoid circular imports at module level
@@ -165,11 +171,17 @@ class DashboardTracker:
                 "Dashboard auto-updated: project=%d  msg=%d",
                 project_id, entry.message_id,
             )
-        except Exception as exc:
+        except (discord.NotFound, discord.Forbidden) as exc:
             log.warning(
-                "Dashboard update: message edit failed project=%d: %s", project_id, exc
+                "Dashboard update: message gone or forbidden project=%d: %s",
+                project_id, exc,
             )
             self.unregister(project_id)
+        except Exception as exc:
+            log.warning(
+                "Dashboard update: transient message edit error project=%d: %s",
+                project_id, exc,
+            )
 
     # ── DB persistence helpers ─────────────────────────────────────────────────
 

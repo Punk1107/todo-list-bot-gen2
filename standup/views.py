@@ -48,6 +48,7 @@ def build_standup_digest_embed(
         )
 
         lines = [
+            f"👤 {user_mention}",
             f"**✅ เมื่อวานนี้ (Yesterday):**\n> {yesterday_fmt}",
             f"**🎯 วันนี้ (Today):**\n> {today_fmt}",
             f"**⚠️ อุปสรรค/ปัญหา (Blockers):**\n> {blocker_fmt}",

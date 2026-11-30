@@ -31,12 +31,23 @@ async def _history_task_autocomplete(
         if current:
             if gid:
                 rows = await db.afetchall(
-                    """SELECT task_id, task, status
-                       FROM tasks
-                       WHERE is_deleted = FALSE
-                         AND (owner_id = $1 OR (guild_id = $2 AND COALESCE(is_private, FALSE) = FALSE))
-                         AND (task ILIKE $3 OR CAST(task_id AS TEXT) ILIKE $3)
-                       ORDER BY updated_at DESC
+                    """SELECT t.task_id, t.task, t.status
+                       FROM tasks t
+                       WHERE t.is_deleted = FALSE
+                         AND (
+                             t.owner_id = $1
+                             OR (
+                                 t.guild_id = $2
+                                 AND t.project_id IS NOT NULL
+                                 AND COALESCE(is_private, FALSE) = FALSE
+                                 AND (
+                                     EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = $1)
+                                     OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = $1)
+                                 )
+                             )
+                         )
+                         AND (t.task ILIKE $3 OR CAST(t.task_id AS TEXT) ILIKE $3)
+                       ORDER BY t.updated_at DESC
                        LIMIT 25""",
                     (uid, gid, f"%{current}%"),
                 )
@@ -54,11 +65,22 @@ async def _history_task_autocomplete(
         else:
             if gid:
                 rows = await db.afetchall(
-                    """SELECT task_id, task, status
-                       FROM tasks
-                       WHERE is_deleted = FALSE
-                         AND (owner_id = $1 OR (guild_id = $2 AND COALESCE(is_private, FALSE) = FALSE))
-                       ORDER BY updated_at DESC
+                    """SELECT t.task_id, t.task, t.status
+                       FROM tasks t
+                       WHERE t.is_deleted = FALSE
+                         AND (
+                             t.owner_id = $1
+                             OR (
+                                 t.guild_id = $2
+                                 AND t.project_id IS NOT NULL
+                                 AND COALESCE(is_private, FALSE) = FALSE
+                                 AND (
+                                     EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = $1)
+                                     OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = $1)
+                                 )
+                             )
+                         )
+                       ORDER BY t.updated_at DESC
                        LIMIT 25""",
                     (uid, gid),
                 )

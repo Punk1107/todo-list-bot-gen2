@@ -317,10 +317,17 @@ async def complete_shared_project_tasks(
                 project_id, guild_id,
             )
             if tasks:
+                completed_ids = [task["task_id"] for task in tasks]
+                await conn.execute(
+                    """UPDATE focus_sessions
+                       SET status='stopped', notification_pending=FALSE, updated_at=NOW()
+                       WHERE task_id = ANY($1::int[]) AND status='active'""",
+                    completed_ids,
+                )
                 assignments = await conn.fetch(
                     """SELECT DISTINCT user_id FROM task_assignments
                        WHERE task_id = ANY($1::int[])""",
-                    [task["task_id"] for task in tasks],
+                    completed_ids,
                 )
                 for task in tasks:
                     completed_at = task["completed_at"]
@@ -335,14 +342,14 @@ async def complete_shared_project_tasks(
     db.invalidate_stats(actor_id)
     db.query_cache.invalidate_tables([
         "tasks", "task_assignments", "users",
-        "task_completion_events", "user_achievements",
+        "task_completion_events", "user_achievements", "focus_sessions",
     ])
     return len(tasks)
 
 
 async def get_habit_summary(user_id: str) -> dict[str, Any]:
     row = await db.afetchone(
-        """SELECT timezone, streak_days, streak_last_completion
+        """SELECT timezone, streak_days, streak_last_completion, vacation_until, streak_freeze_tokens
            FROM users WHERE user_id=$1""",
         (user_id,),
     )
@@ -358,8 +365,21 @@ async def get_habit_summary(user_id: str) -> dict[str, Any]:
     today = now.date()
     last_day = row["streak_last_completion"]
     streak = int(row["streak_days"] or 0)
-    if last_day is None or last_day < today - timedelta(days=1):
+    vac_until = row.get("vacation_until") if hasattr(row, "get") else None
+    freeze_tokens = int(row.get("streak_freeze_tokens") or 0) if hasattr(row, "get") else 0
+    if isinstance(vac_until, datetime):
+        vac_until = vac_until.date()
+    if last_day is None:
         streak = 0
+    elif last_day < today - timedelta(days=1):
+        vacation_covered = (
+            vac_until is not None
+            and vac_until >= last_day
+            and today <= vac_until + timedelta(days=1)
+        )
+        freeze_covered = (last_day == today - timedelta(days=2) and freeze_tokens > 0)
+        if not (vacation_covered or freeze_covered):
+            streak = 0
     start = user_tz.localize(datetime.combine(today, time.min)).astimezone(pytz.UTC)
     end = user_tz.localize(
         datetime.combine(today + timedelta(days=1), time.min)

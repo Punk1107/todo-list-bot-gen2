@@ -64,6 +64,11 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         raise ValueError("Cannot delete system sentinel account.")
 
     await _ensure_sentinel_user()
+    # Flush queued BulkWriter entries first so pending audit_log rows are anonymized too
+    try:
+        await db.bulk_writer.flush()
+    except Exception:
+        pass
     report = GdprDeletionReport(user_id=uid)
 
     # 1. Transfer ownership of shared projects to another lead/member when possible; else sentinel
@@ -115,6 +120,9 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("voice_focus_rooms", "bound_by"),
         ("standup_configs", "created_by"),
         ("project_custom_fields", "created_by"),
+        ("project_task_threads", "created_by"),
+        ("project_task_dependencies", "created_by"),
+        ("routine_event_rules", "created_by"),
     ]
     for table_name, col_name in fk_anonymize_statements:
         await db.aexecute(
@@ -184,7 +192,12 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
     for tbl in ("project_members", "task_assignments", "task_assignees", "task_assignment_signoffs"):
         await db.aexecute(f"DELETE FROM {tbl} WHERE user_id=$1", (uid,))
 
-    # 4. Hard-delete personal data
+    # 4. Hard-delete personal data (clean up attachments of personal tasks first)
+    await db.aexecute(
+        """DELETE FROM task_attachments
+           WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
+        (uid,),
+    )
     del_personal = await db.afetchall(
         "DELETE FROM tasks WHERE owner_id=$1 AND project_id IS NULL RETURNING task_id",
         (uid,),
@@ -214,7 +227,6 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("guild_quest_participants", "user_id"),
         ("calendar_feed_tokens", "user_id"),
         ("task_templates", "owner_id"),
-        ("routine_event_rules", "created_by"),
         ("saved_filters", "owner_id"),
         ("user_chime_settings", "user_id"),
         ("user_themes", "user_id"),

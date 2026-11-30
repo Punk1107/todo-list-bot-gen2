@@ -32,6 +32,9 @@ class RealtimeDispatcher:
 
     async def on_task_change(self, change: dict[str, Any]) -> None:
         """Handle any INSERT/UPDATE/DELETE on the tasks table."""
+        from core.database import db
+        db.query_cache.invalidate_table("tasks")
+
         event_type = change.get("type", change.get("eventType", "")).upper()
 
         if event_type == "UPDATE":
@@ -47,6 +50,9 @@ class RealtimeDispatcher:
 
     async def on_activity_change(self, change: dict[str, Any]) -> None:
         """Handle INSERT on project_activity_log — trigger dashboard refresh."""
+        from core.database import db
+        db.query_cache.invalidate_table("project_activity_log")
+
         event_type = change.get("type", change.get("eventType", "")).upper()
         if event_type == "INSERT":
             record = change.get("record", change.get("new", {}))
@@ -67,6 +73,10 @@ class RealtimeDispatcher:
         new_status = new.get("status", "")
         old_status = old.get("status", "")
         project_id_raw = new.get("project_id")
+        old_project_id_raw = old.get("project_id")
+
+        if old_project_id_raw and str(old_project_id_raw) != str(project_id_raw or ""):
+            await self._trigger_dashboard_update(int(old_project_id_raw))
 
         # Only handle project tasks (personal tasks have no project_id)
         if not project_id_raw:

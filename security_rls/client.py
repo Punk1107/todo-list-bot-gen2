@@ -35,7 +35,16 @@ class RLSClient:
         async with self._db.acquire() as conn:
             async with conn.transaction():
                 async with scoped_user_context(conn, user_id):
-                    return await conn.execute(sql, *args)
+                    res = await conn.execute(sql, *args)
+        qcache = getattr(self._db, "query_cache", None)
+        if qcache is not None:
+            from core.database import _detect_tables
+            tables = _detect_tables(sql)
+            if tables:
+                qcache.invalidate_tables(list(tables))
+            else:
+                qcache.invalidate_all()
+        return res
 
     async def fetchone_as_user(
         self,

@@ -284,9 +284,12 @@ SELECT
     t.project_id, t.is_pinned, t.created_at, t.updated_at,
     t.completed_at,
     (
-        SELECT STRING_AGG(ta.user_id, ',')
-        FROM task_assignments ta
-        WHERE ta.task_id = t.task_id
+        SELECT STRING_AGG(u.user_id, ',')
+        FROM (
+            SELECT ta.user_id FROM task_assignments ta WHERE ta.task_id = t.task_id
+            UNION
+            SELECT ta2.user_id FROM task_assignees ta2 WHERE ta2.task_id = t.task_id
+        ) u
     ) AS assignee_ids
 FROM tasks t
 WHERE {where_sql}
@@ -318,6 +321,18 @@ LIMIT {limit_placeholder}
         elif f.guild_id:
             clauses.append(f"t.guild_id = {p(f.guild_id)}")
             clauses.append("COALESCE(t.is_private, FALSE) = FALSE")
+            if f.caller_id:
+                caller_ph = p(f.caller_id)
+                if f.is_guild_admin:
+                    clauses.append(f"(t.project_id IS NOT NULL OR t.owner_id = {caller_ph})")
+                else:
+                    clauses.append(
+                        f"(t.owner_id = {caller_ph} OR ("
+                        f"t.project_id IS NOT NULL AND ("
+                        f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = {caller_ph}) "
+                        f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {caller_ph})"
+                        f")))"
+                    )
         elif f.owner_id:
             clauses.append(f"t.owner_id = {p(f.owner_id)}")
             clauses.append("t.guild_id IS NULL")
@@ -357,11 +372,15 @@ LIMIT {limit_placeholder}
             clauses.append(f"t.deadline >= {p(f.due_after)}")
 
         if f.assignee_id:
+            assignee_ph = p(f.assignee_id)
             clauses.append(
-                f"EXISTS ("
+                f"(EXISTS ("
                 f"  SELECT 1 FROM task_assignments ta"
-                f"  WHERE ta.task_id = t.task_id AND ta.user_id = {p(f.assignee_id)}"
-                f")"
+                f"  WHERE ta.task_id = t.task_id AND ta.user_id = {assignee_ph}"
+                f") OR EXISTS ("
+                f"  SELECT 1 FROM task_assignees ta2"
+                f"  WHERE ta2.task_id = t.task_id AND ta2.user_id = {assignee_ph}"
+                f"))"
             )
 
     @staticmethod

@@ -103,15 +103,18 @@ def _channel_belongs_to_guild(channel: Any, guild: Optional[discord.Guild]) -> b
     """Ensure automation actions cannot target a Discord channel belonging to another server."""
     if channel is None:
         return False
+    ch_guild = getattr(channel, "guild", None)
+    ch_guild_id = getattr(ch_guild, "id", None)
     if guild is None:
+        # DM automation rules must not target a real guild channel
+        if isinstance(ch_guild_id, int):
+            return False
         return True
     guild_id = getattr(guild, "id", None)
     if not isinstance(guild_id, int):
         return True
     if isinstance(channel, discord.DMChannel):
         return False
-    ch_guild = getattr(channel, "guild", None)
-    ch_guild_id = getattr(ch_guild, "id", None)
     if isinstance(ch_guild_id, int) and ch_guild_id != guild_id:
         return False
     return True
@@ -499,8 +502,10 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
 async def get_escalation_status(
     guild_id: Optional[str] = None,
     owner_id: Optional[str] = None,
+    *,
+    is_guild_admin: bool = False,
 ) -> list[dict[str, Any]]:
-    """Retrieves active escalated tasks scoped strictly to a guild or a DM user's own tasks."""
+    """Retrieves active escalated tasks scoped strictly to authorized projects/tasks."""
     query = """
         SELECT e.task_id, e.escalation_level, e.level1_escalated_at, e.level2_escalated_at,
                t.task, t.priority, t.status, t.owner_id, t.created_at,
@@ -514,6 +519,15 @@ async def get_escalation_status(
     if guild_id:
         query += " AND t.guild_id = $1 AND COALESCE(t.is_private, FALSE) = FALSE"
         params.append(str(guild_id))
+        if owner_id and not is_guild_admin:
+            query += (
+                " AND (t.owner_id = $2 OR ("
+                "t.project_id IS NOT NULL AND ("
+                "p.owner_id = $2 OR EXISTS ("
+                "SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = $2"
+                "))))"
+            )
+            params.append(str(owner_id))
     elif owner_id:
         query += " AND t.guild_id IS NULL AND t.owner_id = $1"
         params.append(str(owner_id))
@@ -556,6 +570,11 @@ async def upsert_project_sla_policy(
     is_active: bool = True,
 ) -> SLAPolicy:
     """Configures or updates SLA policy for a project."""
+    import math
+    for label, hrs in (("p7_hours", p7_hours), ("p6_hours", p6_hours), ("p5_hours", p5_hours), ("p4_hours", p4_hours)):
+        val = float(hrs)
+        if not math.isfinite(val) or val <= 0 or val > 999.99:
+            raise ValueError(f"{label} must be between 0.01 and 999.99 hours.")
     row = await db.fetchone(
         """INSERT INTO project_sla_policies
            (project_id, guild_id, p7_hours, p6_hours, p5_hours, p4_hours, is_active, created_at)
@@ -593,7 +612,10 @@ async def register_task_sla(task_id: int, project_id: int, priority: int) -> Opt
            VALUES ($1, $2, $3, FALSE, FALSE, NULL)
            ON CONFLICT (task_id) DO UPDATE SET
                project_id = EXCLUDED.project_id,
-               target_deadline = EXCLUDED.target_deadline
+               target_deadline = EXCLUDED.target_deadline,
+               early_warning_sent = FALSE,
+               breached = FALSE,
+               resolved_at = NULL
            RETURNING *""",
         int(task_id),
         int(project_id),

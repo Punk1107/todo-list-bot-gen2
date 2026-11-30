@@ -399,9 +399,16 @@ class BulkWriter:
     Uses asyncpg pool directly — no thread-hopping.
     """
 
-    def __init__(self, pool_getter, interval_ms: int = 500, max_queue_size: int = 10000) -> None:
+    def __init__(
+        self,
+        pool_getter,
+        interval_ms: int = 500,
+        max_queue_size: int = 10000,
+        query_cache: Optional[QueryCache] = None,
+    ) -> None:
         # pool_getter is a callable: () -> asyncpg.Pool
         self._pool_getter = pool_getter
+        self._query_cache = query_cache
         self._interval = interval_ms / 1000.0
         self._queue: deque[tuple[str, tuple, int]] = deque()  # (sql, params, fail_count)
         self._max_queue_size = max_queue_size
@@ -441,8 +448,29 @@ class BulkWriter:
         chunk_size = 50
         chunks = [batch[i:i + chunk_size] for i in range(0, len(batch), chunk_size)]
         total_flushed = 0
+        processed_count = 0
         requeue: list[tuple[str, tuple, int]] = []
         dropped = 0
+        flushed_tables: set[str] = set()
+        flushed_unknown = False
+
+        def _record_flushed_sql(stmt_sql: str) -> None:
+            nonlocal flushed_unknown
+            if _is_heartbeat_only_sql(stmt_sql):
+                return
+            tbls = _detect_tables(stmt_sql)
+            if tbls:
+                flushed_tables.update(tbls)
+            else:
+                flushed_unknown = True
+
+        def _invalidate_flushed_cache() -> None:
+            if self._query_cache is None or total_flushed <= 0:
+                return
+            if flushed_unknown:
+                self._query_cache.invalidate_all()
+            elif flushed_tables:
+                self._query_cache.invalidate_tables(list(flushed_tables))
 
         try:
             async with pool.acquire() as conn:
@@ -451,7 +479,10 @@ class BulkWriter:
                         async with conn.transaction():
                             for sql, params, _fc in chunk:
                                 await conn.execute(sql, *params)
+                        for sql, _params, _fc in chunk:
+                            _record_flushed_sql(sql)
                         total_flushed += len(chunk)
+                        processed_count += len(chunk)
                     except Exception as exc:
                         log.warning(
                             "BulkWriter chunk transaction failed (%d rows): %s — falling back to per-item execution",
@@ -461,6 +492,7 @@ class BulkWriter:
                         for sql, params, fail_count in chunk:
                             try:
                                 await conn.execute(sql, *params)
+                                _record_flushed_sql(sql)
                                 total_flushed += 1
                             except Exception as item_exc:
                                 new_fc = fail_count + 1
@@ -472,6 +504,8 @@ class BulkWriter:
                                     dropped += 1
                                 else:
                                     requeue.append((sql, params, new_fc))
+                            processed_count += 1
+            _invalidate_flushed_cache()
             with self._lock:
                 self._flushed_count += total_flushed
                 self._batch_count += len(chunks)
@@ -480,16 +514,24 @@ class BulkWriter:
                 self._dropped_count += dropped
             return total_flushed
         except asyncio.CancelledError:
+            _invalidate_flushed_cache()
             with self._lock:
-                unflushed = batch[total_flushed:]
+                self._flushed_count += total_flushed
+                self._dropped_count += dropped
+                unflushed = requeue + batch[processed_count:]
                 if unflushed:
                     self._queue.extendleft(reversed(unflushed))
             raise
         except Exception as exc:
-            log.error("BulkWriter connection error: %s — re-queuing %d items", exc, len(batch))
+            _invalidate_flushed_cache()
+            unflushed = requeue + batch[processed_count:]
+            log.error("BulkWriter connection error: %s — re-queuing %d items", exc, len(unflushed))
             with self._lock:
-                self._queue.extendleft(reversed(batch))
-            return 0
+                self._flushed_count += total_flushed
+                self._dropped_count += dropped
+                if unflushed:
+                    self._queue.extendleft(reversed(unflushed))
+            return total_flushed
 
 
     async def _run(self) -> None:
@@ -1857,6 +1899,7 @@ class DatabaseManager:
         self.bulk_writer = BulkWriter(
             pool_getter=lambda: self._pool,
             interval_ms=config.db.bulk_write_interval_ms,
+            query_cache=self.query_cache,
         )
         log.info("DatabaseManager created — will connect on initialize()")
 
@@ -1950,11 +1993,13 @@ class DatabaseManager:
                 if version > current:
                     log.info("Applying DB migration v%d", version)
                     statements = _split_sql_statements(sql)
-                    # Wrap each version in a transaction for atomicity
+                    # Wrap each version in a transaction with per-statement savepoints
+                    # so skipped "already exists"/"duplicate" errors never abort the transaction.
                     async with conn.transaction():
                         for stmt in statements:
                             try:
-                                await conn.execute(stmt)
+                                async with conn.transaction():
+                                    await conn.execute(stmt)
                             except Exception as exc:
                                 errmsg = str(exc).lower()
                                 if "already exists" in errmsg or "duplicate" in errmsg:
@@ -2064,17 +2109,19 @@ class DatabaseManager:
 
     async def executemany(self, sql: str, params_list: list[Sequence[Any]]) -> None:
         """Execute a statement for each row in params_list within one transaction."""
+        skip_invalidation = _is_heartbeat_only_sql(sql)
         tables = _detect_tables(sql)
-        if tables:
-            self.query_cache.invalidate_tables(list(tables))
-        else:
-            self.query_cache.invalidate_all()
 
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
                 async with self._pool.acquire() as conn:
                     async with conn.transaction():
                         await conn.executemany(sql, [tuple(p) for p in params_list])
+                if not skip_invalidation:
+                    if tables:
+                        self.query_cache.invalidate_tables(list(tables))
+                    else:
+                        self.query_cache.invalidate_all()
                 return
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2113,10 +2160,10 @@ class DatabaseManager:
                     async with conn.transaction():
                         for sql, params in statements:
                             await conn.execute(sql, *params)
-                if all_tables:
-                    self.query_cache.invalidate_tables(list(all_tables))
-                elif has_unknown:
+                if has_unknown:
                     self.query_cache.invalidate_all()
+                elif all_tables:
+                    self.query_cache.invalidate_tables(list(all_tables))
                 return
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2270,9 +2317,12 @@ class DatabaseManager:
             """SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                SUM(CASE WHEN status='Pending'   THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                SUM(CASE WHEN status='Pending' AND deadline < $1 THEN 1 ELSE 0 END) AS overdue,
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+                         AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                         AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < $1::TIMESTAMPTZ
+                         THEN 1 ELSE 0 END) AS overdue,
                 SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned
                FROM tasks WHERE owner_id=$2 AND is_deleted=FALSE""",
             (now, uid),
@@ -2318,9 +2368,12 @@ class DatabaseManager:
                 SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                    SUM(CASE WHEN status='Pending'   THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                    SUM(CASE WHEN status='Pending' AND deadline < $1 THEN 1 ELSE 0 END) AS overdue,
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                             AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < $1::TIMESTAMPTZ
+                             THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned,
                     -- Velocity
                     SUM(CASE WHEN completed_at >= NOW() - INTERVAL '7 days'
@@ -2331,12 +2384,12 @@ class DatabaseManager:
                              THEN 1 ELSE 0 END) AS done_30d,
                     -- Timeliness
                     SUM(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND deadline IS NOT NULL
-                             AND completed_at <= deadline::TIMESTAMP WITH TIME ZONE
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                             AND completed_at <= NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
                              THEN 1 ELSE 0 END) AS on_time,
                     SUM(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND deadline IS NOT NULL
-                             AND completed_at > deadline::TIMESTAMP WITH TIME ZONE
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                             AND completed_at > NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
                              THEN 1 ELSE 0 END) AS late,
                     -- Turnaround
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
@@ -2345,15 +2398,15 @@ class DatabaseManager:
                              ELSE NULL END) AS avg_turnaround_h,
                     -- Lead margin (hours early for on-time tasks)
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND deadline IS NOT NULL
-                             AND completed_at <= deadline::TIMESTAMP WITH TIME ZONE
-                             THEN EXTRACT(EPOCH FROM (deadline::TIMESTAMP WITH TIME ZONE - completed_at)) / 3600.0
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                             AND completed_at <= NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
+                             THEN EXTRACT(EPOCH FROM (NULLIF(TRIM(deadline), '')::TIMESTAMPTZ - completed_at)) / 3600.0
                              ELSE NULL END) AS avg_lead_h,
                     -- Lag margin (hours late for overdue-completed tasks)
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND deadline IS NOT NULL
-                             AND completed_at > deadline::TIMESTAMP WITH TIME ZONE
-                             THEN EXTRACT(EPOCH FROM (completed_at - deadline::TIMESTAMP WITH TIME ZONE)) / 3600.0
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                             AND completed_at > NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
+                             THEN EXTRACT(EPOCH FROM (completed_at - NULLIF(TRIM(deadline), '')::TIMESTAMPTZ)) / 3600.0
                              ELSE NULL END) AS avg_lag_h
                 FROM tasks WHERE owner_id=$2 AND is_deleted=FALSE
             )

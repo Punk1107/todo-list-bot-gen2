@@ -474,13 +474,28 @@ class RetroBoardView(ui.View):
         except collab_service.ProjectNotFound:
             await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
             return False
-        if is_admin or proj.owner_id == uid:
+        is_home_admin = bool(
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+            and guild_id == str(proj.guild_id)
+        )
+        if is_home_admin or proj.owner_id == uid:
+            if require_write:
+                from core.database import db
+                if getattr(db, "_pool", None) is not None:
+                    from utils.helpers import ensure_user
+                    await ensure_user(uid, self.lang)
             return True
         role = await collab_service.get_member_role(self.project_id, uid)
         allowed = ("owner", "lead", "member") if require_write else ("owner", "lead", "member", "viewer")
         if role not in allowed:
             await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
             return False
+        if require_write:
+            from core.database import db
+            if getattr(db, "_pool", None) is not None:
+                from utils.helpers import ensure_user
+                await ensure_user(uid, self.lang)
         return True
 
     @ui.button(label="➕ Add Card", style=discord.ButtonStyle.primary, row=0)

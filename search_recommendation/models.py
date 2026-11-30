@@ -41,6 +41,8 @@ class SearchFilter:
     # Scope (caller must set at least one)
     owner_id:        Optional[str]      = None   # personal task owner
     guild_id:        Optional[str]      = None   # shared project guild scope
+    caller_id:       Optional[str]      = None   # authenticated caller for guild project membership checks
+    is_guild_admin:  bool               = False  # home-guild administrator bypass for non-private guild tasks
 
     # Field filters
     status:          Optional[str]      = None   # 'Pending', 'In_Progress', 'Completed', 'Cancelled'

@@ -522,7 +522,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         await conn.execute(
                             """UPDATE tasks
                                SET status='Completed', completed_at=NOW(), updated_at=NOW()
-                               WHERE task_id=$1 AND status='Pending'""",
+                               WHERE task_id=$1 AND status IN ('Pending', 'In_Progress')""",
                             row["task_id"],
                         )
                         encoded_rule = json.dumps(rule) if rule is not None else None
@@ -545,6 +545,8 @@ class RemindersCog(commands.Cog, name="Reminders"):
                                  row["task_id"], row["owner_id"], nxt[:16], proj_id)
             for owner_id in changed_owners:
                 db.invalidate_stats(owner_id)
+            if changed_owners:
+                db.query_cache.invalidate_table("tasks")
         except Exception as exc:
             log.exception("Recurring renewal batch failed: %s", exc)
 

@@ -155,8 +155,12 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                     continue
                 if cfg.standup_time == current_hm and self._sent_dates.get(gid) != today_date:
                     channel = self.bot.get_channel(int(cid_str))
+                    if channel is None:
+                        try:
+                            channel = await self.bot.fetch_channel(int(cid_str))
+                        except Exception:
+                            channel = None
                     if isinstance(channel, discord.TextChannel):
-                        self._sent_dates[gid] = today_date
                         embed = discord.Embed(
                             title="☀️ Daily Standup Time!",
                             description="ได้เวลาอัปเดตงานประจำวันของทีมแล้ว! กรุณากดปุ่มด้านล่างเพื่อตอบแบบฟอร์ม 3 ข้อ:",
@@ -165,6 +169,7 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                         view = StandupButtonView(guild_id=gid)
                         try:
                             await channel.send(embed=embed, view=view)
+                            self._sent_dates[gid] = today_date
                         except Exception as exc:
                             log.warning("Could not dispatch standup prompt to channel %s: %s", channel.id, exc)
         except Exception as loop_exc:

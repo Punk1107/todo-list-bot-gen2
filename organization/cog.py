@@ -64,7 +64,12 @@ class OrganizationCog(commands.Cog):
             try:
                 from collaboration import service as collab_service
                 proj = await collab_service.get_project(project_id, guild_id)
-                scope_name = f"{proj.emoji} {proj.name}"
+                is_home_admin = is_admin and str(proj.guild_id) == guild_id
+                role = await collab_service.get_member_role(project_id, uid)
+                if proj.owner_id == uid or role is not None or is_home_admin:
+                    scope_name = f"{proj.emoji} {proj.name}"
+                else:
+                    scope_name = f"Project #{project_id}"
             except Exception:
                 scope_name = f"Project #{project_id}"
 
