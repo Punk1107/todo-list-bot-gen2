@@ -63,7 +63,9 @@ def build_cpm_embed(result: CPMGraphResult, project_name: str, lang: str = "th")
     # Critical Path Sequence
     if result.critical_path:
         path_str = " ➔ ".join(f"`#{tid}`" for tid in result.critical_path)
-        embed.add_field(name="🎯 ลำดับสายงานวิกฤต (Critical Path Sequence)", value=path_str, inline=False)
+        if len(path_str) > 1024:
+            path_str = path_str[:1018].rsplit(" ➔ ", 1)[0] + " ➔ …"
+        embed.add_field(name="🎯 ลำดับสายงานวิกฤต (Critical Path Sequence)", value=path_str[:1024], inline=False)
 
         # Critical tasks details
         crit_lines = []
@@ -73,7 +75,7 @@ def build_cpm_embed(result: CPMGraphResult, project_name: str, lang: str = "th")
                 f"• `#{node.task_id}` **{node.task_name[:35]}** "
                 f"({node.duration_days}d) | ES:`{node.early_start}h` ➔ EF:`{node.early_finish}h`"
             )
-        embed.add_field(name="🚨 รายละเอียดงานบนสายงานวิกฤต", value="\n".join(crit_lines[:8]), inline=False)
+        embed.add_field(name="🚨 รายละเอียดงานบนสายงานวิกฤต", value="\n".join(crit_lines[:8])[:1024], inline=False)
 
     # Non-critical tasks with Slack (Float Time)
     non_crit = [n for n in result.nodes.values() if not n.is_critical]
@@ -83,7 +85,7 @@ def build_cpm_embed(result: CPMGraphResult, project_name: str, lang: str = "th")
         for n in non_crit_sorted[:6]:
             slack_days = round(n.slack / 8.0, 1)
             slack_lines.append(f"• `#{n.task_id}` {n.task_name[:30]}: มีเวลาเผื่อ **+{slack_days} วัน** (`{n.slack}h`)")
-        embed.add_field(name="⏳ งานที่มีเวลาเผื่อ (Float / Slack Time)", value="\n".join(slack_lines), inline=False)
+        embed.add_field(name="⏳ งานที่มีเวลาเผื่อ (Float / Slack Time)", value="\n".join(slack_lines)[:1024], inline=False)
 
     embed.set_footer(text=f"Project #{result.project_id} · Formula: Slack = LS - ES = LF - EF (Critical if Slack=0)")
     return embed
@@ -118,6 +120,8 @@ def build_roadmap_embed(
         embed.description += "\n\n*ยังไม่มี Milestone ในโครงการนี้ สร้างได้ด้วยคำสั่ง `/roadmap create`*"
         return embed
 
+    total_chars = len(embed.title or "") + len(embed.description or "")
+    shown = 0
     for m in milestones[:25]:
         health = health_map.get(m.milestone_id)
         status_badge = health.status.emoji if health else "⚪"
@@ -145,10 +149,14 @@ def build_roadmap_embed(
         val_text = "\n".join(val_lines)
         if len(val_text) > 1024:
             val_text = val_text[:1021] + "..."
+        if total_chars + len(field_title) + len(val_text) > 5700:
+            break
         embed.add_field(name=field_title, value=val_text, inline=False)
+        total_chars += len(field_title) + len(val_text)
+        shown += 1
 
-    footer_extra = f" · Showing 25/{len(milestones)} milestones" if len(milestones) > 25 else ""
-    embed.set_footer(text=f"Health Thresholds: 🟢 On Track (<10% lag) · 🟡 At Risk (10-25% lag) · 🔴 Delayed (>25% lag){footer_extra}")
+    footer_extra = f" · Showing {shown}/{len(milestones)} milestones" if len(milestones) > shown else ""
+    embed.set_footer(text=f"Health Thresholds: 🟢 On Track (<10% lag) · 🟡 At Risk (10-25% lag) · 🔴 Delayed (>25% lag){footer_extra}"[:2048])
     return embed
 
 
@@ -192,7 +200,8 @@ class GanttSwitchView(ui.View):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            buf = gantt_renderer.render_png_gantt(self.cpm_result, self.project_name)
+            import asyncio
+            buf = await asyncio.to_thread(gantt_renderer.render_png_gantt, self.cpm_result, self.project_name)
             file = discord.File(fp=buf, filename=f"gantt_proj_{self.cpm_result.project_id}.png")
             await interaction.followup.send(
                 content=f"📊 **High-Res Gantt Chart for {self.project_name}** (100% In-Memory Pure Pillow Render):",

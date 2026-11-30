@@ -530,7 +530,7 @@ class HelpView(ui.View):
         compact: bool = False,
         include_admin: bool = True,
         color: Optional[int] = None,
-        timeout: Optional[float] = None,
+        timeout: Optional[float] = 600.0,
     ) -> None:
         super().__init__(timeout=timeout)
         self.lang = lang

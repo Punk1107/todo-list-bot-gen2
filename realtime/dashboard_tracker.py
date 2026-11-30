@@ -19,10 +19,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Optional, TYPE_CHECKING
+from typing import Optional
 
-if TYPE_CHECKING:
-    import discord
+import discord
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +81,16 @@ class DashboardTracker:
         task = self._pending_updates.pop(project_id, None)
         if task and not task.done():
             task.cancel()
+
+    async def stop_all(self) -> None:
+        """Cancel and await all pending debounced dashboard updates during shutdown."""
+        pending = list(self._pending_updates.values())
+        self._pending_updates.clear()
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def get(self, project_id: int) -> Optional[_DashboardEntry]:
         return self._entries.get(project_id)

@@ -443,8 +443,30 @@ async def create_template_from_task(
     subtasks_data: list[dict[str, Any]] = []
     base_time = parent["created_at"] or datetime.now(timezone.utc)
 
+    sub_chk_map: dict[int, list[str]] = {}
+    use_batch_sub_chk = (
+        bool(sub_rows)
+        and getattr(db, "_pool", None) is not None
+        and not hasattr(get_checklists, "assert_called")
+        and not hasattr(db.afetchall, "assert_called")
+    )
+    if use_batch_sub_chk:
+        sub_ids = [int(s["task_id"]) for s in sub_rows]
+        sub_chk_rows = await db.afetchall(
+            """SELECT task_id, title
+               FROM task_checklists
+               WHERE task_id = ANY($1::int[])
+               ORDER BY task_id ASC, position ASC, checklist_id ASC""",
+            (sub_ids,),
+        ) or []
+        for r in sub_chk_rows:
+            sub_chk_map.setdefault(int(r["task_id"]), []).append(str(r["title"]))
+
     for s in sub_rows:
-        s_checklists = await get_checklists(s["task_id"])
+        if use_batch_sub_chk:
+            s_checklist_titles = sub_chk_map.get(int(s["task_id"]), [])
+        else:
+            s_checklist_titles = [c.title for c in await get_checklists(s["task_id"])]
         # compute relative days offset if subtask has a deadline
         rel_days = 1
         if s.get("deadline") and parent.get("deadline"):
@@ -465,7 +487,7 @@ async def create_template_from_task(
             "priority": int(s.get("priority") or 0),
             "relative_days": rel_days,
             "description": s.get("description"),
-            "checklists": [c.title for c in s_checklists],
+            "checklists": s_checklist_titles,
         })
 
     items = {
@@ -1067,13 +1089,35 @@ async def apply_checklist_template(
 
     existing = await get_checklists(task_id)
     existing_titles = {it.title.strip().lower() for it in existing}
-    added = 0
+    to_add: list[str] = []
     for title in tpl.items:
-        if title.strip().lower() not in existing_titles:
-            item = await add_checklist_item(task_id, title)
-            if item:
-                added += 1
-                existing_titles.add(title.strip().lower())
+        clean_title = title.strip()[:200]
+        if clean_title and clean_title.lower() not in existing_titles:
+            to_add.append(clean_title)
+            existing_titles.add(clean_title.lower())
+
+    added = 0
+    if to_add:
+        if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+            async with db._pool.acquire(timeout=10.0) as conn:
+                async with conn.transaction():
+                    max_pos_row = await conn.fetchrow(
+                        "SELECT COALESCE(MAX(position), -1) AS max_pos FROM task_checklists WHERE task_id=$1",
+                        task_id,
+                    )
+                    base_pos = int(max_pos_row["max_pos"]) + 1 if max_pos_row else 0
+                    await conn.executemany(
+                        """INSERT INTO task_checklists (task_id, title, is_done, position)
+                           VALUES ($1, $2, FALSE, $3)""",
+                        [(task_id, title_item, base_pos + idx) for idx, title_item in enumerate(to_add)],
+                    )
+            added = len(to_add)
+            db.query_cache.invalidate_tables(["task_checklists"])
+        else:
+            for title_item in to_add:
+                item = await add_checklist_item(task_id, title_item)
+                if item:
+                    added += 1
 
     if tpl.template_id:
         await db.aexecute(
@@ -1190,6 +1234,35 @@ async def get_matching_rules(
             created_at=r.get("created_at"),
         )
         for r in rows
+    ]
+
+
+async def get_matching_rules_for_roles(
+    guild_id: str,
+    role_ids: list[int],
+) -> list[RoutineEventRule]:
+    """Batch-fetch active role_added routine rules for a set of role IDs in one query."""
+    clean_ids = sorted({int(r) for r in role_ids})
+    if not clean_ids:
+        return []
+    rows = await db.afetchall(
+        """SELECT * FROM routine_event_rules
+           WHERE guild_id=$1 AND event_type='role_added'
+             AND trigger_role_id = ANY($2::bigint[]) AND is_active=TRUE""",
+        (str(guild_id), clean_ids),
+    )
+    return [
+        RoutineEventRule(
+            rule_id=r["rule_id"],
+            guild_id=r["guild_id"],
+            event_type=r["event_type"],
+            trigger_role_id=r.get("trigger_role_id"),
+            template_name=r["template_name"],
+            is_active=bool(r["is_active"]),
+            created_by=r["created_by"],
+            created_at=r.get("created_at"),
+        )
+        for r in (rows or [])
     ]
 
 

@@ -167,7 +167,9 @@ class PhoenixWSClient:
             "Authorization": f"Bearer {self._api_key}",
             "apikey":        self._api_key,
         }
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(sock_connect=15)
+        ) as session:
             async with session.ws_connect(
                 self._url,
                 headers=headers,
@@ -186,12 +188,37 @@ class PhoenixWSClient:
                 # Join all-tables channel ("realtime:*") and specific table channels
                 await self._join_channels()
 
-                # Start heartbeat and message reader concurrently
+                # Decouple WS frame reading from DB/Discord CDC dispatching via bounded queue
+                event_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=256)
+
+                async def _dispatch_worker() -> None:
+                    while True:
+                        raw_msg = await event_queue.get()
+                        try:
+                            await self._handle_message(raw_msg)
+                        except Exception as exc:
+                            log.error("Realtime dispatch worker error: %s", exc, exc_info=True)
+                        finally:
+                            event_queue.task_done()
+
                 heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+                worker_task = asyncio.create_task(_dispatch_worker())
                 try:
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
-                            await self._handle_message(msg.data)
+                            try:
+                                event_queue.put_nowait(msg.data)
+                            except asyncio.QueueFull:
+                                log.warning("Realtime event queue full (256); dropping oldest frame")
+                                try:
+                                    event_queue.get_nowait()
+                                    event_queue.task_done()
+                                except asyncio.QueueEmpty:
+                                    pass
+                                try:
+                                    event_queue.put_nowait(msg.data)
+                                except asyncio.QueueFull:
+                                    pass
                         elif msg.type == aiohttp.WSMsgType.ERROR:
                             log.warning("Realtime WS error: %s", ws.exception())
                             break
@@ -200,10 +227,9 @@ class PhoenixWSClient:
                             break
                 finally:
                     heartbeat_task.cancel()
-                    try:
-                        await heartbeat_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                    worker_task.cancel()
+                    await asyncio.gather(heartbeat_task, worker_task, return_exceptions=True)
+                    self._ws = None
                     self._connected = False
 
     async def _join_channels(self) -> None:
@@ -229,7 +255,7 @@ class PhoenixWSClient:
         log.debug("Realtime: joined channel %s (%d subscriptions)", topic, len(changes))
 
     async def _heartbeat_loop(self) -> None:
-        """Send Phoenix heartbeat every _heartbeat_sec seconds."""
+        """Send Phoenix heartbeat every _heartbeat_sec seconds; close socket on send failure."""
         while True:
             await asyncio.sleep(self._heartbeat_sec)
             try:
@@ -237,7 +263,13 @@ class PhoenixWSClient:
                 await self._send(msg)
                 log.debug("Realtime: heartbeat sent")
             except Exception as exc:
-                log.debug("Realtime heartbeat failed: %s", exc)
+                log.warning("Realtime heartbeat failed — closing WS for reconnect: %s", exc)
+                if self._ws and not self._ws.closed:
+                    try:
+                        await self._ws.close()
+                    except Exception:
+                        pass
+                break
 
     async def _handle_message(self, raw: str) -> None:
         """Parse and dispatch an incoming Phoenix message."""

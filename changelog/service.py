@@ -155,7 +155,8 @@ async def generate_changelog(
                  AND status = 'Completed'
                  AND is_deleted = FALSE
                  AND COALESCE(is_private, FALSE) = FALSE
-               ORDER BY done_at DESC, task_id DESC""",
+               ORDER BY done_at DESC, task_id DESC
+               LIMIT 500""",
             (project_id, guild_id, sprint_id),
         )
     else:
@@ -186,7 +187,8 @@ async def generate_changelog(
                  AND COALESCE(is_private, FALSE) = FALSE
                  AND COALESCE(completed_at, updated_at) >= $3
                  AND COALESCE(completed_at, updated_at) <= $4
-               ORDER BY done_at DESC, task_id DESC""",
+               ORDER BY done_at DESC, task_id DESC
+               LIMIT 500""",
             (project_id, guild_id, dt_start, dt_end),
         )
 

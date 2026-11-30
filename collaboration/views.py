@@ -61,12 +61,18 @@ def build_project_list_embed(projects: list[Project], guild_name: str, lang: str
         embed.description = f"> {t('proj_list_empty', lang)}"
         return embed
     lines = []
-    for p in projects:
-        lines.append(
+    total_len = 0
+    for idx, p in enumerate(projects):
+        line = (
             f"{p.status_emoji} {p.priority_emoji} {p.emoji} **{p.name}** `#{p.project_id}`\n"
             f"   ╰ {p.description[:60] + '…' if p.description and len(p.description) > 60 else (p.description or '—')}"
         )
-    embed.description = "\n".join(lines)
+        if total_len + len(line) + 32 > 3950:
+            lines.append(f"… +{len(projects) - idx} more")
+            break
+        lines.append(line)
+        total_len += len(line) + 1
+    embed.description = "\n".join(lines)[:4096]
     embed.set_footer(text=t("proj_footer", lang, count=len(projects)))
     return embed
 
@@ -217,17 +223,17 @@ def build_board_embed(board: BoardData, lang: str, column: str = "pending", swim
             for t_item in tasks:
                 key = f"<@{t_item.assignees[0]}>" if t_item.assignees else "👤 *Unassigned*"
                 groups.setdefault(key, []).append(t_item)
-            for group_name, group_tasks in groups.items():
-                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]} ({t_item.priority_emoji})" for t_item in group_tasks[:5])
-                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})", value=items_str or "—", inline=False)
+            for group_name, group_tasks in list(groups.items())[:25]:
+                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]} ({t_item.priority_emoji})" for t_item in group_tasks[:5])[:1024]
+                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})"[:256], value=items_str or "—", inline=False)
         elif swimlane == "priority":
             groups = {}
             for t_item in tasks:
                 key = f"{t_item.priority_emoji} Priority {t_item.priority}"
                 groups.setdefault(key, []).append(t_item)
-            for group_name, group_tasks in sorted(groups.items(), reverse=True):
-                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]}" for t_item in group_tasks[:5])
-                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})", value=items_str or "—", inline=False)
+            for group_name, group_tasks in sorted(groups.items(), reverse=True)[:25]:
+                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]}" for t_item in group_tasks[:5])[:1024]
+                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})"[:256], value=items_str or "—", inline=False)
         else:
             for task in tasks[:8]:  # Discord embed limit: show up to 8 per column
                 assignee_str = ""
@@ -288,9 +294,15 @@ def build_members_embed(members: list[ProjectMember], project: Project, lang: st
         embed.description = f"> *{t('proj_members_empty', lang)}*"
         return embed
     lines = []
-    for m in members:
-        lines.append(f"{m.role_emoji} <@{m.user_id}> — **{m.role.capitalize()}**")
-    embed.description = "\n".join(lines)
+    total_len = 0
+    for idx, m in enumerate(members):
+        line = f"{m.role_emoji} <@{m.user_id}> — **{m.role.capitalize()}**"
+        if total_len + len(line) + 32 > 3950:
+            lines.append(f"… +{len(members) - idx} more")
+            break
+        lines.append(line)
+        total_len += len(line) + 1
+    embed.description = "\n".join(lines)[:4096]
     embed.set_footer(text=t("proj_members_count", lang, count=len(members)))
     return embed
 
@@ -700,16 +712,18 @@ class ManualProgressView(ui.View):
         self.parent_dashboard_view = parent_dashboard_view
 
     async def _set_pct(self, interaction: discord.Interaction, pct: int) -> None:
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
             await service.update_project_manual_progress(self.project_id, self.guild_id, pct, uid, is_guild_admin=is_admin)
         except Exception as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
+            await interaction.followup.send(str(exc), ephemeral=True)
             return
 
         stats = await service.get_project_stats(self.project_id, self.guild_id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("proj_manual_progress_updated", self.lang, progress=pct) + f"\n\n{_progress_bar(stats.progress_pct)}",
             ephemeral=True,
         )
@@ -722,18 +736,21 @@ class ManualProgressView(ui.View):
 
     @ui.button(label="+10%", style=discord.ButtonStyle.secondary)
     async def btn_p10(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True)
         stats = await service.get_project_stats(self.project_id, self.guild_id)
         new_val = min(100, int(stats.progress_pct) + 10)
         await self._set_pct(interaction, new_val)
 
     @ui.button(label="+25%", style=discord.ButtonStyle.secondary)
     async def btn_p25(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True)
         stats = await service.get_project_stats(self.project_id, self.guild_id)
         new_val = min(100, int(stats.progress_pct) + 25)
         await self._set_pct(interaction, new_val)
 
     @ui.button(label="+50%", style=discord.ButtonStyle.secondary)
     async def btn_p50(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True)
         stats = await service.get_project_stats(self.project_id, self.guild_id)
         new_val = min(100, int(stats.progress_pct) + 50)
         await self._set_pct(interaction, new_val)
@@ -1070,7 +1087,8 @@ class ProjectDashboardView(ui.View):
                 """SELECT a.* FROM task_attachments a
                    JOIN tasks t ON t.task_id = a.task_id
                    WHERE a.project_id=$1 AND t.is_deleted=FALSE
-                   ORDER BY a.created_at DESC""",
+                   ORDER BY a.created_at DESC
+                   LIMIT 50""",
                 (self.project_id,),
             )
         else:
@@ -1080,7 +1098,8 @@ class ProjectDashboardView(ui.View):
                    WHERE a.project_id=$1
                      AND t.is_deleted=FALSE
                      AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)
-                   ORDER BY a.created_at DESC""",
+                   ORDER BY a.created_at DESC
+                   LIMIT 50""",
                 (self.project_id, uid),
             )
         if not att_rows:
@@ -1476,9 +1495,12 @@ class TaskDiscussionView(ui.View):
                     if member is None:
                         try:
                             member = await interaction.guild.fetch_member(mid)
-                        except discord.NotFound:
+                        except (discord.NotFound, discord.HTTPException):
                             continue
-                    await created_thread.add_user(member)
+                    try:
+                        await created_thread.add_user(member)
+                    except discord.HTTPException as exc:
+                        log.debug("Could not add member %s to private thread %s: %s", mid, created_thread.id, exc)
 
             await service.complete_project_task_thread(
                 task.task_id, self.project_id, self.guild_id, created_thread.id

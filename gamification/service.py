@@ -334,12 +334,14 @@ async def complete_shared_project_tasks(
                     if completed_at.tzinfo is None:
                         completed_at = completed_at.replace(tzinfo=timezone.utc)
                     await _record_completion(conn, task, actor_id, completed_at)
+    affected_users: set[str] = {str(actor_id)}
     for task in tasks or []:
         await _apply_post_completion_rewards(task, actor_id)
-        db.invalidate_stats(task["owner_id"])
+        affected_users.add(str(task["owner_id"]))
     for assignment in assignments or []:
-        db.invalidate_stats(assignment["user_id"])
-    db.invalidate_stats(actor_id)
+        affected_users.add(str(assignment["user_id"]))
+    for uid_inv in affected_users:
+        db.invalidate_stats(uid_inv)
     db.query_cache.invalidate_tables([
         "tasks", "task_assignments", "users",
         "task_completion_events", "user_achievements", "focus_sessions",

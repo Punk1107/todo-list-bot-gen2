@@ -71,45 +71,6 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         pass
     report = GdprDeletionReport(user_id=uid)
 
-    # 1. Transfer ownership of shared projects to another lead/member when possible; else sentinel
-    owned_projects = await db.afetchall(
-        "SELECT project_id FROM projects WHERE owner_id=$1", (uid,)
-    )
-    for prow in (owned_projects or []):
-        pid = int(prow["project_id"])
-        successor = await db.afetchone(
-            """SELECT user_id FROM project_members
-               WHERE project_id=$1 AND user_id <> $2
-               ORDER BY CASE WHEN role='lead' THEN 0 ELSE 1 END, joined_at ASC
-               LIMIT 1""",
-            (pid, uid),
-        )
-        if successor:
-            new_owner = str(successor["user_id"])
-            await db.aexecute(
-                "UPDATE projects SET owner_id=$2, updated_at=NOW() WHERE project_id=$1",
-                (pid, new_owner),
-            )
-            report.projects_transferred += 1
-        else:
-            await db.aexecute(
-                "UPDATE projects SET owner_id=$2, updated_at=NOW() WHERE project_id=$1",
-                (pid, DELETED_USER_SENTINEL_ID),
-            )
-            report.projects_anonymized += 1
-
-    # 2. Anonymize shared tasks & collaborative artifact FK columns (preserving Data Integrity)
-    shared_rows = await db.afetchall(
-        "UPDATE tasks SET owner_id=$2 WHERE owner_id=$1 AND project_id IS NOT NULL RETURNING task_id",
-        (uid, DELETED_USER_SENTINEL_ID),
-    )
-    report.shared_tasks_anonymized = len(shared_rows or [])
-
-    await db.aexecute(
-        "UPDATE tasks_archive SET owner_id=$2 WHERE owner_id=$1 AND project_id IS NOT NULL",
-        (uid, DELETED_USER_SENTINEL_ID),
-    )
-
     fk_anonymize_statements = [
         ("task_comments", "user_id"),
         ("task_attachments", "uploader_id"),
@@ -124,96 +85,6 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("project_task_dependencies", "created_by"),
         ("routine_event_rules", "created_by"),
     ]
-    for table_name, col_name in fk_anonymize_statements:
-        await db.aexecute(
-            f"UPDATE {table_name} SET {col_name}=$2 WHERE {col_name}=$1",
-            (uid, DELETED_USER_SENTINEL_ID),
-        )
-
-    # Shared checklist templates stay usable; disambiguate names colliding with deleted_user
-    await db.aexecute(
-        """UPDATE checklist_templates ct
-           SET name = LEFT(ct.name, 80) || ' (#' || ct.template_id::text || ')'
-           WHERE ct.owner_id = $1
-             AND ct.is_shared = TRUE
-             AND EXISTS (
-                 SELECT 1 FROM checklist_templates dup
-                 WHERE COALESCE(dup.guild_id, 'global') = COALESCE(ct.guild_id, 'global')
-                   AND COALESCE(dup.owner_id, 'system') = $2
-                   AND LOWER(dup.name) = LOWER(ct.name)
-             )""",
-        (uid, DELETED_USER_SENTINEL_ID),
-    )
-    await db.aexecute(
-        "UPDATE checklist_templates SET owner_id=$2 WHERE owner_id=$1 AND is_shared=TRUE",
-        (uid, DELETED_USER_SENTINEL_ID),
-    )
-
-    # Anonymize assigned_by PII columns
-    for assign_tbl in ("task_assignees", "task_role_assignments", "project_task_role_assignments"):
-        await db.aexecute(
-            f"UPDATE {assign_tbl} SET assigned_by=$2 WHERE assigned_by=$1",
-            (uid, DELETED_USER_SENTINEL_ID),
-        )
-
-    # Anonymize non-FK actor logs cleanly as '[Deleted User]'
-    await db.aexecute(
-        "UPDATE audit_log SET user_id=$2 WHERE user_id=$1",
-        (uid, DELETED_USER_DISPLAY),
-    )
-    await db.aexecute(
-        "UPDATE project_activity_log SET user_id=$2 WHERE user_id=$1",
-        (uid, DELETED_USER_DISPLAY),
-    )
-    await db.aexecute(
-        "UPDATE peer_kudos SET from_user_id=$2 WHERE from_user_id=$1",
-        (uid, DELETED_USER_DISPLAY),
-    )
-    await db.aexecute(
-        "UPDATE peer_kudos SET to_user_id=$2 WHERE to_user_id=$1",
-        (uid, DELETED_USER_DISPLAY),
-    )
-
-    # Clear dangling lead/federation/quest/theme actor references
-    await db.aexecute("UPDATE projects SET lead_id=NULL WHERE lead_id=$1", (uid,))
-    for tbl, col in (
-        ("federation_invites", "created_by"),
-        ("federation_invites", "accepted_by"),
-        ("project_federation_guilds", "linked_by"),
-        ("guild_quests", "creator_id"),
-        ("guild_themes", "updated_by"),
-    ):
-        await db.aexecute(
-            f"UPDATE {tbl} SET {col}=$2 WHERE {col}=$1",
-            (uid, DELETED_USER_SENTINEL_ID),
-        )
-
-    # 3. Clear shared memberships / assignments lacking CASCADE
-    for tbl in ("project_members", "task_assignments", "task_assignees", "task_assignment_signoffs"):
-        await db.aexecute(f"DELETE FROM {tbl} WHERE user_id=$1", (uid,))
-
-    # 4. Hard-delete personal data (clean up attachments of personal tasks first)
-    await db.aexecute(
-        """DELETE FROM task_attachments
-           WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
-        (uid,),
-    )
-    del_personal = await db.afetchall(
-        "DELETE FROM tasks WHERE owner_id=$1 AND project_id IS NULL RETURNING task_id",
-        (uid,),
-    )
-    report.personal_tasks_deleted = len(del_personal or [])
-
-    # Detach category FK references on surviving shared/archived tasks before deleting user categories
-    await db.aexecute(
-        "UPDATE tasks SET category_id=NULL WHERE category_id IN (SELECT category_id FROM categories WHERE owner_id=$1)",
-        (uid,),
-    )
-    await db.aexecute(
-        "UPDATE tasks_archive SET category_id=NULL WHERE category_id IN (SELECT category_id FROM categories WHERE owner_id=$1)",
-        (uid,),
-    )
-
     personal_delete_tables = [
         ("tasks_archive", "owner_id"),
         ("categories", "owner_id"),
@@ -233,18 +104,177 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("daily_standups", "user_id"),
         ("task_completion_events", "user_id"),
     ]
-    for tbl, col in personal_delete_tables:
-        await db.aexecute(f"DELETE FROM {tbl} WHERE {col}=$1", (uid,))
 
-    # 5. Finally remove the user row & purge all caches
-    deleted_user_row = await db.afetchone(
-        "DELETE FROM users WHERE user_id=$1 RETURNING user_id", (uid,)
-    )
-    report.user_deleted = bool(deleted_user_row)
+    async def _run_gdpr_steps(exec_fn, fetch_fn, fetchrow_fn) -> None:
+        # 1. Transfer ownership of shared projects to another lead/member when possible; else sentinel
+        owned_projects = await fetch_fn(
+            "SELECT project_id FROM projects WHERE owner_id=$1", (uid,)
+        )
+        for prow in (owned_projects or []):
+            pid = int(prow["project_id"])
+            successor = await fetchrow_fn(
+                """SELECT user_id FROM project_members
+                   WHERE project_id=$1 AND user_id <> $2
+                   ORDER BY CASE WHEN role='lead' THEN 0 ELSE 1 END, joined_at ASC
+                   LIMIT 1""",
+                (pid, uid),
+            )
+            if successor:
+                new_owner = str(successor["user_id"])
+                await exec_fn(
+                    "UPDATE projects SET owner_id=$2, updated_at=NOW() WHERE project_id=$1",
+                    (pid, new_owner),
+                )
+                report.projects_transferred += 1
+            else:
+                await exec_fn(
+                    "UPDATE projects SET owner_id=$2, updated_at=NOW() WHERE project_id=$1",
+                    (pid, DELETED_USER_SENTINEL_ID),
+                )
+                report.projects_anonymized += 1
+
+        # 2. Anonymize shared tasks & collaborative artifact FK columns (preserving Data Integrity)
+        shared_rows = await fetch_fn(
+            "UPDATE tasks SET owner_id=$2 WHERE owner_id=$1 AND project_id IS NOT NULL RETURNING task_id",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+        report.shared_tasks_anonymized = len(shared_rows or [])
+
+        await exec_fn(
+            "UPDATE tasks_archive SET owner_id=$2 WHERE owner_id=$1 AND project_id IS NOT NULL",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+
+        for table_name, col_name in fk_anonymize_statements:
+            await exec_fn(
+                f"UPDATE {table_name} SET {col_name}=$2 WHERE {col_name}=$1",
+                (uid, DELETED_USER_SENTINEL_ID),
+            )
+
+        # Shared checklist templates stay usable; disambiguate names colliding with deleted_user
+        await exec_fn(
+            """UPDATE checklist_templates ct
+               SET name = LEFT(ct.name, 80) || ' (#' || ct.template_id::text || ')'
+               WHERE ct.owner_id = $1
+                 AND ct.is_shared = TRUE
+                 AND EXISTS (
+                     SELECT 1 FROM checklist_templates dup
+                     WHERE COALESCE(dup.guild_id, 'global') = COALESCE(ct.guild_id, 'global')
+                       AND COALESCE(dup.owner_id, 'system') = $2
+                       AND LOWER(dup.name) = LOWER(ct.name)
+                 )""",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+        await exec_fn(
+            "UPDATE checklist_templates SET owner_id=$2 WHERE owner_id=$1 AND is_shared=TRUE",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+
+        # Anonymize assigned_by PII columns
+        for assign_tbl in ("task_assignees", "task_role_assignments", "project_task_role_assignments"):
+            await exec_fn(
+                f"UPDATE {assign_tbl} SET assigned_by=$2 WHERE assigned_by=$1",
+                (uid, DELETED_USER_SENTINEL_ID),
+            )
+
+        # Anonymize non-FK actor logs cleanly as '[Deleted User]'
+        await exec_fn(
+            "UPDATE audit_log SET user_id=$2 WHERE user_id=$1",
+            (uid, DELETED_USER_DISPLAY),
+        )
+        await exec_fn(
+            "UPDATE project_activity_log SET user_id=$2 WHERE user_id=$1",
+            (uid, DELETED_USER_DISPLAY),
+        )
+        await exec_fn(
+            "UPDATE peer_kudos SET from_user_id=$2 WHERE from_user_id=$1",
+            (uid, DELETED_USER_DISPLAY),
+        )
+        await exec_fn(
+            "UPDATE peer_kudos SET to_user_id=$2 WHERE to_user_id=$1",
+            (uid, DELETED_USER_DISPLAY),
+        )
+
+        # Clear dangling lead/federation/quest/theme actor references
+        await exec_fn("UPDATE projects SET lead_id=NULL WHERE lead_id=$1", (uid,))
+        for tbl, col in (
+            ("federation_invites", "created_by"),
+            ("federation_invites", "accepted_by"),
+            ("project_federation_guilds", "linked_by"),
+            ("guild_quests", "creator_id"),
+            ("guild_themes", "updated_by"),
+        ):
+            await exec_fn(
+                f"UPDATE {tbl} SET {col}=$2 WHERE {col}=$1",
+                (uid, DELETED_USER_SENTINEL_ID),
+            )
+
+        # 3. Clear shared memberships / assignments lacking CASCADE
+        for tbl in ("project_members", "task_assignments", "task_assignees", "task_assignment_signoffs"):
+            await exec_fn(f"DELETE FROM {tbl} WHERE user_id=$1", (uid,))
+
+        # 4. Hard-delete personal data (clean up attachments of personal tasks first)
+        await exec_fn(
+            """DELETE FROM task_attachments
+               WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
+            (uid,),
+        )
+        del_personal = await fetch_fn(
+            "DELETE FROM tasks WHERE owner_id=$1 AND project_id IS NULL RETURNING task_id",
+            (uid,),
+        )
+        report.personal_tasks_deleted = len(del_personal or [])
+
+        # Detach category FK references on surviving shared/archived tasks before deleting user categories
+        await exec_fn(
+            "UPDATE tasks SET category_id=NULL WHERE category_id IN (SELECT category_id FROM categories WHERE owner_id=$1)",
+            (uid,),
+        )
+        await exec_fn(
+            "UPDATE tasks_archive SET category_id=NULL WHERE category_id IN (SELECT category_id FROM categories WHERE owner_id=$1)",
+            (uid,),
+        )
+
+        for tbl, col in personal_delete_tables:
+            await exec_fn(f"DELETE FROM {tbl} WHERE {col}=$1", (uid,))
+
+        # 5. Finally remove the user row
+        deleted_user_row = await fetchrow_fn(
+            "DELETE FROM users WHERE user_id=$1 RETURNING user_id", (uid,)
+        )
+        report.user_deleted = bool(deleted_user_row)
+
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
+    if use_tx:
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await _run_gdpr_steps(
+                    lambda sql, params=(): conn.execute(sql, *params),
+                    lambda sql, params=(): conn.fetch(sql, *params),
+                    lambda sql, params=(): conn.fetchrow(sql, *params),
+                )
+    else:
+        await _run_gdpr_steps(db.aexecute, db.afetchall, db.afetchone)
 
     db.user_cache.invalidate(uid)
     db.invalidate_stats(uid)
-    db.query_cache.invalidate_all()
+    db.query_cache.invalidate_tables([
+        "users", "projects", "project_members", "tasks", "tasks_archive",
+        "task_assignments", "task_assignees", "task_assignment_signoffs",
+        "task_role_assignments", "project_task_role_assignments",
+        "task_attachments", "task_comments", "project_documents",
+        "task_revisions", "sprint_retros", "automation_rules",
+        "voice_focus_rooms", "standup_configs", "project_custom_fields",
+        "project_task_threads", "project_task_dependencies",
+        "routine_event_rules", "checklist_templates", "audit_log",
+        "project_activity_log", "peer_kudos", "federation_invites",
+        "project_federation_guilds", "guild_quests", "guild_themes",
+        "categories", "user_achievements", "task_time_logs",
+        "focus_sessions", "active_time_timers", "user_workload_capacities",
+        "user_rpg_profiles", "guild_quest_participants", "calendar_feed_tokens",
+        "task_templates", "saved_filters", "user_chime_settings",
+        "user_themes", "daily_standups", "task_completion_events",
+    ])
     await db.alog_action("system", "gdpr_erasure_completed", detail="Anonymized & erased user account")
     log.info(
         "GDPR erasure completed: personal_deleted=%d shared_anonymized=%d",

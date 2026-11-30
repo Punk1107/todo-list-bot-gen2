@@ -81,14 +81,16 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
                 await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
                 return
 
-        milestones = await roadmap_service.get_project_milestones(project_id)
-        health_map: Dict[int, MilestoneHealth] = {}
-        for m in milestones:
-            try:
-                h = await roadmap_service.predict_milestone_health(m.milestone_id)
-                health_map[m.milestone_id] = h
-            except Exception as exc:
-                log.warning("Could not predict health for milestone %d: %s", m.milestone_id, exc)
+        milestones = (await roadmap_service.get_project_milestones(project_id))[:25]
+        try:
+            health_map = await roadmap_service.predict_project_milestones_health(
+                project_id,
+                milestones,
+                project_created_at=getattr(project, "created_at", None),
+            )
+        except Exception as exc:
+            log.warning("Could not predict milestone health batch for project %d: %s", project_id, exc)
+            health_map = {}
 
         embed = build_roadmap_embed(
             project_name=f"{project.emoji} {project.name}",

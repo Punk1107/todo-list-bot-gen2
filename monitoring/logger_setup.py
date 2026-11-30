@@ -56,14 +56,29 @@ class ContextInjectFilter(logging.Filter):
 
 # ── Public API ───────────────────────────────────────────────────────────────
 
+_log_listener: logging.handlers.QueueListener | None = None
+
+
+def stop_logging() -> None:
+    """Stop the background QueueListener cleanly during graceful shutdown."""
+    global _log_listener
+    if _log_listener is not None:
+        try:
+            _log_listener.stop()
+        except Exception:
+            pass
+        _log_listener = None
+
+
 def setup_logging(level: int = logging.INFO) -> None:
     """
-    Configure the root logger with rotating file + console handlers.
-    Call this ONCE in main.py before any other import that uses logging.
-
-    Args:
-        level: Root log level (default INFO). Use logging.DEBUG for verbose output.
+    Configure the root logger with non-blocking QueueHandler -> QueueListener
+    so rotating file disk I/O never stalls the asyncio event loop.
     """
+    global _log_listener
+    import queue
+
+    stop_logging()
     LOG_DIR.mkdir(exist_ok=True)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -101,9 +116,17 @@ def setup_logging(level: int = logging.INFO) -> None:
     console_handler.setFormatter(_STANDARD_FMT)
     console_handler.addFilter(context_filter)
 
+    log_queue: queue.SimpleQueue = queue.SimpleQueue()
+    queue_handler = logging.handlers.QueueHandler(log_queue)
+    queue_handler.addFilter(context_filter)
+    _log_listener = logging.handlers.QueueListener(
+        log_queue, bot_handler, error_handler, console_handler, respect_handler_level=True
+    )
+    _log_listener.start()
+
     logging.basicConfig(
         level=level,
-        handlers=[bot_handler, error_handler, console_handler],
+        handlers=[queue_handler],
         force=True,   # override any previous basicConfig call
     )
 

@@ -203,41 +203,55 @@ class TodoBot(commands.Bot):
             log.warning("Realtime startup warning (non-fatal): %s", exc)
 
     async def close(self) -> None:
-        """Graceful shutdown: stop monitoring, flush BulkWriter, stop webserver."""
+        """Graceful shutdown: stop Realtime/monitoring, close bot, close HTTP clients, flush DB."""
         if getattr(self, "_is_closing", False):
             return
         self._is_closing = True
 
-        # Stop monitoring tasks first (they may be writing logs)
-        if config.monitoring.enabled:
-            try:
-                from monitoring.error_tracker import error_tracker
-                error_tracker.stop()
-                from monitoring.health_monitor import health_monitor
-                health_monitor.stop()
-                if self._alert_dispatcher:
-                    self._alert_dispatcher.stop()
-            except Exception as exc:
-                log.warning("Monitoring shutdown error: %s", exc)
-
-        # Closing the bot unloads cogs and cancels their loops before external clients and DB.
+        # 1. Closing the bot unloads cogs and cancels their loops before external clients and DB.
         await super().close()
 
-        # Stop Supabase Realtime WebSocket listener
+        # 2. Stop Supabase Realtime WebSocket + pending dashboard tracker tasks
         try:
             from realtime.service import stop_realtime
             await stop_realtime()
         except Exception as exc:
             log.warning("Realtime shutdown error: %s", exc)
 
-        # Close Supabase Storage aiohttp session
+        # 3. Stop & await monitoring background tasks
+        if config.monitoring.enabled:
+            try:
+                from monitoring.error_tracker import error_tracker
+                from monitoring.health_monitor import health_monitor
+                bg_tasks = []
+                for svc in (error_tracker, health_monitor, self._alert_dispatcher):
+                    if svc is None:
+                        continue
+                    svc.stop()
+                    t_ref = getattr(svc, "_task", None)
+                    if t_ref and not t_ref.done():
+                        bg_tasks.append(t_ref)
+                if bg_tasks:
+                    await asyncio.gather(*bg_tasks, return_exceptions=True)
+            except Exception as exc:
+                log.warning("Monitoring shutdown error: %s", exc)
+
+        # Cancel any tracked fire-and-forget tasks on bot
+        pending_bg = list(getattr(self, "_bg_tasks", ()))
+        for t_ref in pending_bg:
+            if not t_ref.done():
+                t_ref.cancel()
+        if pending_bg:
+            await asyncio.gather(*pending_bg, return_exceptions=True)
+
+        # 4. Close Supabase Storage aiohttp session
         try:
             from storage import service as storage_svc
             await storage_svc.close_client()
         except Exception as exc:
             log.warning("Storage shutdown error: %s", exc)
 
-        # Close AnalyticsClient aiohttp session
+        # 5. Close AnalyticsClient aiohttp session
         try:
             from analytics import cog as analytics_cog
             await analytics_cog.close_client()
@@ -251,6 +265,18 @@ class TodoBot(commands.Bot):
         from core.database import db
         log.info("Flushing BulkWriter before shutdown...")
         await db.close()
+
+        # Stop async log QueueListener cleanly after final log flush
+        try:
+            from monitoring.logger_setup import stop_logging
+            stop_logging()
+        except Exception:
+            pass
+        try:
+            from monitoring.commands_log import commands_logger
+            commands_logger.close()
+        except Exception:
+            pass
 
 
 bot = TodoBot(
@@ -307,15 +333,40 @@ async def on_ready() -> None:
     )
 
 
-_last_active_cache: dict[str, float] = {}
+from collections import OrderedDict
+
+_last_active_cache: OrderedDict[str, float] = OrderedDict()
 _LAST_ACTIVE_DEBOUNCE_SEC = 300.0  # 5 minutes
+_LAST_ACTIVE_MAX_SIZE = 10000
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _track_bg_task(coro, *, name: str) -> asyncio.Task:
+    """Create a background task with strong reference tracking & exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+    bot_tasks = getattr(bot, "_bg_tasks", None)
+    if isinstance(bot_tasks, set):
+        bot_tasks.add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        _BG_TASKS.discard(t)
+        if isinstance(bot_tasks, set):
+            bot_tasks.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc is not None:
+                log.debug("Background task %s failed: %s", name, exc)
+
+    task.add_done_callback(_on_done)
+    return task
 
 
 @bot.event
 async def on_interaction(interaction: discord.Interaction) -> None:
     """Update last_active timestamp non-blocking via BulkWriter.
     Debounced to at most once per 5 minutes per user to avoid autocomplete spam.
-    Also ensures the user row exists (INSERT OR IGNORE) so the UPDATE never silently drops.
+    Uses a bounded O(1) OrderedDict LRU cache so bursts never degrade to O(N) scans.
     """
     from core.database import db
     # Guard: do not enqueue before the DB pool is initialised (e.g. during reconnect)
@@ -324,16 +375,16 @@ async def on_interaction(interaction: discord.Interaction) -> None:
 
     uid = str(interaction.user.id)
     now = time.monotonic()
-    last = _last_active_cache.get(uid, 0.0)
-    if now - last < _LAST_ACTIVE_DEBOUNCE_SEC:
+    last = _last_active_cache.get(uid)
+    if last is not None and (now - last) < _LAST_ACTIVE_DEBOUNCE_SEC:
+        _last_active_cache.move_to_end(uid)
         return
     _last_active_cache[uid] = now
+    _last_active_cache.move_to_end(uid)
 
-    # Prune cache if it grows excessively
-    if len(_last_active_cache) > 10000:
-        cutoff = now - _LAST_ACTIVE_DEBOUNCE_SEC
-        for k in [k for k, v in _last_active_cache.items() if v < cutoff]:
-            _last_active_cache.pop(k, None)
+    # Evict oldest entries in O(1) amortized time
+    while len(_last_active_cache) > _LAST_ACTIVE_MAX_SIZE:
+        _last_active_cache.popitem(last=False)
 
     # Ensure user row exists and update last_active in a single atomic UPSERT
     db.bulk_writer.enqueue(
@@ -387,9 +438,9 @@ async def on_app_command_error(
             from monitoring.error_tracker import error_tracker
             error_tracker.record(actual_error, command=cmd_name, user_id=uid)
 
-            # Dispatch alert to admin channel (rate-limited, non-blocking)
+            # Dispatch alert to admin channel (rate-limited, tracked background task)
             if bot._alert_dispatcher:
-                asyncio.create_task(
+                _track_bg_task(
                     bot._alert_dispatcher.dispatch_error(
                         actual_error,
                         level=logging.ERROR,
@@ -466,17 +517,20 @@ if __name__ == "__main__":
         loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
-    def _shutdown(_signum, _frame):
-        """Schedule bot.close() on the running loop so BulkWriter is flushed
-        gracefully before the pool is closed.  Simply stopping the loop here
-        would skip TodoBot.close() and lose queued BulkWriter writes.
-        """
+    def _schedule_close() -> None:
         log.info("Shutdown signal received — scheduling graceful bot close")
-        # bot.close() triggers TodoBot.close() → BulkWriter.stop() → pool.close()
-        asyncio.ensure_future(bot.close(), loop=loop)
+        _track_bg_task(bot.close(), name="graceful_shutdown")
 
-    signal.signal(signal.SIGINT,  _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
+    def _shutdown(_signum, _frame):
+        """Signal-safe handler: never call logging directly inside C signal context."""
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(_schedule_close)
+
+    for _sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(_sig, _schedule_close)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(_sig, _shutdown)
 
     try:
         loop.run_until_complete(main())

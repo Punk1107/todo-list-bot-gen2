@@ -48,9 +48,17 @@ async def get_standup_config(guild_id: str) -> Optional[StandupConfig]:
     return StandupConfig.from_row(row) if row else None
 
 
-async def get_all_active_standup_configs() -> List[StandupConfig]:
-    """Retrieve all active standup configs across all guilds for scheduler."""
-    rows = await db.fetchall("SELECT * FROM standup_configs WHERE is_active = TRUE")
+async def get_all_active_standup_configs(
+    standup_time: Optional[str] = None,
+) -> List[StandupConfig]:
+    """Retrieve active standup configs across guilds, optionally filtered by HH:MM time."""
+    if standup_time is not None:
+        rows = await db.fetchall(
+            "SELECT * FROM standup_configs WHERE is_active = TRUE AND standup_time = $1",
+            (standup_time,),
+        )
+    else:
+        rows = await db.fetchall("SELECT * FROM standup_configs WHERE is_active = TRUE")
     return [StandupConfig.from_row(r) for r in rows]
 
 

@@ -82,6 +82,7 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
             return
 
         guild_id = str(interaction.guild_id)
+        await interaction.response.defer(ephemeral=True)
         saved: list[str] = []
         errors: list[str] = []
 
@@ -156,7 +157,7 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
 
         # ── Build response embed ──────────────────────────────────────────────
         if not saved and not errors:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("monitoring_no_changes", lang),
                 ephemeral=True,
             )
@@ -182,7 +183,7 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
             )
         embed.set_footer(text=t("monitoring_saved_supabase_footer", lang))
 
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.error("MonitoringSetupModal error: %s", error, exc_info=True)

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 44   # bump when adding migrations below
+SCHEMA_VERSION = 45   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -223,9 +223,20 @@ def _is_write_sql(sql: str) -> bool:
     return False
 
 
+_HEARTBEAT_UPSERT_RE = re.compile(
+    r"^insert\s+into\s+users\s*\(\s*user_id\s*,\s*last_active\s*\).*?on\s+conflict\s*\(\s*user_id\s*\)\s*do\s+update\s+set\s+last_active\s*=",
+    re.IGNORECASE | re.DOTALL,
+)
+_KNOWN_TABLES_RE = re.compile(
+    r"(?<![a-z0-9_])(" + "|".join(re.escape(t) for t in sorted(_KNOWN_TABLES, key=len, reverse=True)) + r")(?![a-z0-9_])"
+)
+
+
 def _is_heartbeat_only_sql(sql: str) -> bool:
-    """Return True only when an UPDATE solely modifies background heartbeat/reminder columns."""
+    """Return True only when a write solely modifies background heartbeat/reminder columns."""
     stripped = _SQL_COMMENT_RE.sub("", sql).lstrip()
+    if _HEARTBEAT_UPSERT_RE.match(stripped):
+        return True
     if not stripped[:6].lower().startswith("update"):
         return False
     m = _SET_CLAUSE_RE.search(stripped)
@@ -244,9 +255,8 @@ def _is_heartbeat_only_sql(sql: str) -> bool:
 
 
 def _detect_tables(sql: str) -> set[str]:
-    """Detect which database tables are referenced in a SQL query string."""
-    lower = sql.lower()
-    return {t for t in _KNOWN_TABLES if t in lower}
+    """Detect which database tables are referenced in a SQL query string using word boundaries."""
+    return set(_KNOWN_TABLES_RE.findall(sql.lower()))
 
 
 @dataclass
@@ -271,10 +281,22 @@ class QueryCache:
         self._max_size = max_size
         self._store: OrderedDict[Any, _CachedQuery] = OrderedDict()
         self._table_map: dict[str, set[Any]] = {}  # table -> set of cache keys
+        self._key_tables: dict[Any, set[str]] = {} # cache key -> set of tables (O(1) cleanup)
         self._lock = Lock()
         # Track hits/misses for /metrics
         self._hits = 0
         self._misses = 0
+
+    def _remove_key_locked(self, k: Any) -> None:
+        self._store.pop(k, None)
+        tbls = self._key_tables.pop(k, None)
+        if tbls:
+            for tbl in tbls:
+                bucket = self._table_map.get(tbl)
+                if bucket is not None:
+                    bucket.discard(k)
+                    if not bucket:
+                        self._table_map.pop(tbl, None)
 
     @staticmethod
     def _key(sql: str, params: Any) -> Any:
@@ -304,9 +326,7 @@ class QueryCache:
                 self._store.move_to_end(k)
                 return entry.result
             if entry:
-                del self._store[k]
-                for keys in self._table_map.values():
-                    keys.discard(k)
+                self._remove_key_locked(k)
             self._misses += 1
             return _MISS
 
@@ -319,43 +339,43 @@ class QueryCache:
                 self._store.move_to_end(k)
             elif len(self._store) >= self._max_size:
                 oldest_key, _ = self._store.popitem(last=False)
-                for keys in self._table_map.values():
-                    keys.discard(oldest_key)
+                self._remove_key_locked(oldest_key)
             self._store[k] = _CachedQuery(result=result, _expires=expires)
-            for tbl in tables:
-                if tbl not in self._table_map:
-                    self._table_map[tbl] = set()
-                self._table_map[tbl].add(k)
+            if tables:
+                self._key_tables[k] = set(tables)
+                for tbl in tables:
+                    if tbl not in self._table_map:
+                        self._table_map[tbl] = set()
+                    self._table_map[tbl].add(k)
 
     def invalidate_table(self, table: str) -> None:
         """Invalidate all cached queries touching a specific table."""
         with self._lock:
-            keys = self._table_map.pop(table, set())
+            keys = list(self._table_map.pop(table, ()))
             for k in keys:
-                self._store.pop(k, None)
+                self._remove_key_locked(k)
 
     def invalidate_tables(self, tables: Sequence[str]) -> None:
         """Invalidate all cached queries touching any of the specified tables."""
         with self._lock:
             for tbl in tables:
-                keys = self._table_map.pop(tbl, set())
+                keys = list(self._table_map.pop(tbl, ()))
                 for k in keys:
-                    self._store.pop(k, None)
+                    self._remove_key_locked(k)
 
     def invalidate_all(self) -> None:
         """Clear all cached queries across all tables."""
         with self._lock:
             self._store.clear()
             self._table_map.clear()
+            self._key_tables.clear()
 
     def purge_expired(self) -> int:
         now = time.monotonic()
         with self._lock:
             stale = [k for k, v in self._store.items() if now > v._expires]
             for k in stale:
-                del self._store[k]
-                for keys in self._table_map.values():
-                    keys.discard(k)
+                self._remove_key_locked(k)
         return len(stale)
 
     @property
@@ -472,9 +492,21 @@ class BulkWriter:
             elif flushed_tables:
                 self._query_cache.invalidate_tables(list(flushed_tables))
 
+        def _requeue_bounded_locked(items: Sequence[tuple[str, tuple, int]]) -> None:
+            if not items:
+                return
+            room = max(0, self._max_queue_size - len(self._queue))
+            if room <= 0:
+                self._dropped_count += len(items)
+                return
+            if len(items) > room:
+                self._dropped_count += len(items) - room
+                items = items[:room]
+            self._queue.extendleft(reversed(items))
+
         try:
-            async with pool.acquire() as conn:
-                for chunk in chunks:
+            for chunk in chunks:
+                async with pool.acquire(timeout=10.0) as conn:
                     try:
                         async with conn.transaction():
                             for sql, params, _fc in chunk:
@@ -484,6 +516,8 @@ class BulkWriter:
                         total_flushed += len(chunk)
                         processed_count += len(chunk)
                     except Exception as exc:
+                        if DatabaseManager._is_transient_error(exc):
+                            raise
                         log.warning(
                             "BulkWriter chunk transaction failed (%d rows): %s — falling back to per-item execution",
                             len(chunk), exc,
@@ -495,6 +529,8 @@ class BulkWriter:
                                 _record_flushed_sql(sql)
                                 total_flushed += 1
                             except Exception as item_exc:
+                                if DatabaseManager._is_transient_error(item_exc):
+                                    raise
                                 new_fc = fail_count + 1
                                 if new_fc >= self._MAX_ITEM_RETRIES:
                                     log.warning(
@@ -509,8 +545,7 @@ class BulkWriter:
             with self._lock:
                 self._flushed_count += total_flushed
                 self._batch_count += len(chunks)
-                if requeue:
-                    self._queue.extendleft(reversed(requeue))
+                _requeue_bounded_locked(requeue)
                 self._dropped_count += dropped
             return total_flushed
         except asyncio.CancelledError:
@@ -518,9 +553,7 @@ class BulkWriter:
             with self._lock:
                 self._flushed_count += total_flushed
                 self._dropped_count += dropped
-                unflushed = requeue + batch[processed_count:]
-                if unflushed:
-                    self._queue.extendleft(reversed(unflushed))
+                _requeue_bounded_locked(requeue + batch[processed_count:])
             raise
         except Exception as exc:
             _invalidate_flushed_cache()
@@ -529,15 +562,19 @@ class BulkWriter:
             with self._lock:
                 self._flushed_count += total_flushed
                 self._dropped_count += dropped
-                if unflushed:
-                    self._queue.extendleft(reversed(unflushed))
+                _requeue_bounded_locked(unflushed)
             return total_flushed
 
 
     async def _run(self) -> None:
         while not getattr(self, "_stopping", False):
             await asyncio.sleep(self._interval)
-            await self.flush()
+            try:
+                await self.flush()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.error("BulkWriter loop iteration error: %s", exc, exc_info=True)
 
     def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -1777,6 +1814,48 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (44) ON CONFLICT (version) DO UPDATE SET version=44;
     """),
+
+    # ── v45: Performance & Stability Phase 3 — Hot-Path Indexes & Bloat Cleanup ──
+    (45, """
+    -- Missing hot-path indexes identified across background loops, autocomplete & joins
+    CREATE INDEX IF NOT EXISTS idx_task_assignments_user
+        ON task_assignments(user_id);
+    CREATE INDEX IF NOT EXISTS idx_proj_task_deps_blocked_by
+        ON project_task_dependencies(blocked_by_task_id);
+    CREATE INDEX IF NOT EXISTS idx_project_custom_fields_guild
+        ON project_custom_fields(guild_id, field_key);
+    CREATE INDEX IF NOT EXISTS idx_projects_active_dashboard
+        ON projects(active_dashboard_msg_id)
+        WHERE active_dashboard_msg_id IS NOT NULL AND active_dashboard_chan_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_sprints_one_active_per_project
+        ON sprints(project_id)
+        WHERE status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_standup_configs_active_time
+        ON standup_configs(is_active, standup_time)
+        WHERE is_active = TRUE;
+    CREATE INDEX IF NOT EXISTS idx_automation_rules_guild_event
+        ON automation_rules(guild_id, trigger_event)
+        WHERE is_active = TRUE;
+    CREATE INDEX IF NOT EXISTS idx_tasks_critical_pending
+        ON tasks(priority, created_at)
+        WHERE status = 'Pending' AND is_deleted = FALSE AND priority >= 6;
+    CREATE INDEX IF NOT EXISTS idx_task_sla_project
+        ON task_sla_tracking(project_id);
+    CREATE INDEX IF NOT EXISTS idx_task_sla_active_deadline
+        ON task_sla_tracking(target_deadline)
+        WHERE resolved_at IS NULL AND breached = FALSE;
+    CREATE INDEX IF NOT EXISTS idx_peer_kudos_from_created
+        ON peer_kudos(from_user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_peer_kudos_to_created
+        ON peer_kudos(to_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_log_user_action_created
+        ON audit_log(user_id, action, created_at);
+
+    -- Drop strictly redundant prefix B-tree on tasks to reduce write amplification
+    DROP INDEX IF EXISTS idx_tasks_owner;
+
+    INSERT INTO schema_version VALUES (45) ON CONFLICT (version) DO UPDATE SET version=45;
+    """),
 ]
 
 
@@ -1910,7 +1989,7 @@ class DatabaseManager:
         Create asyncpg connection pool and run migrations.
         Call this inside setup_hook (or any coroutine on the bot's event loop).
         """
-        pool_max = max(2, min(config.db.pool_size, 5))
+        pool_max = max(2, min(config.db.pool_size, 20))
         self._pool = await asyncpg.create_pool(
             host=config.db.host,
             port=config.db.port,
@@ -2040,6 +2119,7 @@ class DatabaseManager:
             asyncpg.ConnectionDoesNotExistError,
             asyncio.TimeoutError,
             TimeoutError,
+            ConnectionError,
         )):
             return True
         msg = str(exc).lower()
@@ -2077,10 +2157,12 @@ class DatabaseManager:
         p = self._normalize_args(args, params)
         skip_invalidation = _is_heartbeat_only_sql(sql)
 
+        if self._pool is None:
+            raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                async with self._pool.acquire() as conn:
+                async with self._pool.acquire(timeout=10.0) as conn:
                     result = await conn.execute(sql, *p)
                 if not skip_invalidation:
                     tables = _detect_tables(sql)
@@ -2112,9 +2194,11 @@ class DatabaseManager:
         skip_invalidation = _is_heartbeat_only_sql(sql)
         tables = _detect_tables(sql)
 
+        if self._pool is None:
+            raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                async with self._pool.acquire() as conn:
+                async with self._pool.acquire(timeout=10.0) as conn:
                     async with conn.transaction():
                         await conn.executemany(sql, [tuple(p) for p in params_list])
                 if not skip_invalidation:
@@ -2154,9 +2238,11 @@ class DatabaseManager:
             else:
                 has_unknown = True
 
+        if self._pool is None:
+            raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                async with self._pool.acquire() as conn:
+                async with self._pool.acquire(timeout=10.0) as conn:
                     async with conn.transaction():
                         for sql, params in statements:
                             await conn.execute(sql, *params)
@@ -2188,10 +2274,12 @@ class DatabaseManager:
             if not isinstance(cached, _MissType):
                 return cached
 
+        if self._pool is None:
+            raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                async with self._pool.acquire() as conn:
+                async with self._pool.acquire(timeout=10.0) as conn:
                     result = await conn.fetchrow(sql, *p)
                 if is_write:
                     if not _is_heartbeat_only_sql(sql):
@@ -2228,10 +2316,12 @@ class DatabaseManager:
             if not isinstance(cached, _MissType):
                 return cached
 
+        if self._pool is None:
+            raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                async with self._pool.acquire() as conn:
+                async with self._pool.acquire(timeout=10.0) as conn:
                     result = await conn.fetch(sql, *p)
                 if is_write:
                     if not _is_heartbeat_only_sql(sql):
@@ -2312,7 +2402,6 @@ class DatabaseManager:
         if cached is not None:
             return cached
 
-        now = datetime.now(timezone.utc).isoformat()
         row = await self.afetchone(
             """SELECT
                 COUNT(*) AS total,
@@ -2321,11 +2410,11 @@ class DatabaseManager:
                 SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                 SUM(CASE WHEN status IN ('Pending', 'In_Progress')
                          AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                         AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < $1::TIMESTAMPTZ
+                         AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < NOW()
                          THEN 1 ELSE 0 END) AS overdue,
                 SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned
-               FROM tasks WHERE owner_id=$2 AND is_deleted=FALSE""",
-            (now, uid),
+               FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE""",
+            (uid,),
         )
         if not row:
             result = {"total": 0, "completed": 0, "pending": 0,
@@ -2362,7 +2451,6 @@ class DatabaseManager:
 
         # ── 1+2+3+4+5+6: Combined CTE query (replaces 6 separate round-trips) ──
         # All count/aggregate computations happen server-side in one query.
-        now_iso = datetime.now(timezone.utc).isoformat()
         combined_row = await self.afetchone(
             """WITH base AS (
                 SELECT
@@ -2372,7 +2460,7 @@ class DatabaseManager:
                     SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                     SUM(CASE WHEN status IN ('Pending', 'In_Progress')
                              AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < $1::TIMESTAMPTZ
+                             AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < NOW()
                              THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned,
                     -- Velocity
@@ -2408,10 +2496,10 @@ class DatabaseManager:
                              AND completed_at > NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
                              THEN EXTRACT(EPOCH FROM (completed_at - NULLIF(TRIM(deadline), '')::TIMESTAMPTZ)) / 3600.0
                              ELSE NULL END) AS avg_lag_h
-                FROM tasks WHERE owner_id=$2 AND is_deleted=FALSE
+                FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE
             )
             SELECT * FROM base""",
-            (now_iso, uid),
+            (uid,),
         )
         if not combined_row:
             combined_row = {}

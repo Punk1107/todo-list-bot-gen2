@@ -3,6 +3,7 @@ standup/cog.py — Discord Slash Commands for Asynchronous Daily Standup.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 import logging
 from typing import Optional
@@ -33,9 +34,10 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._sent_dates: dict[str, date] = {}  # guild_id -> date prompt sent
+        self._standup_view = StandupButtonView()
         if hasattr(bot, "add_view"):
             try:
-                bot.add_view(StandupButtonView())
+                bot.add_view(self._standup_view)
             except Exception as exc:
                 log.debug("Could not register persistent StandupButtonView: %s", exc)
         self.standup_schedule_loop.start()
@@ -147,17 +149,32 @@ class StandupCog(commands.Cog, name="Daily Standup"):
             current_hm = now.strftime("%H:%M")
             today_date = now.date()
 
-            configs = await service.get_all_active_standup_configs()
-            for cfg in configs or []:
+            # Prune stale date markers from previous days to keep dict bounded
+            if self._sent_dates:
+                stale_gids = [g for g, d in self._sent_dates.items() if d < today_date]
+                for g in stale_gids:
+                    self._sent_dates.pop(g, None)
+
+            configs = await service.get_all_active_standup_configs(standup_time=current_hm)
+            due_configs = [
+                cfg for cfg in (configs or [])
+                if cfg.standup_time == current_hm
+                and self._sent_dates.get(cfg.guild_id) != today_date
+                and str(cfg.channel_id or "").strip().isdigit()
+            ]
+            if not due_configs:
+                return
+
+            sem = asyncio.Semaphore(5)
+
+            async def _dispatch_one(cfg) -> None:
                 gid = cfg.guild_id
-                cid_str = str(cfg.channel_id or "").strip()
-                if not cid_str.isdigit():
-                    continue
-                if cfg.standup_time == current_hm and self._sent_dates.get(gid) != today_date:
-                    channel = self.bot.get_channel(int(cid_str))
+                cid = int(str(cfg.channel_id).strip())
+                async with sem:
+                    channel = self.bot.get_channel(cid)
                     if channel is None:
                         try:
-                            channel = await self.bot.fetch_channel(int(cid_str))
+                            channel = await self.bot.fetch_channel(cid)
                         except Exception:
                             channel = None
                     if isinstance(channel, discord.TextChannel):
@@ -166,12 +183,13 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                             description="ได้เวลาอัปเดตงานประจำวันของทีมแล้ว! กรุณากดปุ่มด้านล่างเพื่อตอบแบบฟอร์ม 3 ข้อ:",
                             color=0x5865F2,
                         )
-                        view = StandupButtonView(guild_id=gid)
                         try:
-                            await channel.send(embed=embed, view=view)
+                            await channel.send(embed=embed, view=self._standup_view)
                             self._sent_dates[gid] = today_date
                         except Exception as exc:
                             log.warning("Could not dispatch standup prompt to channel %s: %s", channel.id, exc)
+
+            await asyncio.gather(*(_dispatch_one(cfg) for cfg in due_configs), return_exceptions=True)
         except Exception as loop_exc:
             log.error("Unexpected error in standup_schedule_loop: %s", loop_exc, exc_info=True)
 

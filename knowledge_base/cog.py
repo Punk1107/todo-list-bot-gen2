@@ -47,6 +47,7 @@ async def _doc_autocomplete(
             query=current.strip() or None,
             limit=25,
             is_guild_admin=is_admin,
+            include_content=False,
         )
         return [
             app_commands.Choice(

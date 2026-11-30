@@ -132,7 +132,7 @@ class HealthMonitor:
             from core.database import db
             if db._pool is not None:
                 t0 = time.perf_counter()
-                async with db._pool.acquire() as conn:
+                async with db._pool.acquire(timeout=3.0) as conn:
                     await conn.fetchval("SELECT 1")
                 snap.db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
                 snap.db_pool_size  = db._pool.get_size()

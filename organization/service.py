@@ -144,7 +144,8 @@ async def get_eisenhower_matrix(
                  )
                  AND t.is_deleted = FALSE
                  AND t.status NOT IN ('Completed', 'Cancelled')
-               ORDER BY t.priority DESC, t.deadline ASC NULLS LAST""",
+               ORDER BY t.priority DESC, t.deadline ASC NULLS LAST
+               LIMIT 500""",
             (project_id, guild_id),
         )
         # Filter private tasks if caller is not owner, lead, or admin
@@ -166,7 +167,8 @@ async def get_eisenhower_matrix(
                          WHERE pm.project_id = t.project_id AND pm.user_id = $1 AND pm.role = 'lead'
                      ))
                  )
-               ORDER BY t.priority DESC, t.deadline ASC NULLS LAST""",
+               ORDER BY t.priority DESC, t.deadline ASC NULLS LAST
+               LIMIT 500""",
             (user_id, guild_id),
         )
     else:
@@ -177,7 +179,8 @@ async def get_eisenhower_matrix(
                  AND project_id IS NULL
                  AND is_deleted = FALSE
                  AND status NOT IN ('Completed', 'Cancelled')
-               ORDER BY priority DESC, deadline ASC NULLS LAST""",
+               ORDER BY priority DESC, deadline ASC NULLS LAST
+               LIMIT 500""",
             (user_id,),
         )
 

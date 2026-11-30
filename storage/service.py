@@ -44,7 +44,9 @@ def _get_client() -> SupabaseStorageClient:
 def _get_http_session() -> aiohttp.ClientSession:
     global _http_session
     if _http_session is None or _http_session.closed:
-        _http_session = aiohttp.ClientSession()
+        _http_session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=60, sock_connect=10, sock_read=30)
+        )
     return _http_session
 
 
@@ -170,7 +172,26 @@ async def upload_attachment(
             raise RuntimeError(
                 f"Could not download attachment from Discord CDN: HTTP {resp.status}"
             )
-        data = await resp.read()
+        content_stream = getattr(resp, "content", None)
+        if content_stream is not None and hasattr(content_stream, "iter_chunked"):
+            chunks: list[bytes] = []
+            total_read = 0
+            async for chunk in content_stream.iter_chunked(65536):
+                total_read += len(chunk)
+                if total_read > max_bytes:
+                    raise FileTooLargeError(
+                        size_mb=total_read / (1024 * 1024),
+                        max_mb=cfg.max_file_size_mb,
+                    )
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        else:
+            data = await resp.read()
+            if len(data) > max_bytes:
+                raise FileTooLargeError(
+                    size_mb=len(data) / (1024 * 1024),
+                    max_mb=cfg.max_file_size_mb,
+                )
 
     content_type = _guess_content_type(file_name)
     object_path  = _build_object_path(task_id, file_name, project_id)

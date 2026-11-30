@@ -328,6 +328,7 @@ async def list_or_search_documents(
     query: Optional[str] = None,
     limit: int = 25,
     is_guild_admin: bool = False,
+    include_content: bool = True,
 ) -> list[ProjectDocument]:
     """List wiki documents or search with PostgreSQL ``tsvector`` + ``ILIKE`` hybrid matching."""
     if project_id is not None or task_id is not None:
@@ -384,38 +385,75 @@ async def list_or_search_documents(
         params.append(_normalize_doc_type(doc_type))
         idx += 1
 
+    content_col = "pd.content_markdown" if include_content else "'' AS content_markdown"
+    safe_limit = max(1, min(limit, 50))
     q_clean = (query or "").strip()
-    if q_clean:
-        q_idx = idx
-        like_idx = idx + 1
-        params.append(q_clean)
-        params.append(f"%{q_clean}%")
-        idx += 2
-        where.append(
-            f"(pd.search_vector @@ websearch_to_tsquery('simple', ${q_idx}) "
-            f"OR pd.title ILIKE ${like_idx} "
-            f"OR pd.content_markdown ILIKE ${like_idx} "
-            f"OR COALESCE(pd.slug, '') ILIKE ${like_idx})"
-        )
-        rank_expr = f"ts_rank(pd.search_vector, websearch_to_tsquery('simple', ${q_idx}))"
-        order_by = "rank DESC, pd.updated_at DESC"
-    else:
-        rank_expr = "0.0"
-        order_by = "pd.updated_at DESC"
 
-    params.append(max(1, min(limit, 50)))
+    if q_clean:
+        # 1. Try GIN-indexed Full-Text Search first (fast index scan)
+        fts_where = list(where)
+        fts_params = list(params)
+        q_idx = idx
+        lim_idx = idx + 1
+        fts_params.append(q_clean)
+        fts_params.append(safe_limit)
+        fts_where.append(f"pd.search_vector @@ websearch_to_tsquery('simple', ${q_idx})")
+        fts_sql = f"""
+            SELECT pd.doc_id, pd.guild_id, pd.project_id, pd.task_id, pd.title, pd.slug,
+                   pd.doc_type, {content_col}, pd.author_id, pd.created_at, pd.updated_at,
+                   p.name AS project_name,
+                   ts_rank(pd.search_vector, websearch_to_tsquery('simple', ${q_idx})) AS rank
+              FROM project_documents pd
+              LEFT JOIN projects p ON p.project_id = pd.project_id
+              LEFT JOIN tasks t ON t.task_id = pd.task_id
+             WHERE {' AND '.join(fts_where)}
+             ORDER BY rank DESC, pd.updated_at DESC
+             LIMIT ${lim_idx}
+        """
+        rows = await db.afetchall(fts_sql, tuple(fts_params))
+        if rows:
+            return [ProjectDocument.from_row(r) for r in rows]
+
+        # 2. Fallback to substring ILIKE only when FTS yields zero hits (e.g. partial Thai words)
+        like_where = list(where)
+        like_params = list(params)
+        like_idx = idx
+        lim_idx = idx + 1
+        like_params.append(f"%{q_clean}%")
+        like_params.append(safe_limit)
+        like_where.append(
+            f"(pd.title ILIKE ${like_idx} "
+            f"OR COALESCE(pd.slug, '') ILIKE ${like_idx}"
+            + (f" OR pd.content_markdown ILIKE ${like_idx})" if include_content else ")")
+        )
+        like_sql = f"""
+            SELECT pd.doc_id, pd.guild_id, pd.project_id, pd.task_id, pd.title, pd.slug,
+                   pd.doc_type, {content_col}, pd.author_id, pd.created_at, pd.updated_at,
+                   p.name AS project_name,
+                   0.0 AS rank
+              FROM project_documents pd
+              LEFT JOIN projects p ON p.project_id = pd.project_id
+              LEFT JOIN tasks t ON t.task_id = pd.task_id
+             WHERE {' AND '.join(like_where)}
+             ORDER BY pd.updated_at DESC
+             LIMIT ${lim_idx}
+        """
+        rows = await db.afetchall(like_sql, tuple(like_params))
+        return [ProjectDocument.from_row(r) for r in (rows or [])]
+
+    params.append(safe_limit)
     lim_idx = idx
 
     sql = f"""
         SELECT pd.doc_id, pd.guild_id, pd.project_id, pd.task_id, pd.title, pd.slug,
-               pd.doc_type, pd.content_markdown, pd.author_id, pd.created_at, pd.updated_at,
+               pd.doc_type, {content_col}, pd.author_id, pd.created_at, pd.updated_at,
                p.name AS project_name,
-               {rank_expr} AS rank
+               0.0 AS rank
           FROM project_documents pd
           LEFT JOIN projects p ON p.project_id = pd.project_id
           LEFT JOIN tasks t ON t.task_id = pd.task_id
          WHERE {' AND '.join(where)}
-         ORDER BY {order_by}
+         ORDER BY pd.updated_at DESC
          LIMIT ${lim_idx}
     """
     rows = await db.afetchall(sql, tuple(params))

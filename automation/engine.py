@@ -4,6 +4,7 @@ Automated Escalation Policies, and SLA Monitoring & Breaches.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -393,7 +394,9 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
           AND t.is_deleted = FALSE
           AND t.priority >= 6
           AND t.created_at <= NOW() - INTERVAL '12 hours'
+          AND COALESCE(e.escalation_level, 0) < 2
         ORDER BY t.priority DESC, t.created_at ASC
+        LIMIT 100
     """
     try:
         rows = await db.fetchall(query)
@@ -412,13 +415,22 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
                   AND t.is_deleted = FALSE
                   AND t.priority >= 6
                   AND t.created_at <= NOW() - INTERVAL '12 hours'
+                  AND COALESCE(e.escalation_level, 0) < 2
                 ORDER BY t.priority DESC, t.created_at ASC
+                LIMIT 100
             """
             rows = await db.fetchall(fallback_query)
         else:
             raise
 
     escalations: list[dict[str, Any]] = []
+    send_sem = asyncio.Semaphore(5)
+
+    async def _send_channel_bounded(ch: Any, **kwargs: Any) -> None:
+        async with send_sem:
+            await ch.send(**kwargs)
+
+    send_coros: list[Any] = []
 
     for r in rows:
         task_id = int(r["task_id"])
@@ -444,23 +456,20 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
             )
             # Dispatch Level 1 notification
             if bot and channel_id:
-                try:
-                    ch = bot.get_channel(int(channel_id))
-                    if ch:
-                        embed = discord.Embed(
-                            title="⚠️ [Escalation Level 1] Critical Task Pending > 12h",
-                            description=(
-                                f"**Task #{task_id}:** {task_title}\n"
-                                f"**Priority:** P{priority} (Critical)\n"
-                                f"**Project:** {project_name}\n\n"
-                                f"งานระดับวิกฤตนี้ยังคงค้างอยู่ในสถานะ Pending เกิน 12 ชั่วโมง "
-                                f"กรุณากดรับงานเพื่อเริ่มดำเนินการ!"
-                            ),
-                            color=discord.Color.gold(),
-                        )
-                        await ch.send(embed=embed)
-                except Exception as e:
-                    log.warning("Failed sending escalation L1 alert: %s", e)
+                ch = bot.get_channel(int(channel_id))
+                if ch:
+                    embed = discord.Embed(
+                        title="⚠️ [Escalation Level 1] Critical Task Pending > 12h",
+                        description=(
+                            f"**Task #{task_id}:** {task_title}\n"
+                            f"**Priority:** P{priority} (Critical)\n"
+                            f"**Project:** {project_name}\n\n"
+                            f"งานระดับวิกฤตนี้ยังคงค้างอยู่ในสถานะ Pending เกิน 12 ชั่วโมง "
+                            f"กรุณากดรับงานเพื่อเริ่มดำเนินการ!"
+                        ),
+                        color=discord.Color.gold(),
+                    )
+                    send_coros.append(_send_channel_bounded(ch, embed=embed))
 
             escalations.append({"task_id": task_id, "level": 1, "task": task_title})
 
@@ -474,27 +483,30 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
             )
             # Dispatch Level 2 notification to Project Lead / Admin
             if bot and channel_id:
-                try:
-                    ch = bot.get_channel(int(channel_id))
-                    if ch:
-                        lead_mention = f"<@{lead_id}>" if lead_id else "@here"
-                        embed = discord.Embed(
-                            title="🚨 [Escalation Level 2] Critical Task Pending > 18h!",
-                            description=(
-                                f"**Task #{task_id}:** {task_title}\n"
-                                f"**Priority:** P{priority} (Urgent Critical)\n"
-                                f"**Project:** {project_name}\n"
-                                f"**Escalated to:** {lead_mention}\n\n"
-                                f"งานระดับวิกฤตยังไม่มีการเคลื่อนไหวเกิน 18 ชั่วโมง "
-                                f"ต้องการการตัดสินใจหรือกระจายงานด่วนจากทีมลีด!"
-                            ),
-                            color=discord.Color.red(),
-                        )
-                        await ch.send(content=lead_mention, embed=embed)
-                except Exception as e:
-                    log.warning("Failed sending escalation L2 alert: %s", e)
+                ch = bot.get_channel(int(channel_id))
+                if ch:
+                    lead_mention = f"<@{lead_id}>" if lead_id else "@here"
+                    embed = discord.Embed(
+                        title="🚨 [Escalation Level 2] Critical Task Pending > 18h!",
+                        description=(
+                            f"**Task #{task_id}:** {task_title}\n"
+                            f"**Priority:** P{priority} (Urgent Critical)\n"
+                            f"**Project:** {project_name}\n"
+                            f"**Escalated to:** {lead_mention}\n\n"
+                            f"งานระดับวิกฤตยังไม่มีการเคลื่อนไหวเกิน 18 ชั่วโมง "
+                            f"ต้องการการตัดสินใจหรือกระจายงานด่วนจากทีมลีด!"
+                        ),
+                        color=discord.Color.red(),
+                    )
+                    send_coros.append(_send_channel_bounded(ch, content=lead_mention, embed=embed))
 
             escalations.append({"task_id": task_id, "level": 2, "task": task_title})
+
+    if send_coros:
+        results = await asyncio.gather(*send_coros, return_exceptions=True)
+        for res in results:
+            if isinstance(res, Exception):
+                log.warning("Failed sending escalation alert: %s", res)
 
     return escalations
 
@@ -649,10 +661,22 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         FROM task_sla_tracking s
         JOIN tasks t ON s.task_id = t.task_id
         LEFT JOIN projects p ON s.project_id = p.project_id
-        WHERE s.resolved_at IS NULL AND t.status NOT IN ('Completed', 'Cancelled') AND t.is_deleted = FALSE
+        WHERE s.resolved_at IS NULL
+          AND s.breached = FALSE
+          AND t.status NOT IN ('Completed', 'Cancelled')
+          AND t.is_deleted = FALSE
+        ORDER BY s.target_deadline ASC
+        LIMIT 200
     """
     rows = await db.fetchall(query)
     alerts: list[dict[str, Any]] = []
+    send_sem = asyncio.Semaphore(5)
+
+    async def _send_sla_bounded(ch: Any, embed: discord.Embed) -> None:
+        async with send_sem:
+            await ch.send(embed=embed)
+
+    send_coros: list[Any] = []
 
     for r in rows:
         task_id = int(r["task_id"])
@@ -684,24 +708,21 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
                 task_id,
             )
             if bot and channel_id:
-                try:
-                    ch = bot.get_channel(int(channel_id))
-                    if ch:
-                        embed = discord.Embed(
-                            title="🚨 [SLA BREACH ALERT] Target Deadline Missed!",
-                            description=(
-                                f"**Task #{task_id}:** {task_title}\n"
-                                f"**Project:** {proj_name} | **Priority:** P{prio}\n"
-                                f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
-                                f"**Status:** 💥 ผิดข้อตกลง SLA (Breached)\n\n"
-                                f"{render_sla_progress_bar(100.0)}\n"
-                                f"กรุณาตรวจสอบและเร่งดำเนินการส่งมอบโดยด่วนที่สุด!"
-                            ),
-                            color=discord.Color.red(),
-                        )
-                        await ch.send(embed=embed)
-                except Exception as e:
-                    log.warning("Failed sending SLA breach alert: %s", e)
+                ch = bot.get_channel(int(channel_id))
+                if ch:
+                    embed = discord.Embed(
+                        title="🚨 [SLA BREACH ALERT] Target Deadline Missed!",
+                        description=(
+                            f"**Task #{task_id}:** {task_title}\n"
+                            f"**Project:** {proj_name} | **Priority:** P{prio}\n"
+                            f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
+                            f"**Status:** 💥 ผิดข้อตกลง SLA (Breached)\n\n"
+                            f"{render_sla_progress_bar(100.0)}\n"
+                            f"กรุณาตรวจสอบและเร่งดำเนินการส่งมอบโดยด่วนที่สุด!"
+                        ),
+                        color=discord.Color.red(),
+                    )
+                    send_coros.append(_send_sla_bounded(ch, embed))
 
             alerts.append({"task_id": task_id, "type": "breach", "pct": 100.0})
 
@@ -712,25 +733,28 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
                 task_id,
             )
             if bot and channel_id:
-                try:
-                    ch = bot.get_channel(int(channel_id))
-                    if ch:
-                        embed = discord.Embed(
-                            title="⏳ [SLA Early Warning] 75% of Allowed Time Consumed",
-                            description=(
-                                f"**Task #{task_id}:** {task_title}\n"
-                                f"**Project:** {proj_name} | **Priority:** P{prio}\n"
-                                f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
-                                f"**Timeline:** {render_sla_progress_bar(pct)}\n\n"
-                                f"เหลือเวลาอีกประมาณ {max(0, int(remaining_sec // 60))} นาที ก่อนผิดข้อตกลง SLA!"
-                            ),
-                            color=discord.Color.orange(),
-                        )
-                        await ch.send(embed=embed)
-                except Exception as e:
-                    log.warning("Failed sending SLA warning alert: %s", e)
+                ch = bot.get_channel(int(channel_id))
+                if ch:
+                    embed = discord.Embed(
+                        title="⏳ [SLA Early Warning] 75% of Allowed Time Consumed",
+                        description=(
+                            f"**Task #{task_id}:** {task_title}\n"
+                            f"**Project:** {proj_name} | **Priority:** P{prio}\n"
+                            f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
+                            f"**Timeline:** {render_sla_progress_bar(pct)}\n\n"
+                            f"เหลือเวลาอีกประมาณ {max(0, int(remaining_sec // 60))} นาที ก่อนผิดข้อตกลง SLA!"
+                        ),
+                        color=discord.Color.orange(),
+                    )
+                    send_coros.append(_send_sla_bounded(ch, embed))
 
             alerts.append({"task_id": task_id, "type": "warning", "pct": pct})
+
+    if send_coros:
+        results = await asyncio.gather(*send_coros, return_exceptions=True)
+        for res in results:
+            if isinstance(res, Exception):
+                log.warning("Failed sending SLA alert: %s", res)
 
     return alerts
 

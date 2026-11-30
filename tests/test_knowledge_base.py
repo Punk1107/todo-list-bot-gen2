@@ -104,7 +104,39 @@ async def test_search_documents_uses_tsvector_and_ilike_hybrid():
     assert len(docs) == 1
     assert docs[0].doc_id == 7
     assert "websearch_to_tsquery('simple'" in captured_sql[0]
-    assert "ILIKE" in captured_sql[0]
+
+    # When FTS returns no rows (e.g. partial substring), second query falls back to ILIKE
+    captured_fallback: list[str] = []
+
+    async def fake_fetchall_fallback(sql, params):
+        captured_fallback.append(sql)
+        if len(captured_fallback) == 1:
+            return []
+        return [{
+            "doc_id": 8,
+            "guild_id": "g1",
+            "project_id": None,
+            "task_id": None,
+            "title": "คู่มือ Deploy",
+            "slug": "deploy-sop",
+            "doc_type": "sop",
+            "content_markdown": "ขั้นตอนการ Deploy บน Render",
+            "author_id": "u1",
+            "created_at": now,
+            "updated_at": now,
+            "project_name": None,
+            "rank": 0.0,
+        }]
+
+    with patch.object(doc_service.db, "afetchall", new=AsyncMock(side_effect=fake_fetchall_fallback)):
+        docs2 = await doc_service.list_or_search_documents(
+            guild_id="g1",
+            user_id="u1",
+            query="Dep",
+        )
+    assert len(docs2) == 1 and docs2[0].doc_id == 8
+    assert "websearch_to_tsquery('simple'" in captured_fallback[0]
+    assert "ILIKE" in captured_fallback[1]
 
 
 @pytest.mark.asyncio

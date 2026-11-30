@@ -223,30 +223,44 @@ def build_retro_embed(
         color=0x5865F2,
     )
 
+    def _format_retro_col(cards: list[RetroCard], icon: str, empty_text: str, show_id: bool = False) -> str:
+        if not cards:
+            return empty_text
+        lines: list[str] = []
+        total_len = 0
+        for c in cards[:8]:
+            author_str = f"<@{c.author_id}>" if c.author_id else "Anonymous"
+            id_part = f"`#{c.retro_id}` " if show_id else ""
+            content_clip = (c.content[:110] + "…") if len(c.content) > 110 else c.content
+            line = f"• **{c.votes} {icon}** {id_part}{content_clip} *(by {author_str})*"
+            if total_len + len(line) + 1 > 1000:
+                lines.append("…")
+                break
+            lines.append(line)
+            total_len += len(line) + 1
+        return "\n".join(lines)[:1024]
+
     # 1. What Went Well
     well_cards = board.get(RetroColumn.WELL.value, [])
-    well_lines = [f"• **{c.votes} 🌟** {c.content} *(by {f'<@{c.author_id}>' if c.author_id else 'Anonymous'})*" for c in well_cards[:8]]
     embed.add_field(
         name=f"🌟 What Went Well ({len(well_cards)})",
-        value="\n".join(well_lines) if well_lines else "*No cards yet*",
+        value=_format_retro_col(well_cards, "🌟", "*No cards yet*"),
         inline=False,
     )
 
     # 2. What Could Be Improved
     imp_cards = board.get(RetroColumn.IMPROVE.value, [])
-    imp_lines = [f"• **{c.votes} 🔧** {c.content} *(by {f'<@{c.author_id}>' if c.author_id else 'Anonymous'})*" for c in imp_cards[:8]]
     embed.add_field(
         name=f"🔧 What Could Be Improved ({len(imp_cards)})",
-        value="\n".join(imp_lines) if imp_lines else "*No cards yet*",
+        value=_format_retro_col(imp_cards, "🔧", "*No cards yet*"),
         inline=False,
     )
 
     # 3. Action Items
     act_cards = board.get(RetroColumn.ACTION.value, [])
-    act_lines = [f"• **{c.votes} 🎯** `#{c.retro_id}` {c.content} *(by {f'<@{c.author_id}>' if c.author_id else 'Anonymous'})*" for c in act_cards[:8]]
     embed.add_field(
         name=f"🎯 Action Items ({len(act_cards)})",
-        value="\n".join(act_lines) if act_lines else "*No action items yet*",
+        value=_format_retro_col(act_cards, "🎯", "*No action items yet*", show_id=True),
         inline=False,
     )
 
@@ -271,6 +285,9 @@ class PlanningPokerView(ui.View):
         self.task_id = task_id
         self.host_id = host_id
         self.lang = lang
+
+    async def on_timeout(self) -> None:
+        service.close_poker_session(self.task_id)
 
     async def _handle_vote(self, interaction: discord.Interaction, points: int) -> None:
         uid = str(interaction.user.id)
@@ -532,6 +549,7 @@ class RetroBoardView(ui.View):
     async def btn_convert_actions(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not await self._verify_project_access(interaction, require_write=True):
             return
+        await interaction.response.defer(ephemeral=False)
         uid = str(interaction.user.id)
         count = await service.convert_action_items_to_tasks(self.sprint_id, self.project_id, uid)
         if count > 0:
@@ -541,12 +559,12 @@ class RetroBoardView(ui.View):
                     await interaction.message.edit(view=self)
                 except discord.HTTPException:
                     pass
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("retro_actions_converted", self.lang, count=count),
                 ephemeral=False,
             )
         else:
-            await interaction.response.send_message("ℹ️ No Action Items found on this board to convert.", ephemeral=True)
+            await interaction.followup.send("ℹ️ No Action Items found on this board to convert.", ephemeral=True)
 
 
 class SprintCloseConfirmView(ui.View):

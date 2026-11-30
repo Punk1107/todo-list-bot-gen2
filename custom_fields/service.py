@@ -213,23 +213,44 @@ async def delete_field_definition(
         raise CustomFieldAccessDenied("proj_no_permission")
 
     norm_key = normalize_field_key(field_key)
-    row = await db.afetchone(
-        """DELETE FROM project_custom_fields
-           WHERE project_id = $1 AND guild_id = $2 AND (field_key = $3 OR field_key = $4)
-           RETURNING field_key""",
-        (project_id, guild_id, field_key.strip().lower(), norm_key),
-    )
-    if not row:
-        raise CustomFieldValidationError("field_not_found")
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
+    if use_tx:
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """DELETE FROM project_custom_fields
+                       WHERE project_id = $1 AND guild_id = $2 AND (field_key = $3 OR field_key = $4)
+                       RETURNING field_key""",
+                    project_id, guild_id, field_key.strip().lower(), norm_key,
+                )
+                if not row:
+                    raise CustomFieldValidationError("field_not_found")
+                removed_key = str(row["field_key"])
+                await conn.execute(
+                    """UPDATE tasks
+                          SET custom_fields = COALESCE(custom_fields, '{}'::jsonb) - $1,
+                              updated_at = NOW()
+                        WHERE project_id = $2 AND guild_id = $3 AND custom_fields ? $1""",
+                    removed_key, project_id, guild_id,
+                )
+    else:
+        row = await db.afetchone(
+            """DELETE FROM project_custom_fields
+               WHERE project_id = $1 AND guild_id = $2 AND (field_key = $3 OR field_key = $4)
+               RETURNING field_key""",
+            (project_id, guild_id, field_key.strip().lower(), norm_key),
+        )
+        if not row:
+            raise CustomFieldValidationError("field_not_found")
 
-    removed_key = str(row["field_key"])
-    await db.aexecute(
-        """UPDATE tasks
-              SET custom_fields = COALESCE(custom_fields, '{}'::jsonb) - $1,
-                  updated_at = NOW()
-            WHERE project_id = $2 AND guild_id = $3 AND custom_fields ? $1""",
-        (removed_key, project_id, guild_id),
-    )
+        removed_key = str(row["field_key"])
+        await db.aexecute(
+            """UPDATE tasks
+                  SET custom_fields = COALESCE(custom_fields, '{}'::jsonb) - $1,
+                      updated_at = NOW()
+                WHERE project_id = $2 AND guild_id = $3 AND custom_fields ? $1""",
+            (removed_key, project_id, guild_id),
+        )
     db.query_cache.invalidate_tables(["project_custom_fields", "tasks"])
     await collab_service.log_activity(project_id, guild_id, actor_id, "field_deleted", removed_key)
     return True

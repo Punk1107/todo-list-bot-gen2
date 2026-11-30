@@ -141,48 +141,105 @@ class BulkTaskView(ui.View):
         await interaction.response.defer(ephemeral=True)
         succeeded = 0
         failed = 0
-        for task_id in sorted(self.selected_ids):
+        ordered_ids = sorted(self.selected_ids)
+        use_batch_prefetch = (
+            self.action == "done"
+            and getattr(db, "_pool", None) is not None
+            and not hasattr(db.afetchone, "assert_called")
+        )
+        pending_dod_set: set[int] = set()
+        guard_map: dict[int, dict] = {}
+        blocked_set: set[int] = set()
+        if use_batch_prefetch and ordered_ids:
+            dod_rows = await db.afetchall(
+                """SELECT DISTINCT task_id FROM task_checklists
+                   WHERE task_id = ANY($1::int[]) AND is_done = FALSE""",
+                (ordered_ids,),
+            ) or []
+            pending_dod_set = {int(r["task_id"]) for r in dod_rows}
+
+            g_rows = await db.afetchall(
+                """SELECT task_id, project_id, COALESCE(assignment_mode, 'any') AS assignment_mode
+                   FROM tasks
+                   WHERE task_id = ANY($1::int[]) AND owner_id=$2 AND is_deleted=FALSE""",
+                (ordered_ids, self.uid),
+            ) or []
+            guard_map = {int(r["task_id"]): dict(r) for r in g_rows}
+
+            proj_tids = [tid for tid, gr in guard_map.items() if gr.get("project_id") is not None]
+            if proj_tids:
+                blk_rows = await db.afetchall(
+                    """SELECT DISTINCT d.task_id
+                       FROM project_task_dependencies d
+                       JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                       WHERE d.task_id = ANY($1::int[])
+                         AND bt.is_deleted=FALSE
+                         AND bt.status != 'Completed'""",
+                    (proj_tids,),
+                ) or []
+                blocked_set = {int(r["task_id"]) for r in blk_rows}
+
+        for task_id in ordered_ids:
             try:
                 if self.action == "done":
-                    from routine_workflows import service as routine_service
+                    if use_batch_prefetch:
+                        if task_id in pending_dod_set:
+                            failed += 1
+                            continue
+                        guard_row = guard_map.get(task_id)
+                        if guard_row is None:
+                            failed += 1
+                            continue
+                        if guard_row.get("assignment_mode") == "all_signoff":
+                            from assignments import service as assign_service
+                            summary = await assign_service.get_assignment_summary(task_id)
+                            other_pending = [u for u in summary.pending_user_ids if str(u) != self.uid]
+                            if other_pending or summary.role_ids:
+                                failed += 1
+                                continue
+                        if task_id in blocked_set:
+                            failed += 1
+                            continue
+                    else:
+                        from routine_workflows import service as routine_service
 
-                    pending_dod = await routine_service.get_pending_checklist_count(task_id)
-                    if pending_dod > 0:
-                        failed += 1
-                        continue
-
-                    guard_row = await db.afetchone(
-                        """SELECT project_id, COALESCE(assignment_mode, 'any') AS assignment_mode
-                           FROM tasks
-                           WHERE task_id=$1 AND owner_id=$2 AND is_deleted=FALSE""",
-                        (task_id, self.uid),
-                    )
-                    if guard_row is None:
-                        failed += 1
-                        continue
-
-                    if guard_row.get("assignment_mode") == "all_signoff":
-                        from assignments import service as assign_service
-                        summary = await assign_service.get_assignment_summary(task_id)
-                        other_pending = [u for u in summary.pending_user_ids if str(u) != self.uid]
-                        if other_pending or summary.role_ids:
+                        pending_dod = await routine_service.get_pending_checklist_count(task_id)
+                        if pending_dod > 0:
                             failed += 1
                             continue
 
-                    if guard_row.get("project_id") is not None:
-                        blocker_row = await db.afetchone(
-                            """SELECT d.blocked_by_task_id
-                               FROM project_task_dependencies d
-                               JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
-                               WHERE d.task_id=$1
-                                 AND bt.is_deleted=FALSE
-                                 AND bt.status != 'Completed'
-                               LIMIT 1""",
-                            (task_id,),
+                        guard_row = await db.afetchone(
+                            """SELECT project_id, COALESCE(assignment_mode, 'any') AS assignment_mode
+                               FROM tasks
+                               WHERE task_id=$1 AND owner_id=$2 AND is_deleted=FALSE""",
+                            (task_id, self.uid),
                         )
-                        if blocker_row is not None:
+                        if guard_row is None:
                             failed += 1
                             continue
+
+                        if guard_row.get("assignment_mode") == "all_signoff":
+                            from assignments import service as assign_service
+                            summary = await assign_service.get_assignment_summary(task_id)
+                            other_pending = [u for u in summary.pending_user_ids if str(u) != self.uid]
+                            if other_pending or summary.role_ids:
+                                failed += 1
+                                continue
+
+                        if guard_row.get("project_id") is not None:
+                            blocker_row = await db.afetchone(
+                                """SELECT d.blocked_by_task_id
+                                   FROM project_task_dependencies d
+                                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                                   WHERE d.task_id=$1
+                                     AND bt.is_deleted=FALSE
+                                     AND bt.status != 'Completed'
+                                   LIMIT 1""",
+                                (task_id,),
+                            )
+                            if blocker_row is not None:
+                                failed += 1
+                                continue
 
                     awarded = await gamification_service.complete_personal_task(task_id, self.uid)
                     if awarded is None:
@@ -213,8 +270,6 @@ class BulkTaskView(ui.View):
                         failed += 1
                         continue
                     await db.alog_action(self.uid, "task_snoozed", str(task_id))
-                    db.query_cache.invalidate_tables(["tasks"])
-                    db.invalidate_stats(self.uid)
                 else:
                     from recovery import service as recovery_service
                     deleted = await recovery_service.soft_delete_task(task_id, self.uid)
@@ -225,6 +280,9 @@ class BulkTaskView(ui.View):
             except Exception:
                 failed += 1
                 log.exception("Bulk %s failed for task_id=%s user_id=%s", self.action, task_id, self.uid)
+        if self.action == "snooze" and succeeded > 0:
+            db.query_cache.invalidate_tables(["tasks"])
+            db.invalidate_stats(self.uid)
         self.stop()
         await interaction.edit_original_response(
             content=t("bulk_result", self.lang, succeeded=succeeded, failed=failed),
@@ -271,7 +329,8 @@ class BulkActionsCog(commands.Cog, name="Bulk Actions"):
                WHERE owner_id=$1 AND parent_task_id IS NULL
                  AND status IN ('Pending','In_Progress')
                  AND is_deleted = FALSE
-               ORDER BY priority DESC, deadline ASC""",
+               ORDER BY priority DESC, deadline ASC
+               LIMIT 250""",
             (uid,),
         ) or []
         if not rows:

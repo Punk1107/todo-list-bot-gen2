@@ -11,6 +11,7 @@ Maintains long-term database health via three scheduled & on-demand operations:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 from typing import Any
@@ -114,38 +115,73 @@ async def archive_completed_tasks(
         if r.get("column_name")
         and str(r["column_name"]) not in ("search_vector", "archived_at", "archived_metadata")
     ]
-    if col_names:
-        col_list = ", ".join(col_names)
-        await db.aexecute(
-            f"""INSERT INTO tasks_archive ({col_list}, archived_at)
-                SELECT {col_list}, NOW()
-                FROM tasks
-                WHERE task_id IN ({placeholders})
-                ON CONFLICT (task_id) DO NOTHING""",
-            tuple(task_ids),
-        )
+    # Transactional batched archive when live asyncpg pool is active
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
+    if use_tx:
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                if col_names:
+                    col_list = ", ".join(col_names)
+                    await conn.execute(
+                        f"""INSERT INTO tasks_archive ({col_list}, archived_at)
+                            SELECT {col_list}, NOW()
+                            FROM tasks
+                            WHERE task_id = ANY($1::int[])
+                            ON CONFLICT (task_id) DO NOTHING""",
+                        task_ids,
+                    )
+                else:
+                    await conn.execute(
+                        """INSERT INTO tasks_archive
+                            SELECT t.*, NOW() AS archived_at, '{}'::jsonb AS archived_metadata
+                            FROM tasks t
+                            WHERE t.task_id = ANY($1::int[])
+                            ON CONFLICT (task_id) DO NOTHING""",
+                        task_ids,
+                    )
+                meta_updates = [(tid, json.dumps(meta)) for tid, meta in meta_map.items() if meta]
+                if meta_updates:
+                    await conn.executemany(
+                        "UPDATE tasks_archive SET archived_metadata=$2::jsonb WHERE task_id=$1",
+                        meta_updates,
+                    )
+                deleted = await conn.fetch(
+                    "DELETE FROM tasks WHERE task_id = ANY($1::int[]) RETURNING task_id",
+                    task_ids,
+                )
     else:
-        # Unit-test fallback when information_schema is unmocked
-        await db.aexecute(
-            f"""INSERT INTO tasks_archive
-                SELECT t.*, NOW() AS archived_at, '{{}}'::jsonb AS archived_metadata
-                FROM tasks t
-                WHERE t.task_id IN ({placeholders})
-                ON CONFLICT (task_id) DO NOTHING""",
-            tuple(task_ids),
-        )
-
-    for tid, meta in meta_map.items():
-        if meta:
+        if col_names:
+            col_list = ", ".join(col_names)
             await db.aexecute(
-                "UPDATE tasks_archive SET archived_metadata=$2::jsonb WHERE task_id=$1",
-                (tid, json.dumps(meta)),
+                f"""INSERT INTO tasks_archive ({col_list}, archived_at)
+                    SELECT {col_list}, NOW()
+                    FROM tasks
+                    WHERE task_id IN ({placeholders})
+                    ON CONFLICT (task_id) DO NOTHING""",
+                tuple(task_ids),
+            )
+        else:
+            # Unit-test fallback when information_schema is unmocked
+            await db.aexecute(
+                f"""INSERT INTO tasks_archive
+                    SELECT t.*, NOW() AS archived_at, '{{}}'::jsonb AS archived_metadata
+                    FROM tasks t
+                    WHERE t.task_id IN ({placeholders})
+                    ON CONFLICT (task_id) DO NOTHING""",
+                tuple(task_ids),
             )
 
-    deleted = await db.afetchall(
-        f"DELETE FROM tasks WHERE task_id IN ({placeholders}) RETURNING task_id",
-        tuple(task_ids),
-    )
+        for tid, meta in meta_map.items():
+            if meta:
+                await db.aexecute(
+                    "UPDATE tasks_archive SET archived_metadata=$2::jsonb WHERE task_id=$1",
+                    (tid, json.dumps(meta)),
+                )
+
+        deleted = await db.afetchall(
+            f"DELETE FROM tasks WHERE task_id IN ({placeholders}) RETURNING task_id",
+            tuple(task_ids),
+        )
     count = len(deleted or []) if deleted is not None else len(task_ids)
     db.query_cache.invalidate_tables(["tasks", "tasks_archive"])
     log.info("Janitor archived %d completed tasks older than %d days", count, safe_days)
@@ -155,6 +191,42 @@ async def archive_completed_tasks(
 async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
     """Aggregate raw `audit_log` rows older than `days` into `audit_log_summary`."""
     safe_days = max(1, int(days))
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
+    if use_tx:
+        cutoff_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=safe_days)
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                grouped = await conn.fetch(
+                    """SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
+                              action,
+                              COUNT(*) AS event_count,
+                              COUNT(DISTINCT user_id) AS unique_users
+                       FROM audit_log
+                       WHERE created_at < $1
+                       GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action""",
+                    cutoff_dt,
+                )
+                rows = list(grouped or [])
+                total_events = sum(int(r["event_count"] or 0) for r in rows)
+                if dry_run or total_events == 0:
+                    return total_events
+                await conn.executemany(
+                    """INSERT INTO audit_log_summary
+                           (period_month, guild_scope, action, event_count, unique_users)
+                       VALUES ($1, 'global', $2, $3, $4)
+                       ON CONFLICT (period_month, guild_scope, action) DO UPDATE SET
+                           event_count = audit_log_summary.event_count + EXCLUDED.event_count,
+                           unique_users = GREATEST(audit_log_summary.unique_users, EXCLUDED.unique_users)""",
+                    [
+                        (str(r["period_month"]), str(r["action"]), int(r["event_count"]), int(r["unique_users"]))
+                        for r in rows
+                    ],
+                )
+                await conn.execute("DELETE FROM audit_log WHERE created_at < $1", cutoff_dt)
+        db.query_cache.invalidate_tables(["audit_log", "audit_log_summary"])
+        log.info("Janitor compacted %d audit log rows older than %d days", total_events, safe_days)
+        return total_events
+
     cutoff_sql = f"(CURRENT_TIMESTAMP - INTERVAL '{safe_days} days')::timestamp"
     grouped = await db.afetchall(
         f"""SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,

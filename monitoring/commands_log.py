@@ -60,11 +60,18 @@ class CommandsLogger:
             backupCount=7,
             encoding="utf-8",
         )
-        # Raw handler — we'll write pre-formatted JSON strings
+        # Raw handler — we'll write pre-formatted JSON strings via background QueueListener
         handler.setFormatter(logging.Formatter("%(message)s"))
-        self._file_log.addHandler(handler)
+        import queue
+        self._log_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._queue_handler = logging.handlers.QueueHandler(self._log_queue)
+        self._file_log.handlers.clear()
+        self._file_log.addHandler(self._queue_handler)
+        self._listener = logging.handlers.QueueListener(self._log_queue, handler)
+        self._listener.start()
 
-        # ── In-memory counters (reset on restart) ────────────────────────────
+        # ── In-memory counters (bounded to prevent unbounded memory growth) ──
+        self._max_tracked_users = 5000
         self._cmd_counts:    Counter = Counter()       # cmd → total calls
         self._cmd_errors:    Counter = Counter()       # cmd → error calls
         self._user_counts:   Counter = Counter()       # user_id → total calls
@@ -72,6 +79,16 @@ class CommandsLogger:
         self._total_latency: defaultdict = defaultdict(float)  # cmd → total ms
 
         log.info("CommandsLogger initialised — writing to logs/commands.log")
+
+    def close(self) -> None:
+        """Stop background QueueListener cleanly during shutdown."""
+        listener = getattr(self, "_listener", None)
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+            self._listener = None
 
     # ── Public API ───────────────────────────────────────────────────────────
 
@@ -107,9 +124,11 @@ class CommandsLogger:
         }
         self._file_log.info(json.dumps(record, ensure_ascii=False))
 
-        # Update in-memory counters
+        # Update in-memory counters (prune least-active users if above cap)
         self._cmd_counts[name]  += 1
         self._user_counts[user_id] += 1
+        if len(self._user_counts) > self._max_tracked_users:
+            self._user_counts = Counter(dict(self._user_counts.most_common(self._max_tracked_users // 2)))
         self._total_latency[name]  += latency_ms
 
         if not success:

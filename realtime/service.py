@@ -102,6 +102,12 @@ async def stop_realtime() -> None:
             pass
         _task = None
 
+    try:
+        from realtime.dashboard_tracker import dashboard_tracker
+        await dashboard_tracker.stop_all()
+    except Exception as exc:
+        log.warning("Dashboard tracker stop error: %s", exc)
+
     log.info("Supabase Realtime listener stopped.")
 
 

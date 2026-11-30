@@ -570,7 +570,7 @@ class SettingsCog(commands.Cog, name="Settings"):
             compact=compact,
             include_admin=include_admin,
             color=color,
-            timeout=None,
+            timeout=600.0,
         )
 
         if query and query.strip():

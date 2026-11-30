@@ -78,6 +78,9 @@ def render_ascii_gantt(cpm_result: CPMGraphResult, max_days: int = 24) -> str:
 # 2. High-Res In-Memory PNG Gantt Chart (Pure Pillow)
 # ─────────────────────────────────────────────────────────────────────────────
 
+_MAX_GANTT_PNG_ROWS = 60
+
+
 def render_png_gantt(
     cpm_result: CPMGraphResult,
     project_name: str = "Project Gantt Chart",
@@ -85,11 +88,17 @@ def render_png_gantt(
     """
     Draw a high-resolution Gantt chart with dependency lines and critical path
     highlighting using Pure Python Pillow (PIL). Outputs to in-memory BytesIO buffer.
+    Caps rendered rows to avoid unbounded RGBA canvas allocations / OOM.
     """
     if not HAS_PILLOW or Image is None or ImageDraw is None or ImageFont is None:
         raise RuntimeError("Pillow is not installed in the environment. Please install Pillow (pip install Pillow).")
 
-    nodes = list(cpm_result.nodes.values())
+    all_nodes = list(cpm_result.nodes.values())
+    if len(all_nodes) > _MAX_GANTT_PNG_ROWS:
+        all_nodes.sort(key=lambda n: (not getattr(n, "is_critical", False), getattr(n, "es", 0.0)))
+        nodes = all_nodes[:_MAX_GANTT_PNG_ROWS]
+    else:
+        nodes = all_nodes
     node_count = max(1, len(nodes))
     total_days = max(1.0, cpm_result.total_duration_days)
 

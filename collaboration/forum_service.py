@@ -81,19 +81,24 @@ async def ensure_forum_kanban_tags(
     """
     tag_map: Dict[str, discord.ForumTag] = {}
     existing_by_name = {t.name.lower(): t for t in forum_channel.available_tags}
+    guild = getattr(forum_channel, "guild", None)
+    bot_member = getattr(guild, "me", None) if guild is not None else None
+    can_manage_channels = (
+        forum_channel.permissions_for(bot_member).manage_channels
+        if bot_member is not None and hasattr(forum_channel, "permissions_for")
+        else True
+    )
 
     for key, target_name in TAG_NAMES.items():
         matched = existing_by_name.get(target_name.lower())
         if matched:
             tag_map[key] = matched
-        else:
-            # Attempt to create tag if missing and capacity allows (max 20 tags per forum)
-            if len(forum_channel.available_tags) < 20:
-                try:
-                    new_tag = await forum_channel.create_tag(name=target_name)
-                    tag_map[key] = new_tag
-                except Exception as exc:
-                    log.warning("Could not create tag '%s' in forum %s: %s", target_name, forum_channel.id, exc)
+        elif can_manage_channels and len(forum_channel.available_tags) < 20:
+            try:
+                new_tag = await forum_channel.create_tag(name=target_name)
+                tag_map[key] = new_tag
+            except Exception as exc:
+                log.warning("Could not create tag '%s' in forum %s: %s", target_name, forum_channel.id, exc)
 
     return tag_map
 
@@ -178,9 +183,12 @@ async def sync_task_to_forum(
             if task_row.get("description"):
                 content_lines.append(f"\n**Details:**\n{task_row['description']}")
 
+            content_body = "\n".join(content_lines)
+            if len(content_body) > 2000:
+                content_body = content_body[:1997] + "..."
             result = await forum_channel.create_thread(
                 name=name_str,
-                content="\n".join(content_lines),
+                content=content_body,
                 applied_tags=applied_tags,
                 reason=f"Kanban mode: auto-create task #{task_id}",
             )

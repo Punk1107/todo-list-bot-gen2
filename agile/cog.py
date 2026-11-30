@@ -390,7 +390,9 @@ class AgileCog(commands.Cog, name="Agile"):
             await interaction.followup.send(f"❌ ไม่พบ Sprint #{sprint_id}", ephemeral=True)
             return
 
-        buf = render_burndown_chart(
+        import asyncio
+        buf = await asyncio.to_thread(
+            render_burndown_chart,
             sprint_name=data["sprint_name"],
             total_points=data["total_points"],
             ideal_burn=data["ideal_burn"],
@@ -438,7 +440,9 @@ class AgileCog(commands.Cog, name="Agile"):
             await interaction.followup.send(f"❌ ไม่พบ Sprint #{sprint_id}", ephemeral=True)
             return
 
-        buf = render_cfd_chart(
+        import asyncio
+        buf = await asyncio.to_thread(
+            render_cfd_chart,
             title=data["title"],
             dates=data["dates"],
             pending_series=data["pending_series"],
@@ -520,7 +524,9 @@ class AgileCog(commands.Cog, name="Agile"):
 
         vel_data = await viz_service.get_project_velocity_history(project_id)
         if vel_data.get("sprint_names"):
-            buf = render_velocity_chart(
+            import asyncio
+            buf = await asyncio.to_thread(
+                render_velocity_chart,
                 project_name=vel_data["project_name"],
                 sprint_names=vel_data["sprint_names"],
                 planned_points=vel_data["planned_points"],
@@ -765,13 +771,19 @@ class AgileCog(commands.Cog, name="Agile"):
             embed.description = "*ยังไม่มี Epic ในโปรเจกต์นี้ สร้างได้ด้วย `/epic create`*"
         else:
             lines = []
-            for ep in epics:
+            total_len = 0
+            for idx, ep in enumerate(epics):
                 status_ico = "🟢" if ep.status == "in_progress" else ("✅" if ep.status == "completed" else "📋")
-                lines.append(
+                line = (
                     f"{status_ico} **`#{ep.epic_id}` {ep.name}** · `{ep.progress_pct}%` "
                     f"({ep.completed_tasks}/{ep.total_tasks} Tasks · {ep.completed_points}/{ep.total_points} Pts)"
                 )
-            embed.description = "\n".join(lines)
+                if total_len + len(line) + 32 > 3950:
+                    lines.append(f"… +{len(epics) - idx} more epics")
+                    break
+                lines.append(line)
+                total_len += len(line) + 1
+            embed.description = "\n".join(lines)[:4096]
 
         await interaction.followup.send(embed=embed)
 

@@ -240,12 +240,10 @@ class TrashPaginationView(ui.View):
     async def _on_empty_bin(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         is_admin = interaction.user.guild_permissions.administrator if interaction.guild else False
-        count = 0
-        for tk in list(self.all_tasks):
-            if await service.hard_delete_trash(
-                tk.task_id, self.uid, is_guild_admin=is_admin, guild_id=self.guild_id
-            ):
-                count += 1
+        task_ids = [tk.task_id for tk in list(self.all_tasks)]
+        count = await service.bulk_hard_delete_trash(
+            task_ids, self.uid, is_guild_admin=is_admin, guild_id=self.guild_id
+        )
         self.all_tasks = []
         self.selected_task_id = None
         self.current_page = 1

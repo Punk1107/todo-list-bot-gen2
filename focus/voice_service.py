@@ -7,6 +7,7 @@ import asyncio
 from datetime import datetime
 import logging
 from typing import Any, Dict, List, Optional
+import weakref
 
 import discord
 
@@ -71,6 +72,26 @@ async def get_all_active_voice_rooms() -> List[Dict[str, Any]]:
         "SELECT * FROM voice_focus_rooms WHERE is_active = TRUE"
     )
     return [dict(r) for r in rows]
+
+
+async def start_room_from_idle(
+    channel_id: str,
+    ends_at: datetime,
+) -> bool:
+    """Atomically transition an idle voice focus room to work round 1 (prevents join race)."""
+    row = await db.fetchone(
+        """
+        UPDATE voice_focus_rooms
+        SET current_phase = 'work', current_round = 1, phase_ends_at = $2
+        WHERE channel_id = $1 AND is_active = TRUE AND current_phase = 'idle'
+        RETURNING channel_id
+        """,
+        (channel_id, ends_at),
+    )
+    if row is not None:
+        db.query_cache.invalidate_table("voice_focus_rooms")
+        return True
+    return False
 
 
 async def update_room_phase(
@@ -156,7 +177,7 @@ async def update_voice_channel_status(
     return False
 
 
-_GUILD_VOICE_LOCKS: dict[int, asyncio.Lock] = {}
+_GUILD_VOICE_LOCKS: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _get_guild_voice_lock(guild_id: int) -> asyncio.Lock:
@@ -181,15 +202,31 @@ async def play_chime_in_voice(
     # Respect user chime settings: skip chime if all human members in channel disabled chimes
     human_members = [m for m in getattr(voice_channel, "members", []) if not getattr(m, "bot", False)]
     if human_members:
+        member_ids = [str(m.id) for m in human_members]
         any_enabled = False
-        for m in human_members:
+        if getattr(db, "_pool", None) is not None:
             try:
-                if await get_user_chime_setting(str(m.id)):
-                    any_enabled = True
-                    break
+                rows = await db.fetchall(
+                    "SELECT user_id, chime_enabled FROM user_chime_settings WHERE user_id = ANY($1::text[])",
+                    (member_ids,),
+                )
+                disabled_ids = {
+                    str(r["user_id"])
+                    for r in (rows or [])
+                    if r.get("chime_enabled") is False
+                }
+                any_enabled = any(uid not in disabled_ids for uid in member_ids)
             except Exception:
                 any_enabled = True
-                break
+        else:
+            for uid in member_ids:
+                try:
+                    if await get_user_chime_setting(uid):
+                        any_enabled = True
+                        break
+                except Exception:
+                    any_enabled = True
+                    break
         if not any_enabled:
             return
 

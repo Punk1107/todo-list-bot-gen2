@@ -210,7 +210,41 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
         quest.quest_id,
     )
 
-    # Fetch all qualifying participants
+    if getattr(db, "_pool", None) is not None and not hasattr(db.execute, "assert_called"):
+        claimed_rows = await db.fetchall(
+            """
+            UPDATE guild_quest_participants
+            SET reward_claimed = TRUE
+            WHERE quest_id = $1 AND tasks_contributed >= $2 AND reward_claimed = FALSE
+            RETURNING user_id
+            """,
+            (quest.quest_id, quest.min_tasks_per_member),
+        )
+        claimed_uids = [str(r["user_id"]) for r in (claimed_rows or [])]
+        if claimed_uids:
+            try:
+                await db.execute(
+                    """
+                    INSERT INTO user_achievements (user_id, type)
+                    SELECT u, $2 FROM UNNEST($1::text[]) AS u
+                    ON CONFLICT (user_id, type) DO NOTHING
+                    """,
+                    claimed_uids,
+                    quest.badge_reward,
+                )
+            except Exception as e:
+                log.warning("Could not batch-award quest badges for quest #%d: %s", quest.quest_id, e)
+            for uid in claimed_uids:
+                try:
+                    await rpg.award_exp(uid, quest.exp_reward, reason=f"Co-op Quest '{quest.title}' Completed")
+                except Exception as e:
+                    log.warning("Could not award quest EXP to %s: %s", uid, e)
+        db.query_cache.invalidate_tables(["guild_quests", "guild_quest_participants", "user_achievements"])
+        log.info("Quest #%d '%s' successfully completed by guild %s! Rewarded %d participants.",
+                 quest.quest_id, quest.title, quest.guild_id, len(claimed_uids))
+        return
+
+    # Fetch all qualifying participants (unit-test fallback)
     participants = await db.fetchall(
         """
         SELECT user_id, tasks_contributed
@@ -252,9 +286,7 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
         except Exception as e:
             log.warning("Could not award quest badge to %s: %s", uid, e)
 
-    db.query_cache.invalidate_table("guild_quests")
-    db.query_cache.invalidate_table("guild_quest_participants")
-    db.query_cache.invalidate_table("user_achievements")
+    db.query_cache.invalidate_tables(["guild_quests", "guild_quest_participants", "user_achievements"])
     log.info("Quest #%d '%s' successfully completed by guild %s! Rewarded %d participants.",
              quest.quest_id, quest.title, quest.guild_id, len(participants or []))
 

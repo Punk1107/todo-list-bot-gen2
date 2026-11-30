@@ -176,24 +176,25 @@ class TaskCommentModal(ui.Modal):
                 t("permission_denied", self.lang), ephemeral=True
             )
             return
+        await interaction.response.defer(ephemeral=True)
         try:
             await service.add_comment(self.task_id, self.user_id, self.content.value)
             task, comments, total = await service.get_comments(
                 self.task_id, self.user_id, 0, COMMENTS_PER_PAGE
             )
         except service.InvalidComment:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("err_input_invalid", self.lang, detail=t("comment_input_label", self.lang)),
                 ephemeral=True,
             )
             return
         except service.TaskFeatureError:
-            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
             return
         view = TaskCommentsView(
             self.task_id, self.user_id, self.lang, task["task"], 0, total
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("comment_added", self.lang),
             embed=view.make_embed(comments),
             view=view,
@@ -249,13 +250,14 @@ class TaskProgressModal(ui.Modal):
             await interaction.response.send_message(t("err_input_invalid", self.lang, detail="0-100"), ephemeral=True)
             return
 
+        await interaction.response.defer(ephemeral=True)
         try:
             updated = await service.update_progress(self.task_id, self.user_id, int(value))
         except service.InvalidProgress:
-            await interaction.response.send_message(t("err_input_invalid", self.lang, detail="0-100"), ephemeral=True)
+            await interaction.followup.send(t("err_input_invalid", self.lang, detail="0-100"), ephemeral=True)
             return
         except service.TaskFeatureError:
-            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
             return
 
         refreshed = True
@@ -290,7 +292,7 @@ class TaskProgressModal(ui.Modal):
         )
         if not refreshed:
             response += "\n" + t("progress_refresh_failed", self.lang)
-        await interaction.response.send_message(response, ephemeral=True)
+        await interaction.followup.send(response, ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.error(

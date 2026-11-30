@@ -213,6 +213,95 @@ async def predict_milestone_health(milestone_id: int) -> MilestoneHealth:
     return calculate_milestone_health(milestone, start_date, now, bottlenecks)
 
 
+async def _identify_bottlenecks_batch(
+    project_id: int, milestone_ids: List[int]
+) -> dict[int, List[dict[str, Any]]]:
+    """Batch-fetch top bottleneck tasks for multiple milestones in a single query."""
+    if not milestone_ids:
+        return {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = await db.afetchall(
+        """
+        SELECT t.milestone_id, t.task_id, t.task, t.status, t.deadline,
+               COUNT(dep.task_id) AS blocked_dependents_count
+        FROM tasks t
+        LEFT JOIN project_task_dependencies d ON d.blocked_by_task_id = t.task_id
+        LEFT JOIN tasks dep
+          ON dep.task_id = d.task_id
+         AND dep.is_deleted = FALSE
+         AND dep.status NOT IN ('Completed', 'Cancelled')
+        WHERE t.project_id = $1
+          AND t.milestone_id = ANY($2::int[])
+          AND t.status NOT IN ('Completed', 'Cancelled')
+          AND COALESCE(t.is_private, FALSE) = FALSE
+          AND t.is_deleted = FALSE
+        GROUP BY t.milestone_id, t.task_id, t.task, t.status, t.deadline
+        HAVING COUNT(dep.task_id) > 0
+            OR (NULLIF(TRIM(t.deadline), '') IS NOT NULL AND t.deadline < $3)
+        ORDER BY t.milestone_id, COUNT(dep.task_id) DESC, t.deadline ASC NULLS LAST
+        """,
+        (project_id, milestone_ids, now_iso),
+    )
+    grouped: dict[int, List[dict[str, Any]]] = {}
+    for r in (rows or []):
+        mid = int(r["milestone_id"])
+        bucket = grouped.setdefault(mid, [])
+        if len(bucket) < 5:
+            bucket.append(dict(r))
+    return grouped
+
+
+async def predict_project_milestones_health(
+    project_id: int,
+    milestones: List[ProjectMilestone],
+    project_created_at: Any = None,
+) -> dict[int, MilestoneHealth]:
+    """
+    Compute health for a batch of already-loaded milestones without N+1 queries.
+    Only fetches bottleneck tasks (in 1 batched query) for AT_RISK/DELAYED milestones.
+    """
+    if not milestones:
+        return {}
+
+    now = datetime.now(timezone.utc)
+    if project_created_at is None:
+        proj_row = await db.afetchone(
+            "SELECT created_at FROM projects WHERE project_id = $1",
+            (project_id,),
+        )
+        project_created_at = proj_row.get("created_at") if proj_row else None
+
+    health_map: dict[int, MilestoneHealth] = {}
+    needs_bottlenecks: List[ProjectMilestone] = []
+    start_dates: dict[int, datetime] = {}
+
+    for m in milestones:
+        target_dt = _coerce_utc_datetime(m.target_date)
+        start_dt = (
+            _coerce_utc_datetime(project_created_at)
+            if project_created_at is not None
+            else (target_dt - timedelta(days=30))
+        )
+        start_dates[m.milestone_id] = start_dt
+        h = calculate_milestone_health(m, start_dt, now, bottlenecks=[])
+        health_map[m.milestone_id] = h
+        if h.status in (HealthStatus.AT_RISK, HealthStatus.DELAYED):
+            needs_bottlenecks.append(m)
+
+    if needs_bottlenecks:
+        bn_map = await _identify_bottlenecks_batch(
+            project_id, [m.milestone_id for m in needs_bottlenecks]
+        )
+        for m in needs_bottlenecks:
+            bns = bn_map.get(m.milestone_id, [])
+            if bns:
+                health_map[m.milestone_id] = calculate_milestone_health(
+                    m, start_dates[m.milestone_id], now, bottlenecks=bns
+                )
+
+    return health_map
+
+
 async def _identify_bottlenecks(project_id: int, milestone_id: int) -> List[dict[str, Any]]:
     """
     Identify critical bottleneck tasks that block multiple other tasks

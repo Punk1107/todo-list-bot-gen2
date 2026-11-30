@@ -965,18 +965,20 @@ class TasksCog(commands.Cog, name="Tasks"):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         tasks = await db.afetchall(
-            "SELECT * FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE ORDER BY created_at DESC", (uid,)
+            "SELECT * FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE ORDER BY created_at DESC LIMIT 2000", (uid,)
         )
         if not tasks:
-            await interaction.response.send_message(t("export_empty", lang), ephemeral=True)
+            await interaction.followup.send(t("export_empty", lang), ephemeral=True)
             return
 
+        import asyncio
         if export_format == "csv":
-            csv_bytes = build_csv_export(tasks, tz_name)
+            csv_bytes = await asyncio.to_thread(build_csv_export, tasks, tz_name)
             fname = f"tasks_{uid}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
             await db.alog_action(uid, "task_exported", detail=f"{len(tasks)} tasks (csv)")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("export_success", lang, filename=fname),
                 file=discord.File(csv_bytes, filename=fname),
                 ephemeral=True,
@@ -986,7 +988,8 @@ class TasksCog(commands.Cog, name="Tasks"):
             cats = await db.afetchall(
                 "SELECT * FROM categories WHERE owner_id IN ($1, 'system')", (uid,)
             )
-            html_bytes = history_service.build_html_export_bytes(
+            html_bytes = await asyncio.to_thread(
+                history_service.build_html_export_bytes,
                 tasks=tasks,
                 categories=cats or [],
                 user_id=uid,
@@ -995,7 +998,7 @@ class TasksCog(commands.Cog, name="Tasks"):
             )
             fname = f"tasks_report_{uid}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.html"
             await db.alog_action(uid, "task_exported", detail=f"{len(tasks)} tasks (html)")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("export_success_html", lang, filename=fname),
                 file=discord.File(html_bytes, filename=fname),
                 ephemeral=True,

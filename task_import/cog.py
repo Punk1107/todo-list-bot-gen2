@@ -37,9 +37,11 @@ class TaskImportCog(commands.Cog, name="Task Import"):
             await interaction.followup.send(t("import_file_too_large", lang), ephemeral=True)
             return
         try:
+            import asyncio
             data = await file.read()
-            tasks = parse_import_file(
-                data, file.filename, await get_user_timezone(uid), missing_deadline.value
+            tz_name = await get_user_timezone(uid)
+            tasks = await asyncio.to_thread(
+                parse_import_file, data, file.filename, tz_name, missing_deadline.value
             )
         except ImportValidationError as exc:
             await interaction.followup.send(
