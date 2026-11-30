@@ -58,9 +58,11 @@ class GamificationCog(commands.Cog, name="Gamification"):
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
+        import asyncio
         await interaction.response.defer(ephemeral=True)
         counts = await viz_service.get_user_365_day_completions(user_id)
-        buf = render_streak_heatmap(
+        buf = await asyncio.to_thread(
+            render_streak_heatmap,
             completion_counts=counts,
             title="365-Day Contribution Heatmap",
             username=interaction.user.display_name,
@@ -342,12 +344,15 @@ class GamificationCog(commands.Cog, name="Gamification"):
     async def streak_reminder_loop(self) -> None:
         try:
             rows = await db.afetchall(
-                """SELECT user_id, timezone, streak_days, streak_last_completion, vacation_until
+                """SELECT user_id, timezone, lang, streak_days, streak_last_completion, vacation_until
                    FROM users
                    WHERE notify_enabled=1 AND streak_days > 0
-                     AND streak_last_completion IS NOT NULL"""
+                     AND streak_last_completion IS NOT NULL
+                     AND (vacation_until IS NULL OR vacation_until < CURRENT_DATE - INTERVAL '1 day')
+                     AND (streak_reminder_date IS NULL OR streak_reminder_date < CURRENT_DATE - INTERVAL '1 day')"""
             )
             now = datetime.now(timezone.utc)
+            candidates: list[tuple[str, Any, Optional[str], int]] = []
             for row in rows or []:
                 try:
                     user_tz = ZoneInfo(row["timezone"] or "UTC")
@@ -369,19 +374,31 @@ class GamificationCog(commands.Cog, name="Gamification"):
                 uid_str = str(row["user_id"] or "").strip()
                 if not uid_str.isdigit():
                     continue
-                if not await service.claim_streak_reminder(uid_str, local_day):
-                    continue
-                try:
-                    uid_int = int(uid_str)
-                    user = self.bot.get_user(uid_int)
-                    if user is None:
-                        user = await self.bot.fetch_user(uid_int)
-                    lang = await get_user_lang(uid_str)
-                    await user.send(
-                        t("streak_reminder", lang, streak_days=int(row["streak_days"]))
-                    )
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                    log.warning("Could not send streak reminder to %s: %s", uid_str, exc)
+                row_lang = row.get("lang") if hasattr(row, "get") else None
+                candidates.append((uid_str, local_day, row_lang, int(row["streak_days"])))
+
+            if not candidates:
+                return
+
+            sem = asyncio.Semaphore(5)
+
+            async def _send_one(uid_str: str, local_day: Any, row_lang: Optional[str], streak_days: int) -> None:
+                async with sem:
+                    if not await service.claim_streak_reminder(uid_str, local_day):
+                        return
+                    try:
+                        uid_int = int(uid_str)
+                        user = self.bot.get_user(uid_int)
+                        if user is None:
+                            user = await self.bot.fetch_user(uid_int)
+                        lang = row_lang or await get_user_lang(uid_str)
+                        await user.send(
+                            t("streak_reminder", lang, streak_days=streak_days)
+                        )
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                        log.warning("Could not send streak reminder to %s: %s", uid_str, exc)
+
+            await asyncio.gather(*(_send_one(*c) for c in candidates), return_exceptions=True)
         except Exception as loop_exc:
             log.error("Unexpected error in streak_reminder_loop: %s", loop_exc, exc_info=True)
 

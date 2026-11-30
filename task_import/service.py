@@ -122,25 +122,26 @@ def parse_import_file(
     records = _parse_records(data, filename)
     imported: list[ImportedTask] = []
     errors: list[str] = []
-    for index, record in enumerate(records, start=2 if filename.lower().endswith(".csv") else 1):
+    for index, raw_record in enumerate(records, start=2 if filename.lower().endswith(".csv") else 1):
         try:
-            raw_name = _get(record, "task", "task_name", "name")
+            record = {_normalise_key(k): v for k, v in raw_record.items()}
+            raw_name = record.get("task") or record.get("task_name") or record.get("name") or ""
             ok, name_or_error = validator.validate_task_name(str(raw_name or ""))
             if not ok:
                 raise ValueError("Task name is required or invalid.")
-            priority_raw = str(_get(record, "priority", default="0") or "0").strip()
+            priority_raw = str(record.get("priority") if record.get("priority") is not None else "0").strip() or "0"
             if not priority_raw.isascii() or not priority_raw.isdigit() or int(priority_raw) not in range(8):
                 raise ValueError("Priority must be an integer from 0 to 7.")
-            status = str(_get(record, "status", default="Pending") or "Pending").strip()
+            status = str(record.get("status") if record.get("status") is not None else "Pending").strip() or "Pending"
             if status not in _STATUSES:
                 raise ValueError("Status must be Pending, In_Progress, Completed, or Cancelled.")
-            recurring = str(_get(record, "recurring")).strip().lower()
+            recurring = str(record.get("recurring") or "").strip().lower()
             if recurring not in _RECURRING:
                 raise ValueError("Recurring must be daily, weekly, monthly, or empty.")
-            deadline = _parse_deadline(_get(record, "deadline"), tz_name, deadline_policy)
+            deadline = _parse_deadline(record.get("deadline") or "", tz_name, deadline_policy)
             if recurring and deadline is None:
                 raise ValueError("Recurring tasks must have a deadline.")
-            description_raw = str(_get(record, "description") or "").strip()
+            description_raw = str(record.get("description") or "").strip()
             description = None
             if description_raw:
                 ok_description, description_or_error = validator.validate_description(description_raw)

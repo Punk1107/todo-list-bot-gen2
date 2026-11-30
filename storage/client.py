@@ -46,10 +46,11 @@ class SupabaseStorageClient:
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=60, sock_connect=10, sock_read=30),
                 headers={
                     "Authorization": f"Bearer {self._key}",
                     "apikey":        self._key,
-                }
+                },
             )
         return self._session
 

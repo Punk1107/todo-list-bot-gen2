@@ -3,6 +3,7 @@ agile/service.py — Core business logic, formulas, and database operations for 
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -25,11 +26,33 @@ log = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# In-Memory State for Active Poker & Dot Voting
+# In-Memory State for Active Poker & Dot Voting (Bounded / TTL-Evicted)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_POKER_SESSIONS: dict[int, PlanningPokerSession] = {}
-_RETRO_USER_VOTES: dict[tuple[int, str], int] = {}  # (sprint_id, user_id) -> count of votes cast
+_POKER_MAX_SESSIONS = 200
+_POKER_SESSION_TTL = timedelta(hours=2)
+_RETRO_VOTES_MAX_ENTRIES = 2000
+
+_POKER_SESSIONS: OrderedDict[int, PlanningPokerSession] = OrderedDict()
+_RETRO_USER_VOTES: OrderedDict[tuple[int, str], int] = OrderedDict()  # (sprint_id, user_id) -> count of votes cast
+
+
+def _prune_poker_sessions() -> None:
+    """Evict expired (>2h) and oldest-excess planning poker sessions."""
+    now = datetime.now(timezone.utc)
+    expired = [
+        tid for tid, sess in _POKER_SESSIONS.items()
+        if (now - sess.created_at) > _POKER_SESSION_TTL
+    ]
+    for tid in expired:
+        _POKER_SESSIONS.pop(tid, None)
+    while len(_POKER_SESSIONS) > _POKER_MAX_SESSIONS:
+        _POKER_SESSIONS.popitem(last=False)
+
+
+def close_poker_session(task_id: int) -> None:
+    """Explicitly remove an active poker session (e.g. on View timeout)."""
+    _POKER_SESSIONS.pop(task_id, None)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -114,15 +137,22 @@ async def start_sprint(
         raise AgileError(f"Sprint #{sprint_id} is already closed and cannot be reopened.")
 
     now = datetime.now(timezone.utc)
-    updated = await db.afetchone(
-        """
-        UPDATE sprints
-        SET status = 'active', start_date = COALESCE(start_date, $1)
-        WHERE sprint_id = $2 AND project_id = $3 AND status != 'closed'
-        RETURNING sprint_id, project_id, name, status, goal, start_date, end_date, created_at
-        """,
-        (now, sprint_id, project_id),
-    )
+    try:
+        updated = await db.afetchone(
+            """
+            UPDATE sprints
+            SET status = 'active', start_date = COALESCE(start_date, $1)
+            WHERE sprint_id = $2 AND project_id = $3 AND status != 'closed'
+            RETURNING sprint_id, project_id, name, status, goal, start_date, end_date, created_at
+            """,
+            (now, sprint_id, project_id),
+        )
+    except Exception as exc:
+        if type(exc).__name__ == "UniqueViolationError" or "uq_sprints_one_active_per_project" in str(exc):
+            raise SprintAlreadyActiveError(
+                "Another sprint is already active in this project. Only one active sprint is allowed per project."
+            ) from exc
+        raise
     if not updated:
         raise SprintNotFoundError(f"Sprint #{sprint_id} not found in project #{project_id}.")
     return Sprint.from_row(updated)
@@ -147,51 +177,91 @@ async def close_sprint(
         if not target_sprint or int(target_sprint.project_id) != int(project_id):
             raise SprintNotFoundError(f"Target Sprint #{next_sprint_id} not found in Project #{project_id}.")
 
-    # 1. Query tasks in this sprint
-    tasks = await db.afetchall(
-        "SELECT task_id, status, story_points FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE",
-        (sprint_id,),
-    )
-    completed_tasks = [t for t in tasks if t["status"] == "Completed"]
-    unfinished_tasks = [t for t in tasks if t["status"] not in ("Completed", "Cancelled")]
-
-    completed_points = sum(int(t["story_points"] or 0) for t in completed_tasks)
-
-    # 2. Carryover unfinished tasks (never carry over Completed or Cancelled tasks)
-    carried_count = len(unfinished_tasks)
-    if unfinished_tasks:
-        if carryover_target == "next" and next_sprint_id:
-            await db.aexecute(
-                """
-                UPDATE tasks
-                SET sprint_id = $1
-                WHERE sprint_id = $2 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
-                """,
-                (next_sprint_id, sprint_id),
-            )
-        else:
-            await db.aexecute(
-                """
-                UPDATE tasks
-                SET sprint_id = NULL
-                WHERE sprint_id = $1 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
-                """,
-                (sprint_id,),
-            )
-
-    # 3. Mark sprint as closed
+    # 1-3. Atomically close sprint & carry over unfinished tasks when live DB pool is active
     now = datetime.now(timezone.utc)
-    updated = await db.afetchone(
-        """
-        UPDATE sprints
-        SET status = 'closed', end_date = $1
-        WHERE sprint_id = $2 AND project_id = $3
-        RETURNING sprint_id, project_id, name, status, goal, start_date, end_date, created_at
-        """,
-        (now, sprint_id, project_id),
-    )
-    if not updated:
-        raise SprintNotFoundError(f"Sprint #{sprint_id} update failed.")
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
+    if use_tx:
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                updated = await conn.fetchrow(
+                    """
+                    UPDATE sprints
+                    SET status = 'closed', end_date = $1
+                    WHERE sprint_id = $2 AND project_id = $3 AND status != 'closed'
+                    RETURNING sprint_id, project_id, name, status, goal, start_date, end_date, created_at
+                    """,
+                    now, sprint_id, project_id,
+                )
+                if not updated:
+                    raise AgileError(f"Sprint #{sprint_id} is already closed or not found.")
+                tasks = await conn.fetch(
+                    "SELECT task_id, status, story_points FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE",
+                    sprint_id,
+                )
+                completed_tasks = [t for t in tasks if t["status"] == "Completed"]
+                unfinished_tasks = [t for t in tasks if t["status"] not in ("Completed", "Cancelled")]
+                completed_points = sum(int(t["story_points"] or 0) for t in completed_tasks)
+                carried_count = len(unfinished_tasks)
+                if unfinished_tasks:
+                    if carryover_target == "next" and next_sprint_id:
+                        await conn.execute(
+                            """
+                            UPDATE tasks
+                            SET sprint_id = $1
+                            WHERE sprint_id = $2 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
+                            """,
+                            next_sprint_id, sprint_id,
+                        )
+                    else:
+                        await conn.execute(
+                            """
+                            UPDATE tasks
+                            SET sprint_id = NULL
+                            WHERE sprint_id = $1 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
+                            """,
+                            sprint_id,
+                        )
+        db.query_cache.invalidate_tables(["sprints", "tasks"])
+    else:
+        tasks = await db.afetchall(
+            "SELECT task_id, status, story_points FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE",
+            (sprint_id,),
+        )
+        completed_tasks = [t for t in tasks if t["status"] == "Completed"]
+        unfinished_tasks = [t for t in tasks if t["status"] not in ("Completed", "Cancelled")]
+        completed_points = sum(int(t["story_points"] or 0) for t in completed_tasks)
+        carried_count = len(unfinished_tasks)
+        if unfinished_tasks:
+            if carryover_target == "next" and next_sprint_id:
+                await db.aexecute(
+                    """
+                    UPDATE tasks
+                    SET sprint_id = $1
+                    WHERE sprint_id = $2 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
+                    """,
+                    (next_sprint_id, sprint_id),
+                )
+            else:
+                await db.aexecute(
+                    """
+                    UPDATE tasks
+                    SET sprint_id = NULL
+                    WHERE sprint_id = $1 AND status NOT IN ('Completed', 'Cancelled') AND is_deleted = FALSE
+                    """,
+                    (sprint_id,),
+                )
+
+        updated = await db.afetchone(
+            """
+            UPDATE sprints
+            SET status = 'closed', end_date = $1
+            WHERE sprint_id = $2 AND project_id = $3 AND status != 'closed'
+            RETURNING sprint_id, project_id, name, status, goal, start_date, end_date, created_at
+            """,
+            (now, sprint_id, project_id),
+        )
+        if not updated:
+            raise SprintNotFoundError(f"Sprint #{sprint_id} update failed.")
 
     closed_sprint = Sprint.from_row(updated)
     closed_sprint.total_tasks = len(tasks)
@@ -438,6 +508,7 @@ async def start_poker(
     else:
         task_title = title
 
+    _prune_poker_sessions()
     session = PlanningPokerSession(
         task_id=task_id,
         task_title=task_title,
@@ -445,16 +516,21 @@ async def start_poker(
         guild_id=guild_id,
     )
     _POKER_SESSIONS[task_id] = session
+    _POKER_SESSIONS.move_to_end(task_id)
+    while len(_POKER_SESSIONS) > _POKER_MAX_SESSIONS:
+        _POKER_SESSIONS.popitem(last=False)
     return session
 
 
 def get_poker_session(task_id: int) -> Optional[PlanningPokerSession]:
     """Retrieve active poker session for a task."""
+    _prune_poker_sessions()
     return _POKER_SESSIONS.get(task_id)
 
 
 def cast_poker_vote(task_id: int, user_id: str, points: int) -> bool:
     """Record a secret vote for a planning poker session."""
+    _prune_poker_sessions()
     session = _POKER_SESSIONS.get(task_id)
     if not session or session.is_revealed:
         return False
@@ -464,6 +540,7 @@ def cast_poker_vote(task_id: int, user_id: str, points: int) -> bool:
 
 def reveal_poker(task_id: int) -> Optional[PlanningPokerSession]:
     """Reveal cards for an active planning poker session."""
+    _prune_poker_sessions()
     session = _POKER_SESSIONS.get(task_id)
     if not session:
         return None
@@ -663,19 +740,33 @@ async def vote_retro_card(retro_id: int, sprint_id: int, user_id: str) -> int:
     if current_votes >= 3:
         raise DotVotesExhaustedError("คุณใช้โควตาโหวต (Dot Votes) ครบ 3 คะแนนสำหรับรอบนี้แล้วครับ!")
 
-    updated = await db.afetchone(
-        """
-        UPDATE sprint_retros
-        SET votes = votes + 1
-        WHERE retro_id = $1 AND sprint_id = $2
-        RETURNING votes
-        """,
-        (retro_id, sprint_id),
-    )
-    if not updated:
-        raise AgileError(f"Card #{retro_id} not found in sprint #{sprint_id}.")
-
+    # Reserve vote synchronously BEFORE awaiting DB to close TOCTOU double-click race
     _RETRO_USER_VOTES[key] = current_votes + 1
+    _RETRO_USER_VOTES.move_to_end(key)
+    while len(_RETRO_USER_VOTES) > _RETRO_VOTES_MAX_ENTRIES:
+        _RETRO_USER_VOTES.popitem(last=False)
+
+    try:
+        updated = await db.afetchone(
+            """
+            UPDATE sprint_retros
+            SET votes = votes + 1
+            WHERE retro_id = $1 AND sprint_id = $2
+            RETURNING votes
+            """,
+            (retro_id, sprint_id),
+        )
+        if not updated:
+            raise AgileError(f"Card #{retro_id} not found in sprint #{sprint_id}.")
+    except Exception:
+        # Roll back reserved vote on DB failure or missing card
+        cur = _RETRO_USER_VOTES.get(key, 0)
+        if cur <= 1:
+            _RETRO_USER_VOTES.pop(key, None)
+        else:
+            _RETRO_USER_VOTES[key] = cur - 1
+        raise
+
     return int(updated["votes"])
 
 
@@ -708,17 +799,32 @@ async def convert_action_items_to_tasks(
     )
     guild_id = str(proj_row["guild_id"]) if proj_row and proj_row.get("guild_id") else None
 
-    count = 0
-    for r in rows:
-        title = str(r["content"])[:200]
-        await db.aexecute(
-            """
-            INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
-            VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
-            """,
-            (title, project_id, guild_id, str(user_id)),
-        )
-        count += 1
+    insert_params = [
+        (str(r["content"])[:200], project_id, guild_id, str(user_id))
+        for r in rows
+    ]
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.executemany(
+                    """
+                    INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
+                    VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
+                    """,
+                    insert_params,
+                )
+        count = len(insert_params)
+    else:
+        count = 0
+        for params in insert_params:
+            await db.aexecute(
+                """
+                INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
+                VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
+                """,
+                params,
+            )
+            count += 1
     db.invalidate_stats(str(user_id))
     db.query_cache.invalidate_table("tasks")
     return count

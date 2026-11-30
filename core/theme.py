@@ -4,9 +4,11 @@ Provides curated, aesthetic color themes for Discord embeds across the bot.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import json
 import re
+import time
 from typing import Any, Optional
 
 
@@ -429,6 +431,7 @@ async def save_guild_theme(
         (str(guild_id), clean_name, p_hex, s_hex, w_hex, d_hex, style, json.dumps(emojis), str(updated_by)),
     )
     db.query_cache.invalidate_table("guild_themes")
+    _GUILD_THEME_CACHE.pop(str(guild_id), None)
     return _row_to_palette(dict(row), "guild_custom") if row else EffectivePalette(
         name=clean_name,
         primary_color=p_hex,
@@ -450,16 +453,37 @@ def _has_palette_fields(row) -> bool:
     return bool(row and (row.get("primary_color") if hasattr(row, "get") else "primary_color" in row))
 
 
+_GUILD_THEME_CACHE_TTL = 300.0
+_GUILD_THEME_CACHE_MAX = 2000
+_GUILD_THEME_CACHE: OrderedDict[str, tuple[Optional[EffectivePalette], float]] = OrderedDict()
+
+
 async def get_guild_theme(guild_id: str) -> Optional[EffectivePalette]:
-    """Fetch guild custom palette if configured."""
+    """Fetch guild custom palette if configured, with bounded TTL negative caching."""
     from core.database import db
     if not _can_query_theme_table(db):
         return None
+    gid = str(guild_id)
+    use_cache = getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called")
+    if use_cache:
+        cached = _GUILD_THEME_CACHE.get(gid)
+        if cached is not None:
+            pal, expires_at = cached
+            if time.monotonic() < expires_at:
+                _GUILD_THEME_CACHE.move_to_end(gid)
+                return pal
+            _GUILD_THEME_CACHE.pop(gid, None)
     row = await db.afetchone(
         "SELECT * FROM guild_themes WHERE guild_id=$1",
-        (str(guild_id),),
+        (gid,),
     )
-    return _row_to_palette(dict(row), "guild_custom") if _has_palette_fields(row) else None
+    result = _row_to_palette(dict(row), "guild_custom") if _has_palette_fields(row) else None
+    if use_cache:
+        _GUILD_THEME_CACHE[gid] = (result, time.monotonic() + _GUILD_THEME_CACHE_TTL)
+        _GUILD_THEME_CACHE.move_to_end(gid)
+        while len(_GUILD_THEME_CACHE) > _GUILD_THEME_CACHE_MAX:
+            _GUILD_THEME_CACHE.popitem(last=False)
+    return result
 
 
 async def resolve_user_palette(

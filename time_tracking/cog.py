@@ -3,6 +3,7 @@ time_tracking/cog.py — Discord Slash Commands for Time Tracking, Timers, Capac
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -405,6 +406,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             await interaction.response.send_message("❌ This command can only be used in a server.", ephemeral=True)
             return
 
+        await interaction.response.defer()
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         guild_id = str(interaction.guild.id)
@@ -415,16 +417,16 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             try:
                 project = await collab_service.get_project(project_id, guild_id)
             except collab_service.ProjectNotFound:
-                await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+                await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
                 return
             is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
             if not is_admin and project.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
-                    await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                     return
             rows = await db.fetchall(
-                "SELECT user_id FROM project_members WHERE project_id = $1",
+                "SELECT user_id FROM project_members WHERE project_id = $1 LIMIT 50",
                 (project_id,),
             )
             target_uids = [str(r["user_id"]) for r in rows]
@@ -445,14 +447,17 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             if uid not in target_uids:
                 target_uids.insert(0, uid)
 
-        metrics_list = []
-        for u in target_uids:
-            m = await service.calculate_member_workload_capacity(guild_id, u)
-            metrics_list.append(m)
+        cap_sem = asyncio.Semaphore(5)
+
+        async def _calc_one(u: str):
+            async with cap_sem:
+                return await service.calculate_member_workload_capacity(guild_id, u)
+
+        metrics_list = list(await asyncio.gather(*(_calc_one(u) for u in target_uids)))
 
         scope_title = f"Project #{project_id}" if project_id else (f"Member: {member.display_name}" if member else interaction.guild.name)
         embed = build_capacity_embed(metrics_list, scope_title=scope_title, lang=lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @workload_group.command(
         name="assign",

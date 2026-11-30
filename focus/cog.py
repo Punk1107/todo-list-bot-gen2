@@ -37,12 +37,37 @@ class FocusCog(commands.Cog, name="Focus"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._last_room_status: dict[str, Optional[str]] = {}
+        self._bound_voice_channels: Optional[set[str]] = None
+        self._bg_tasks: set[asyncio.Task] = set()
         self.session_loop.start()
         self.voice_room_loop.start()
 
     def cog_unload(self) -> None:
         self.session_loop.cancel()
         self.voice_room_loop.cancel()
+        for task in list(self._bg_tasks):
+            if not task.done():
+                task.cancel()
+        self._bg_tasks.clear()
+
+    def _spawn_bg(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    async def _update_room_status_if_changed(
+        self,
+        channel: discord.VoiceChannel,
+        status_text: Optional[str],
+    ) -> None:
+        cid = str(channel.id)
+        if cid in self._last_room_status and self._last_room_status[cid] == status_text:
+            return
+        ok = await voice_service.update_voice_channel_status(channel, status_text)
+        if ok or status_text is None:
+            self._last_room_status[cid] = status_text
 
     @focus.command(name="start", description="Start a Pomodoro timer for a task")
     @app_commands.describe(task_id="Pending task to focus on")
@@ -193,7 +218,8 @@ class FocusCog(commands.Cog, name="Focus"):
             due = await db.afetchall(
                 """SELECT session_id FROM focus_sessions
                    WHERE status='active'
-                     AND (phase_ends_at <= $1 OR notification_pending=TRUE)""",
+                     AND (phase_ends_at <= $1 OR notification_pending=TRUE)
+                   LIMIT 100""",
                 (now,),
             )
             for due_row in due or []:
@@ -292,11 +318,13 @@ class FocusCog(commands.Cog, name="Focus"):
             log.warning("Focus notification recipient not found: user=%s session=%d", user_id, session_id)
             await self._clear_pending_notice(session_id)
         except discord.HTTPException as exc:
-            log.warning("Focus notification failed for user=%s session=%d: %s", user_id, session_id, exc)
-            await self._clear_pending_notice(session_id)
+            if exc.status in (429, 500, 502, 503, 504):
+                log.warning("Transient Discord HTTP %s delivering focus notice session=%d; will retry", exc.status, session_id)
+            else:
+                log.warning("Focus notification failed for user=%s session=%d: %s", user_id, session_id, exc)
+                await self._clear_pending_notice(session_id)
         except Exception:
             log.exception("Unexpected focus notification failure for session=%d", session_id)
-            await self._clear_pending_notice(session_id)
         else:
             await self._clear_pending_notice(session_id)
 
@@ -344,6 +372,9 @@ class FocusCog(commands.Cog, name="Focus"):
         cid = str(channel.id)
 
         await voice_service.bind_voice_room(guild_id, cid, uid, wm, bm)
+        if self._bound_voice_channels is not None:
+            self._bound_voice_channels.add(cid)
+        self._last_room_status.pop(cid, None)
         await interaction.response.send_message(
             t("focus_voice_bound", lang, channel=channel.mention, work=wm, rest=bm),
             ephemeral=False,
@@ -368,6 +399,9 @@ class FocusCog(commands.Cog, name="Focus"):
         cid = str(channel.id)
         ok = await voice_service.unbind_voice_room(cid)
         if ok:
+            if self._bound_voice_channels is not None:
+                self._bound_voice_channels.discard(cid)
+            self._last_room_status.pop(cid, None)
             await voice_service.update_voice_channel_status(channel, None)
             await interaction.response.send_message(
                 t("focus_voice_unbound", lang, channel=channel.mention),
@@ -437,32 +471,37 @@ class FocusCog(commands.Cog, name="Focus"):
         if member.bot:
             return
 
-        now = datetime.now(timezone.utc)
-        # Check channel joined
-        if after.channel and after.channel != before.channel:
-            cid = str(after.channel.id)
-            room = await voice_service.get_voice_room(cid)
-            if room and room["current_phase"] == "idle":
-                # Start Work Phase
-                wm = room["work_minutes"]
-                ends_at = now + timedelta(minutes=wm)
-                await voice_service.update_room_phase(cid, "work", 1, ends_at)
-                await voice_service.update_voice_channel_status(
-                    after.channel, f"🍅 Focus Round 1 (เหลืออีก {wm} นาที)"
-                )
-                if room.get("chime_enabled", True):
-                    asyncio.create_task(voice_service.play_chime_in_voice(after.channel, "work"))
+        try:
+            now = datetime.now(timezone.utc)
+            # Check channel joined
+            if after.channel and after.channel != before.channel:
+                cid = str(after.channel.id)
+                if self._bound_voice_channels is None or cid in self._bound_voice_channels:
+                    room = await voice_service.get_voice_room(cid)
+                    if room and room["current_phase"] == "idle":
+                        # Atomic idle -> work transition prevents duplicate chimes on concurrent joins
+                        wm = room["work_minutes"]
+                        ends_at = now + timedelta(minutes=wm)
+                        started = await voice_service.start_room_from_idle(cid, ends_at)
+                        if started:
+                            await self._update_room_status_if_changed(
+                                after.channel, f"🍅 Focus Round 1 (เหลืออีก {wm} นาที)"
+                            )
+                            if room.get("chime_enabled", True):
+                                self._spawn_bg(voice_service.play_chime_in_voice(after.channel, "work"))
 
-        # Check channel left
-        if before.channel and before.channel != after.channel:
-            cid = str(before.channel.id)
-            room = await voice_service.get_voice_room(cid)
-            if room:
-                non_bot_count = len([m for m in before.channel.members if not m.bot])
-                if non_bot_count == 0:
-                    # Reset to idle
-                    await voice_service.reset_room_to_idle(cid)
-                    await voice_service.update_voice_channel_status(before.channel, None)
+            # Check channel left
+            if before.channel and before.channel != after.channel:
+                cid = str(before.channel.id)
+                if self._bound_voice_channels is None or cid in self._bound_voice_channels:
+                    room = await voice_service.get_voice_room(cid)
+                    if room:
+                        non_bot_count = len([m for m in before.channel.members if not m.bot])
+                        if non_bot_count == 0:
+                            await voice_service.reset_room_to_idle(cid)
+                            await self._update_room_status_if_changed(before.channel, None)
+        except Exception as exc:
+            log.error("Error in FocusCog.on_voice_state_update: %s", exc, exc_info=True)
 
     @tasks.loop(seconds=20)
     async def voice_room_loop(self) -> None:
@@ -470,6 +509,11 @@ class FocusCog(commands.Cog, name="Focus"):
         try:
             now = datetime.now(timezone.utc)
             rooms = await voice_service.get_all_active_voice_rooms()
+            self._bound_voice_channels = {
+                str(r.get("channel_id") or "").strip()
+                for r in (rooms or [])
+                if str(r.get("channel_id") or "").strip()
+            }
         except Exception as exc:
             log.error("Unexpected error fetching active voice rooms: %s", exc, exc_info=True)
             return
@@ -488,7 +532,7 @@ class FocusCog(commands.Cog, name="Focus"):
                 non_bot_count = len([m for m in channel.members if not m.bot])
                 if non_bot_count == 0:
                     await voice_service.reset_room_to_idle(cid)
-                    await voice_service.update_voice_channel_status(channel, None)
+                    await self._update_room_status_if_changed(channel, None)
                     continue
 
                 ends_at = r.get("phase_ends_at")
@@ -506,26 +550,28 @@ class FocusCog(commands.Cog, name="Focus"):
                         bm = r["break_minutes"]
                         next_ends = now + timedelta(minutes=bm)
                         await voice_service.update_room_phase(cid, "break", r["current_round"], next_ends)
-                        await voice_service.update_voice_channel_status(channel, f"☕ Break Time ({bm} นาที)")
+                        await self._update_room_status_if_changed(channel, f"☕ Break Time ({bm} นาที)")
                         if r.get("chime_enabled", True):
-                            asyncio.create_task(voice_service.play_chime_in_voice(channel, "break"))
+                            self._spawn_bg(voice_service.play_chime_in_voice(channel, "break"))
                     else:
                         # Transition to next Work Round
                         next_round = r["current_round"] + 1
                         wm = r["work_minutes"]
                         next_ends = now + timedelta(minutes=wm)
                         await voice_service.update_room_phase(cid, "work", next_round, next_ends)
-                        await voice_service.update_voice_channel_status(channel, f"🍅 Focus Round {next_round} (เหลืออีก {wm} นาที)")
+                        await self._update_room_status_if_changed(
+                            channel, f"🍅 Focus Round {next_round} (เหลืออีก {wm} นาที)"
+                        )
                         if r.get("chime_enabled", True):
-                            asyncio.create_task(voice_service.play_chime_in_voice(channel, "work"))
+                            self._spawn_bg(voice_service.play_chime_in_voice(channel, "work"))
                 else:
-                    # Update remaining minutes
+                    # Update remaining minutes only when minute text actually changes
                     rem_mins = max(1, int((ends_at - now).total_seconds() // 60))
                     if phase == "work":
                         status_str = f"🍅 Focus Round {r['current_round']} (เหลืออีก {rem_mins} นาที)"
                     else:
                         status_str = f"☕ Break Time (เหลืออีก {rem_mins} นาที)"
-                    await voice_service.update_voice_channel_status(channel, status_str)
+                    await self._update_room_status_if_changed(channel, status_str)
             except Exception as room_exc:
                 log.error("Error advancing voice focus room %s: %s", r.get("channel_id"), room_exc, exc_info=True)
 

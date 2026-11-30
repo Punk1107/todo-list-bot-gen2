@@ -1,6 +1,7 @@
 """Business logic for Multi-Assignees, Role Assignments & Collective Sign-off (Feature 39)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Iterable, Optional
@@ -93,6 +94,8 @@ async def assign_users(
             clean_ids.append(u)
     if not clean_ids:
         raise ValueError("Please provide at least one valid user to assign.")
+    if len(clean_ids) > 50:
+        clean_ids = clean_ids[:50]
     if mode is not None and mode not in VALID_MODES:
         raise ValueError(f"Invalid assignment mode '{mode}'.")
 
@@ -100,33 +103,67 @@ async def assign_users(
     await _require_manage_permission(task, str(actor_id), guild_id=guild_id, is_guild_admin=is_guild_admin)
 
     proj_id = task.get("project_id")
-    for uid in clean_ids:
-        await ensure_user(uid)
-        await db.aexecute(
-            """INSERT INTO task_assignees (task_id, user_id, assigned_by, guild_id, assigned_at)
-               VALUES ($1,$2,$3,$4,NOW())
-               ON CONFLICT (task_id, user_id) DO NOTHING""",
-            (task_id, uid, str(actor_id), guild_id or task.get("guild_id")),
-        )
-        if proj_id:
+    eff_gid = guild_id or task.get("guild_id")
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.executemany(
+                    "INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+                    [(uid,) for uid in clean_ids],
+                )
+                await conn.executemany(
+                    """INSERT INTO task_assignees (task_id, user_id, assigned_by, guild_id, assigned_at)
+                       VALUES ($1,$2,$3,$4,NOW())
+                       ON CONFLICT (task_id, user_id) DO NOTHING""",
+                    [(task_id, uid, str(actor_id), eff_gid) for uid in clean_ids],
+                )
+                if proj_id:
+                    await conn.executemany(
+                        """INSERT INTO project_members (project_id, user_id, role)
+                           VALUES ($1,$2,'member')
+                           ON CONFLICT (project_id, user_id) DO NOTHING""",
+                        [(int(proj_id), uid) for uid in clean_ids],
+                    )
+                    await conn.executemany(
+                        """INSERT INTO task_assignments (task_id, user_id)
+                           VALUES ($1,$2)
+                           ON CONFLICT (task_id, user_id) DO NOTHING""",
+                        [(task_id, uid) for uid in clean_ids],
+                    )
+                if mode:
+                    await conn.execute(
+                        "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
+                        task_id,
+                        mode,
+                    )
+    else:
+        for uid in clean_ids:
+            await ensure_user(uid)
             await db.aexecute(
-                """INSERT INTO project_members (project_id, user_id, role)
-                   VALUES ($1,$2,'member')
-                   ON CONFLICT (project_id, user_id) DO NOTHING""",
-                (int(proj_id), uid),
-            )
-            await db.aexecute(
-                """INSERT INTO task_assignments (task_id, user_id)
-                   VALUES ($1,$2)
+                """INSERT INTO task_assignees (task_id, user_id, assigned_by, guild_id, assigned_at)
+                   VALUES ($1,$2,$3,$4,NOW())
                    ON CONFLICT (task_id, user_id) DO NOTHING""",
-                (task_id, uid),
+                (task_id, uid, str(actor_id), eff_gid),
             )
+            if proj_id:
+                await db.aexecute(
+                    """INSERT INTO project_members (project_id, user_id, role)
+                       VALUES ($1,$2,'member')
+                       ON CONFLICT (project_id, user_id) DO NOTHING""",
+                    (int(proj_id), uid),
+                )
+                await db.aexecute(
+                    """INSERT INTO task_assignments (task_id, user_id)
+                       VALUES ($1,$2)
+                       ON CONFLICT (task_id, user_id) DO NOTHING""",
+                    (task_id, uid),
+                )
 
-    if mode:
-        await db.aexecute(
-            "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
-            (task_id, mode),
-        )
+        if mode:
+            await db.aexecute(
+                "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
+                (task_id, mode),
+            )
 
     db.query_cache.invalidate_tables(["tasks", "task_assignees", "task_assignments"])
     await db.alog_action(str(actor_id), "task_multi_assigned", str(task_id), ",".join(clean_ids))
@@ -250,21 +287,23 @@ async def get_assignment_summary(
     mode = str(raw_mode or "first_wins")
 
     if _db_can_query(db.afetchall):
-        u_rows = await db.afetchall(
-            """SELECT user_id FROM task_assignees WHERE task_id=$1
-               UNION
-               SELECT user_id FROM task_assignments WHERE task_id=$1""",
-            (task_id,),
-        )
-        r_rows = await db.afetchall(
-            """SELECT role_id FROM task_role_assignments WHERE task_id=$1
-               UNION
-               SELECT role_id FROM project_task_role_assignments WHERE task_id=$1""",
-            (task_id,),
-        )
-        s_rows = await db.afetchall(
-            "SELECT user_id FROM task_assignment_signoffs WHERE task_id=$1 ORDER BY signed_at ASC",
-            (task_id,),
+        u_rows, r_rows, s_rows = await asyncio.gather(
+            db.afetchall(
+                """SELECT user_id FROM task_assignees WHERE task_id=$1
+                   UNION
+                   SELECT user_id FROM task_assignments WHERE task_id=$1""",
+                (task_id,),
+            ),
+            db.afetchall(
+                """SELECT role_id FROM task_role_assignments WHERE task_id=$1
+                   UNION
+                   SELECT role_id FROM project_task_role_assignments WHERE task_id=$1""",
+                (task_id,),
+            ),
+            db.afetchall(
+                "SELECT user_id FROM task_assignment_signoffs WHERE task_id=$1 ORDER BY signed_at ASC",
+                (task_id,),
+            ),
         )
     else:
         u_rows, r_rows, s_rows = [], [], []

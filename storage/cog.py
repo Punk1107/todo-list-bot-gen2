@@ -116,10 +116,10 @@ class StorageCog(commands.Cog, name="Storage"):
         task_id: int,
         file: discord.Attachment,
     ) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer(ephemeral=True)
 
         # Verify task exists and user has write access to it
         task_row = await self._resolve_authorized_task(
@@ -205,9 +205,9 @@ class StorageCog(commands.Cog, name="Storage"):
         interaction: discord.Interaction,
         task_id: int,
     ) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await interaction.response.defer(ephemeral=True)
 
         # Verify task exists and user has read access to it
         task_row = await self._resolve_authorized_task(

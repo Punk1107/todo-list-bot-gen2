@@ -7,9 +7,11 @@ Reaction Triggers:
 """
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
 import logging
 import re
+from typing import Optional
 
 import discord
 from discord.ext import commands
@@ -30,6 +32,15 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    def _get_cached_message(self, message_id: int) -> Optional[discord.Message]:
+        cached = getattr(self.bot, "cached_messages", None)
+        if not isinstance(cached, (list, tuple, deque)):
+            return None
+        for m in cached:
+            if getattr(m, "id", None) == message_id:
+                return m
+        return None
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -59,18 +70,26 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         user_id: str,
     ) -> None:
         """Extract message text and create private task with source jump URL."""
-        channel = self.bot.get_channel(payload.channel_id)
-        if not channel or not isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
-            try:
-                channel = await self.bot.fetch_channel(payload.channel_id)  # type: ignore[assignment]
-            except Exception:
-                return
+        from core.security import rate_limiter, validator
 
-        try:
-            message: discord.Message = await channel.fetch_message(payload.message_id)  # type: ignore[union-attr]
-        except Exception as exc:
-            log.debug("Could not fetch message %s for reaction capture: %s", payload.message_id, exc)
+        if rate_limiter.check_command(user_id):
+            log.debug("Reaction capture rate-limited for user %s", user_id)
             return
+
+        message: discord.Message | None = self._get_cached_message(payload.message_id)
+        if message is None:
+            channel = self.bot.get_channel(payload.channel_id)
+            if not channel or not isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
+                try:
+                    channel = await self.bot.fetch_channel(payload.channel_id)  # type: ignore[assignment]
+                except Exception:
+                    return
+
+            try:
+                message = await channel.fetch_message(payload.message_id)  # type: ignore[union-attr]
+            except Exception as exc:
+                log.debug("Could not fetch message %s for reaction capture: %s", payload.message_id, exc)
+                return
 
         # Extract task title from message text or attachments
         task_text = message.clean_content.strip() if message.clean_content else ""
@@ -82,8 +101,6 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
 
         lang = await get_user_lang(user_id)
         await ensure_user(user_id, lang)
-
-        from core.security import validator
 
         # Truncate and sanitize title for DB column, full text in description
         title = validator.sanitize(task_text, max_length=120) or "Captured Task"
@@ -121,6 +138,8 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
                     await message.add_reaction("👀")
                 except Exception:
                     pass
+            except discord.HTTPException as exc:
+                log.debug("Could not send reaction capture DM to %s: %s", user_id, exc)
 
     async def _handle_quick_complete(
         self,
@@ -128,20 +147,30 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         user_id: str,
     ) -> None:
         """Mark task completed when user reacts ✅ on a bot task notification."""
-        channel = self.bot.get_channel(payload.channel_id)
-        if not channel or not hasattr(channel, "fetch_message"):
+        if not self.bot.user:
+            return
+
+        # Fast short-circuit BEFORE any REST fetch_message: ignore non-bot messages
+        msg_author_id = getattr(payload, "message_author_id", None)
+        if isinstance(msg_author_id, int) and msg_author_id != self.bot.user.id:
+            return
+
+        message: discord.Message | None = self._get_cached_message(payload.message_id)
+        if message is None:
+            channel = self.bot.get_channel(payload.channel_id)
+            if not channel or not hasattr(channel, "fetch_message"):
+                try:
+                    channel = await self.bot.fetch_channel(payload.channel_id)  # type: ignore[assignment]
+                except Exception:
+                    return
+
             try:
-                channel = await self.bot.fetch_channel(payload.channel_id)  # type: ignore[assignment]
+                message = await channel.fetch_message(payload.message_id)  # type: ignore[union-attr]
             except Exception:
                 return
 
-        try:
-            message: discord.Message = await channel.fetch_message(payload.message_id)  # type: ignore[union-attr]
-        except Exception:
-            return
-
         # Must be sent by bot and contain task embeds
-        if not self.bot.user or message.author.id != self.bot.user.id or not message.embeds:
+        if message.author.id != self.bot.user.id or not message.embeds:
             return
 
         embed = message.embeds[0]

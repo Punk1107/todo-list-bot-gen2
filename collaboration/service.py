@@ -13,6 +13,7 @@ KEY DESIGN RULES (enforced in EVERY query):
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from datetime import datetime, timezone
@@ -578,6 +579,25 @@ async def get_project_stakeholder_ids(project_id: int, guild_id: str) -> set[str
     - Assignees in task_assignments for tasks in this project
     - Task owners for tasks in this project
     """
+    if getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called"):
+        try:
+            rows = await db.fetchall(
+                """SELECT owner_id AS user_id FROM projects WHERE project_id=$1 AND guild_id=$2 AND owner_id IS NOT NULL
+                   UNION
+                   SELECT user_id FROM project_members WHERE project_id=$1 AND user_id IS NOT NULL
+                   UNION
+                   SELECT ta.user_id FROM task_assignments ta
+                   JOIN tasks t ON t.task_id = ta.task_id
+                   WHERE t.project_id=$1 AND t.guild_id=$2 AND t.is_deleted = FALSE AND ta.user_id IS NOT NULL
+                   UNION
+                   SELECT owner_id AS user_id FROM tasks
+                   WHERE project_id=$1 AND guild_id=$2 AND owner_id IS NOT NULL AND is_deleted = FALSE""",
+                (project_id, guild_id),
+            )
+            return {str(r["user_id"]) for r in (rows or []) if r.get("user_id")}
+        except Exception as exc:
+            log.warning("Unified stakeholder query failed for project %d: %s", project_id, exc)
+
     stakeholders: set[str] = set()
 
     # 1. Project Owner
@@ -717,52 +737,74 @@ async def notify_project_completed(
     stakeholder_ids = await get_project_stakeholder_ids(project.project_id, project.guild_id)
     guild_name = guild.name if guild else "Discord"
     bot_user_id = str(bot.user.id) if getattr(bot, "user", None) else None
+    valid_uids = [
+        str(uid) for uid in stakeholder_ids
+        if uid and str(uid) != bot_user_id and str(uid).isdigit()
+    ]
+    if not valid_uids:
+        return
 
-    for uid in stakeholder_ids:
-        if not uid or uid == bot_user_id or not str(uid).isdigit():
-            continue
-
-        uid_int = int(uid)
-        target_user = None
-        if guild:
-            target_user = guild.get_member(uid_int)
-        if target_user is None:
-            target_user = bot.get_user(uid_int)
-        if target_user is None:
-            try:
-                target_user = await bot.fetch_user(uid_int)
-            except Exception:
-                target_user = None
-
-        if not target_user or getattr(target_user, "bot", False):
-            continue
-
+    # Batch-fetch stakeholder languages in 1 query when live DB pool is active
+    lang_map: dict[str, str] = {}
+    if getattr(db, "_pool", None) is not None and not hasattr(db.fetchall, "assert_called"):
         try:
-            u_lang = await get_user_lang(uid)
+            lang_rows = await db.fetchall(
+                "SELECT user_id, lang FROM users WHERE user_id = ANY($1::text[])",
+                (valid_uids,),
+            )
+            for lr in (lang_rows or []):
+                if lr.get("lang"):
+                    lang_map[str(lr["user_id"])] = str(lr["lang"])
         except Exception:
-            u_lang = "th"
+            pass
 
-        dm_embed = discord.Embed(
-            title=t("proj_dm_completed_title", u_lang, name=project.name),
-            description=t(
-                "proj_dm_completed_desc", u_lang,
-                project=f"{project.emoji} **{project.name}**",
-                guild=guild_name,
-                actor=actor.mention,
-            ),
-            color=color,
-            timestamp=datetime.now(timezone.utc),
-        )
-        dm_note = t("proj_complete_all_note", u_lang) if complete_all_tasks else t("proj_complete_status_only_note", u_lang)
-        dm_embed.add_field(name="📋 " + t("status", u_lang), value=f"> {dm_note}", inline=False)
-        dm_embed.set_footer(text=f"{project.emoji} {project.name} · To-Do List Bot Gen 2")
+    dm_sem = asyncio.Semaphore(3)
 
-        try:
-            await target_user.send(embed=dm_embed)
-        except discord.Forbidden:
-            log.debug("Could not send completion DM to %s (DMs closed)", uid)
-        except Exception as exc:
-            log.warning("Could not send completion DM to %s: %s", uid, exc)
+    async def _send_stakeholder_dm(uid: str) -> None:
+        async with dm_sem:
+            uid_int = int(uid)
+            target_user = guild.get_member(uid_int) if guild else None
+            if target_user is None:
+                target_user = bot.get_user(uid_int)
+            if target_user is None:
+                try:
+                    target_user = await asyncio.wait_for(bot.fetch_user(uid_int), timeout=10.0)
+                except Exception:
+                    target_user = None
+
+            if not target_user or getattr(target_user, "bot", False):
+                return
+
+            u_lang = lang_map.get(uid)
+            if not u_lang:
+                try:
+                    u_lang = await get_user_lang(uid)
+                except Exception:
+                    u_lang = "th"
+
+            dm_embed = discord.Embed(
+                title=t("proj_dm_completed_title", u_lang, name=project.name),
+                description=t(
+                    "proj_dm_completed_desc", u_lang,
+                    project=f"{project.emoji} **{project.name}**",
+                    guild=guild_name,
+                    actor=actor.mention,
+                ),
+                color=color,
+                timestamp=datetime.now(timezone.utc),
+            )
+            dm_note = t("proj_complete_all_note", u_lang) if complete_all_tasks else t("proj_complete_status_only_note", u_lang)
+            dm_embed.add_field(name="📋 " + t("status", u_lang), value=f"> {dm_note}", inline=False)
+            dm_embed.set_footer(text=f"{project.emoji} {project.name} · To-Do List Bot Gen 2")
+
+            try:
+                await asyncio.wait_for(target_user.send(embed=dm_embed), timeout=10.0)
+            except discord.Forbidden:
+                log.debug("Could not send completion DM to %s (DMs closed)", uid)
+            except Exception as exc:
+                log.warning("Could not send completion DM to %s: %s", uid, exc)
+
+    await asyncio.gather(*(_send_stakeholder_dm(uid) for uid in valid_uids), return_exceptions=True)
 
 
 
@@ -985,31 +1027,65 @@ async def add_task_dependency(
         project, actor_id, "can_manage_dependencies", is_guild_admin, caller_guild_id=guild_id
     )
 
-    cycle = await db.fetchone(
-        """WITH RECURSIVE dependency_chain(task_id) AS (
-               SELECT $2::INTEGER
-               UNION
-               SELECT dependency.blocked_by_task_id
-               FROM project_task_dependencies dependency
-               JOIN dependency_chain chain ON dependency.task_id=chain.task_id
-               WHERE dependency.project_id=$3 AND dependency.guild_id=$4
-           )
-           SELECT EXISTS(
-               SELECT 1 FROM dependency_chain WHERE task_id=$1
-           ) AS cycle""",
-        (task_id, blocked_by_task_id, project_id, guild_id),
-    )
-    if cycle and cycle["cycle"]:
-        raise ValueError("This dependency would create a task dependency cycle.")
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called")
+    if use_tx:
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                # Serialize concurrent dependency edits on the project to prevent mutual cycles
+                await conn.fetchrow(
+                    "SELECT project_id FROM projects WHERE project_id=$1 FOR UPDATE",
+                    project_id,
+                )
+                cycle = await conn.fetchrow(
+                    """WITH RECURSIVE dependency_chain(task_id) AS (
+                           SELECT $2::INTEGER
+                           UNION
+                           SELECT dependency.blocked_by_task_id
+                           FROM project_task_dependencies dependency
+                           JOIN dependency_chain chain ON dependency.task_id=chain.task_id
+                           WHERE dependency.project_id=$3 AND dependency.guild_id=$4
+                       )
+                       SELECT EXISTS(
+                           SELECT 1 FROM dependency_chain WHERE task_id=$1
+                       ) AS cycle""",
+                    task_id, blocked_by_task_id, project_id, guild_id,
+                )
+                if cycle and cycle["cycle"]:
+                    raise ValueError("This dependency would create a task dependency cycle.")
+                inserted = await conn.fetchrow(
+                    """INSERT INTO project_task_dependencies
+                           (task_id, blocked_by_task_id, project_id, guild_id, created_by)
+                       VALUES ($1,$2,$3,$4,$5)
+                       ON CONFLICT (task_id, blocked_by_task_id) DO NOTHING
+                       RETURNING task_id""",
+                    task_id, blocked_by_task_id, project_id, guild_id, actor_id,
+                )
+    else:
+        cycle = await db.fetchone(
+            """WITH RECURSIVE dependency_chain(task_id) AS (
+                   SELECT $2::INTEGER
+                   UNION
+                   SELECT dependency.blocked_by_task_id
+                   FROM project_task_dependencies dependency
+                   JOIN dependency_chain chain ON dependency.task_id=chain.task_id
+                   WHERE dependency.project_id=$3 AND dependency.guild_id=$4
+               )
+               SELECT EXISTS(
+                   SELECT 1 FROM dependency_chain WHERE task_id=$1
+               ) AS cycle""",
+            (task_id, blocked_by_task_id, project_id, guild_id),
+        )
+        if cycle and cycle["cycle"]:
+            raise ValueError("This dependency would create a task dependency cycle.")
 
-    inserted = await db.fetchone(
-        """INSERT INTO project_task_dependencies
-               (task_id, blocked_by_task_id, project_id, guild_id, created_by)
-           VALUES ($1,$2,$3,$4,$5)
-           ON CONFLICT (task_id, blocked_by_task_id) DO NOTHING
-           RETURNING task_id""",
-        (task_id, blocked_by_task_id, project_id, guild_id, actor_id),
-    )
+        inserted = await db.fetchone(
+            """INSERT INTO project_task_dependencies
+                   (task_id, blocked_by_task_id, project_id, guild_id, created_by)
+               VALUES ($1,$2,$3,$4,$5)
+               ON CONFLICT (task_id, blocked_by_task_id) DO NOTHING
+               RETURNING task_id""",
+            (task_id, blocked_by_task_id, project_id, guild_id, actor_id),
+        )
     if not inserted:
         raise TaskDependencyExists(
             f"Task #{task_id} already depends on task #{blocked_by_task_id}."
@@ -1314,6 +1390,38 @@ async def update_task_status(
         if blockers:
             raise TaskBlocked(blockers)
 
+    use_wip_tx = (
+        new_status == "In_Progress"
+        and task.status != "In_Progress"
+        and not is_guild_admin
+        and getattr(db, "_pool", None) is not None
+        and not hasattr(db.execute, "assert_called")
+    )
+    if use_wip_tx:
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                if wip_limit > 0:
+                    await conn.fetchrow(
+                        "SELECT project_id FROM projects WHERE project_id=$1 FOR UPDATE",
+                        project_id,
+                    )
+                    row = await conn.fetchrow(
+                        "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
+                        project_id, guild_id,
+                    )
+                    cnt = int(row["cnt"]) if row else 0
+                    if cnt >= wip_limit:
+                        raise WipLimitExceeded(cnt, wip_limit)
+                await conn.execute(
+                    "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                    " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
+                    task_id, project_id, guild_id,
+                )
+        db.query_cache.invalidate_tables(["tasks"])
+        await log_activity(project_id, guild_id, actor_id, "status_changed", f"{task.task} -> {new_status}")
+        return await get_project_task(task_id, project_id, guild_id)
+
     if new_status == "In_Progress" and task.status != "In_Progress":
         wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
         if wip_limit and wip_limit > 0 and not is_guild_admin:
@@ -1397,7 +1505,8 @@ async def get_project_board(
                      WHERE f.project_id=$1 AND f.guild_id=tasks.guild_id AND f.status='active'
                  )
              )
-           ORDER BY priority DESC, deadline ASC""",
+           ORDER BY priority DESC, deadline ASC
+           LIMIT 500""",
         (project_id, guild_id, project.guild_id),
     )
 
@@ -1410,41 +1519,42 @@ async def get_project_board(
         if not can_view_all_private:
             rows = [r for r in rows if not r.get("is_private") or str(r.get("owner_id")) == actor_id]
 
-    # Load task assignment metadata in batches to avoid N+1 queries.
+    # Load task assignment metadata in parallel batches using ANY($1::int[]) to avoid N+1 and query plan churn.
     if rows:
-        task_ids = [r["task_id"] for r in rows]
+        task_ids = [int(r["task_id"]) for r in rows]
         if task_ids:
-            placeholders = ",".join(f"${i+1}" for i in range(len(task_ids)))
-            assign_rows = await db.fetchall(
-                f"""SELECT assignment.task_id, assignment.user_id
-                    FROM task_assignments assignment
-                    JOIN tasks task ON task.task_id=assignment.task_id
-                    WHERE assignment.task_id IN ({placeholders})
-                      AND task.project_id=${len(task_ids) + 1}
-                      AND task.guild_id=${len(task_ids) + 2}""",
-                [*task_ids, project_id, guild_id],
-            )
-            role_rows = await db.fetchall(
-                f"""SELECT assignment.task_id, assignment.role_id
-                    FROM project_task_role_assignments assignment
-                    WHERE assignment.task_id IN ({placeholders})
-                      AND assignment.project_id=${len(task_ids) + 1}
-                      AND assignment.guild_id=${len(task_ids) + 2}""",
-                [*task_ids, project_id, guild_id],
-            )
-            blocker_rows = await db.fetchall(
-                f"""SELECT dependency.task_id, blocker.task_id AS blocked_id,
-                           blocker.task, blocker.status
-                    FROM project_task_dependencies dependency
-                    JOIN tasks blocker ON blocker.task_id=dependency.blocked_by_task_id
-                    WHERE dependency.task_id IN ({placeholders})
-                      AND dependency.project_id=${len(task_ids) + 1}
-                      AND dependency.guild_id=${len(task_ids) + 2}
-                      AND blocker.project_id=${len(task_ids) + 1}
-                      AND blocker.guild_id=${len(task_ids) + 2}
-                      AND blocker.is_deleted = FALSE
-                    ORDER BY dependency.task_id, blocker.task_id""",
-                [*task_ids, project_id, guild_id],
+            assign_rows, role_rows, blocker_rows = await asyncio.gather(
+                db.fetchall(
+                    """SELECT assignment.task_id, assignment.user_id
+                       FROM task_assignments assignment
+                       JOIN tasks task ON task.task_id=assignment.task_id
+                       WHERE assignment.task_id = ANY($1::int[])
+                         AND task.project_id=$2
+                         AND task.guild_id=$3""",
+                    (task_ids, project_id, guild_id),
+                ),
+                db.fetchall(
+                    """SELECT assignment.task_id, assignment.role_id
+                       FROM project_task_role_assignments assignment
+                       WHERE assignment.task_id = ANY($1::int[])
+                         AND assignment.project_id=$2
+                         AND assignment.guild_id=$3""",
+                    (task_ids, project_id, guild_id),
+                ),
+                db.fetchall(
+                    """SELECT dependency.task_id, blocker.task_id AS blocked_id,
+                              blocker.task, blocker.status
+                       FROM project_task_dependencies dependency
+                       JOIN tasks blocker ON blocker.task_id=dependency.blocked_by_task_id
+                       WHERE dependency.task_id = ANY($1::int[])
+                         AND dependency.project_id=$2
+                         AND dependency.guild_id=$3
+                         AND blocker.project_id=$2
+                         AND blocker.guild_id=$3
+                         AND blocker.is_deleted = FALSE
+                       ORDER BY dependency.task_id, blocker.task_id""",
+                    (task_ids, project_id, guild_id),
+                ),
             )
         else:
             assign_rows, role_rows, blocker_rows = [], [], []

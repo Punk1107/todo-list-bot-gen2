@@ -122,7 +122,8 @@ async def build_calendar_feed(token: str) -> str:
              AND NULLIF(TRIM(deadline), '') IS NOT NULL
              AND is_deleted = FALSE
              AND status NOT IN ('Completed', 'Cancelled')
-           ORDER BY deadline ASC, task_id ASC""",
+           ORDER BY deadline ASC, task_id ASC
+           LIMIT 500""",
         (owner["user_id"],),
     )
     return render_icalendar(tasks)

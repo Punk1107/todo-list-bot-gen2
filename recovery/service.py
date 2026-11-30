@@ -317,15 +317,92 @@ async def hard_delete_trash(
     return True
 
 
+async def bulk_hard_delete_trash(
+    task_ids: list[int],
+    user_id: str,
+    is_guild_admin: bool = False,
+    guild_id: Optional[str] = None,
+) -> int:
+    """Permanently delete a batch of soft-deleted tasks in one query after permission checks."""
+    clean_ids = sorted({int(tid) for tid in task_ids})
+    if not clean_ids:
+        return 0
+
+    rows = await db.afetchall(
+        """SELECT task_id, owner_id, project_id, guild_id, is_deleted
+           FROM tasks
+           WHERE task_id = ANY($1::int[]) AND is_deleted = TRUE""",
+        (clean_ids,),
+    ) or []
+    if not rows:
+        return 0
+
+    from collaboration import service as collab_service
+    proj_cache: dict[tuple[int, str], tuple[str, Optional[str]]] = {}
+    authorized_ids: list[int] = []
+    affected_owners: set[str] = set()
+
+    for row in rows:
+        tid = int(row["task_id"])
+        task_owner = str(row["owner_id"])
+        t_proj_id = row.get("project_id")
+        t_guild_id = row.get("guild_id")
+        allowed = False
+
+        if t_proj_id and t_guild_id:
+            if guild_id is not None and str(t_guild_id) != str(guild_id):
+                allowed = False
+            elif (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) or task_owner == user_id:
+                allowed = True
+            else:
+                pkey = (int(t_proj_id), str(t_guild_id))
+                if pkey not in proj_cache:
+                    try:
+                        proj = await collab_service.get_project(pkey[0], pkey[1])
+                        role = await collab_service.get_member_role(pkey[0], user_id)
+                        proj_cache[pkey] = (proj.owner_id, role)
+                    except collab_service.ProjectNotFound:
+                        proj_cache[pkey] = ("", None)
+                p_owner, p_role = proj_cache[pkey]
+                allowed = (p_owner == user_id) or (p_role == "lead")
+        else:
+            same_guild_admin = bool(
+                is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
+            )
+            allowed = (task_owner == user_id) or same_guild_admin
+
+        if allowed:
+            authorized_ids.append(tid)
+            affected_owners.add(task_owner)
+
+    if not authorized_ids:
+        return 0
+
+    await db.aexecute(
+        "DELETE FROM tasks WHERE task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[])",
+        (authorized_ids,),
+    )
+    for owner_uid in affected_owners:
+        db.invalidate_stats(owner_uid)
+    db.invalidate_stats(user_id)
+    db.query_cache.invalidate_table("tasks")
+    await db.alog_action(user_id, "trash_emptied", f"count={len(authorized_ids)}")
+    return len(authorized_ids)
+
+
 async def purge_expired_trash(days: int = 30) -> int:
     """
-    Permanently delete all tasks that have been in the Recycle Bin for longer than `days`.
+    Permanently delete up to 500 tasks that have been in the Recycle Bin for longer than `days`.
     Returns count of deleted tasks.
     """
     rows = await db.afetchall(
         f"""DELETE FROM tasks
-           WHERE is_deleted = TRUE
-             AND deleted_at < NOW() - INTERVAL '{int(days)} days'
+           WHERE task_id IN (
+               SELECT task_id FROM tasks
+               WHERE is_deleted = TRUE
+                 AND deleted_at < NOW() - INTERVAL '{int(days)} days'
+               LIMIT 500
+           )
            RETURNING task_id""",
     )
     count = len(rows or [])

@@ -524,6 +524,9 @@ class TestRound2PermissionsSignoffAndI18n:
         inter.guild = MagicMock(id=111)
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
 
         with (
             patch("automation.cog.ensure_user", new=AsyncMock()),
@@ -1107,6 +1110,9 @@ class TestRound4SystemWideBugfixes:
         inter.guild = MagicMock(name="Guild 999")
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
 
         with (
             patch("handlers.tasks_cog.get_user_lang", new=AsyncMock(return_value="en")),
@@ -1202,6 +1208,9 @@ class TestRound4SystemWideBugfixes:
         inter.message.edit = AsyncMock()
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
 
         from types import SimpleNamespace
         with (
@@ -1335,6 +1344,9 @@ class TestRound5SystemWideBugfixes:
         inter.client.fetch_channel = AsyncMock(return_value=foreign_ch)
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
 
         with (
             patch("handlers.monitoring_cog.get_user_lang", new=AsyncMock(return_value="en")),
@@ -1390,6 +1402,9 @@ class TestRound5SystemWideBugfixes:
         inter.user = MagicMock(id=999999)
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
         with patch("routine_workflows.service.toggle_checklist_item", new=AsyncMock()) as mock_toggle:
             await select.callback(inter)
             mock_toggle.assert_not_awaited()

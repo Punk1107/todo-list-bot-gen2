@@ -82,6 +82,19 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._bg_tasks: set[asyncio.Task] = set()
+
+    def cog_unload(self) -> None:
+        for task in list(self._bg_tasks):
+            if not task.done():
+                task.cancel()
+        self._bg_tasks.clear()
+
+    def _spawn_bg(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
 
     project = app_commands.Group(
         name="project",
@@ -550,24 +563,33 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
-        sent = 0
-        failed = 0
-        for member in role.members:
-            if member.bot:
-                continue
-            try:
-                await member.send(
-                    f"Task #{task.task_id} **{task.task}** in project "
-                    f"**{project.name}** has been assigned to your Discord role."
-                )
-                sent += 1
-            except discord.HTTPException as exc:
-                failed += 1
-                log.info("Role assignment DM failed for user %s: %s", member.id, exc)
+        target_members = [m for m in role.members if not m.bot]
+
+        async def _notify_role_members() -> None:
+            sem = asyncio.Semaphore(3)
+
+            async def _dm_one(member: discord.Member) -> None:
+                async with sem:
+                    try:
+                        await asyncio.wait_for(
+                            member.send(
+                                f"Task #{task.task_id} **{task.task}** in project "
+                                f"**{project.name}** has been assigned to your Discord role."
+                            ),
+                            timeout=10.0,
+                        )
+                    except (discord.HTTPException, asyncio.TimeoutError) as exc:
+                        log.info("Role assignment DM failed for user %s: %s", member.id, exc)
+
+            await asyncio.gather(*(_dm_one(m) for m in target_members), return_exceptions=True)
+
+        if target_members:
+            self._spawn_bg(_notify_role_members())
+
         await interaction.followup.send(
             t(
                 "proj_role_assigned", lang, task_id=task_id, role=role.name,
-                sent=sent, failed=failed,
+                sent=len(target_members), failed=0,
             ),
             ephemeral=True,
         )
@@ -894,7 +916,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             "UPDATE projects SET notification_channel_id=$1 WHERE project_id=$2 AND guild_id=$3",
             (channel.id, project_id, guild_id),
         )
-        db.query_cache.invalidate_all()
+        db.query_cache.invalidate_table("projects")
 
         embed = discord.Embed(
             title=t("proj_channel_set_title", lang),
@@ -1121,7 +1143,8 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         if view_mode == "image":
             try:
-                buf = gantt_renderer.render_png_gantt(cpm_result, project_name=p_name)
+                import asyncio
+                buf = await asyncio.to_thread(gantt_renderer.render_png_gantt, cpm_result, project_name=p_name)
                 file = discord.File(fp=buf, filename=f"gantt_{project_id}.png")
                 await interaction.followup.send(
                     content=f"📊 **แผนผัง Gantt Chart สำหรับ {p_name}** (Pure Pillow High-Res Render):",

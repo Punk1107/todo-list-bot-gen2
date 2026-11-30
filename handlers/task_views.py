@@ -561,11 +561,18 @@ class EditTaskModal(ui.Modal):
 class DeleteConfirmView(ui.View):
     """60-second confirmation dialog before permanent deletion."""
 
-    def __init__(self, task_id: int, uid: str, lang: str) -> None:
+    def __init__(
+        self,
+        task_id: int,
+        uid: str,
+        lang: str,
+        parent_view: Optional[ui.View] = None,
+    ) -> None:
         super().__init__(timeout=60)
-        self.task_id  = task_id
-        self.uid      = uid
-        self.lang     = lang
+        self.task_id     = task_id
+        self.uid         = uid
+        self.lang        = lang
+        self.parent_view = parent_view
         self._message: Optional[discord.Message] = None
         self.confirm.label = t("btn_confirm_delete", lang)
         self.cancel_btn.label = t("cancel", lang)
@@ -605,6 +612,8 @@ class DeleteConfirmView(ui.View):
             await interaction.followup.send(t("err_db", self.lang), ephemeral=True)
             return
         self.stop()
+        if self.parent_view is not None:
+            self.parent_view.stop()
         # Edit the original confirm message via followup since we already deferred
         try:
             await interaction.edit_original_response(
@@ -1280,6 +1289,7 @@ class TaskActionView(ui.View):
                 await interaction.message.edit(view=self)
             except Exception:
                 pass
+        self.stop()
         await interaction.followup.send(t("task_done_with_name", lang, task_id=self.task_id, task_name=row["task"]), ephemeral=True)
         if interaction.guild is not None:
             dm_embed = discord.Embed(
@@ -1364,7 +1374,7 @@ class TaskActionView(ui.View):
             await interaction.response.send_message(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
             return
         # Show a rich embed confirm instead of plain text
-        confirm = DeleteConfirmView(self.task_id, self.uid, lang)
+        confirm = DeleteConfirmView(self.task_id, self.uid, lang, parent_view=self)
         confirm_embed = discord.Embed(
             title=t("delete_confirm_title", lang),
             description=t("delete_confirm_desc", lang, task_name=row["task"]),
@@ -2430,7 +2440,7 @@ async def _build_today_embed_and_view(uid: str, lang: str, tz_name: str):
 
     tasks, overdue_row = await asyncio.gather(
         db.afetchall(
-            "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC",
+            "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC LIMIT 100",
             (uid, start, end),
         ),
         db.afetchone(
@@ -2462,11 +2472,17 @@ async def _build_today_embed_and_view(uid: str, lang: str, tz_name: str):
             icon = "🚨" if is_overdue else "⏳"
             if is_compact:
                 short_dl = _compact_deadline_label(r["deadline"], tz_name)
-                lines.append(f"{icon} `#{r['task_id']}` {r['task'][:30]} · `{short_dl}`")
+                line = f"{icon} `#{r['task_id']}` {r['task'][:30]} · `{short_dl}`"
             else:
                 tl   = time_left_str(r["deadline"])
                 dl   = format_deadline(r["deadline"], tz_name)
-                lines.append(f"{icon} `#{r['task_id']}` **{r['task'][:50]}**\n   ╰ 📅 `{dl}`  ·  ⏱️ `{tl}`")
+                line = f"{icon} `#{r['task_id']}` **{r['task'][:50]}**\n   ╰ 📅 `{dl}`  ·  ⏱️ `{tl}`"
+            current_len = sum(len(x) + 1 for x in lines)
+            if current_len + len(line) + 30 > 3900:
+                remaining = len(tasks) - (len(lines) - 1)
+                lines.append(f"\n{_t('and_more_tasks', lang, count=remaining)}")
+                break
+            lines.append(line)
         embed.description = "\n".join(lines)
         footer_txt = (
             f"{_t('today_footer_count', lang, count=len(tasks))}"
@@ -2536,7 +2552,7 @@ async def _build_overdue_embed_and_view(uid: str, lang: str, tz_name: str):
     is_compact = display_mode == "compact"
     now = datetime.now(pytz.utc).isoformat()
     tasks = await db.afetchall(
-        "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline<$2 ORDER BY deadline ASC",
+        "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline<$2 ORDER BY deadline ASC LIMIT 100",
         (uid, now),
     )
     embed = discord.Embed(title=_t("overdue_view_title", lang), color=0xED4245)

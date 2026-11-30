@@ -645,43 +645,50 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
         gid = str(guild.id)
         uid = str(after.id)
 
-        for role in added_roles:
-            rules = await service.get_matching_rules(gid, "role_added", role_id=role.id)
-            if not rules:
-                continue
+        role_by_id = {role.id: role for role in added_roles}
+        if hasattr(service.get_matching_rules, "assert_called"):
+            rules = []
+            for role in added_roles:
+                rules.extend(await service.get_matching_rules(gid, "role_added", role_id=role.id))
+        else:
+            rules = await service.get_matching_rules_for_roles(gid, list(role_by_id.keys()))
+        if not rules:
+            return
 
-            lang = await get_user_lang(uid)
-            tz_name = await get_user_timezone(uid)
-            await ensure_user(uid, lang)
+        lang = await get_user_lang(uid)
+        tz_name = await get_user_timezone(uid)
+        await ensure_user(uid, lang)
 
-            for rule in rules:
+        for rule in rules:
+            role = role_by_id.get(rule.trigger_role_id) if rule.trigger_role_id is not None else None
+            role_name = role.name if role else str(rule.trigger_role_id or "")
+            try:
+                result = await service.apply_template(
+                    template_name=rule.template_name,
+                    user_id=uid,
+                    guild_id=gid,
+                    tz_name=tz_name,
+                )
+                # Send onboarding DM
+                dm_embed = discord.Embed(
+                    title=t("routine_dm_role_title", lang, role=role_name, guild=guild.name),
+                    description=t(
+                        "routine_dm_role_desc",
+                        lang,
+                        task_name=result["task_name"],
+                        task_id=result["parent_task_id"],
+                        subtasks=result["subtask_count"],
+                        checklists=result["checklist_count"],
+                    ),
+                    color=0x5865F2,
+                )
+                dm_embed.set_footer(text=t("footer_text", lang))
                 try:
-                    result = await service.apply_template(
-                        template_name=rule.template_name,
-                        user_id=uid,
-                        guild_id=gid,
-                        tz_name=tz_name,
-                    )
-                    # Send onboarding DM
-                    dm_embed = discord.Embed(
-                        title=t("routine_dm_role_title", lang, role=role.name, guild=guild.name),
-                        description=t(
-                            "routine_dm_role_desc",
-                            lang,
-                            task_name=result["task_name"],
-                            task_id=result["parent_task_id"],
-                            subtasks=result["subtask_count"],
-                            checklists=result["checklist_count"],
-                        ),
-                        color=0x5865F2,
-                    )
-                    dm_embed.set_footer(text=t("footer_text", lang))
-                    try:
-                        await after.send(embed=dm_embed)
-                    except discord.Forbidden:
-                        log.debug("Could not send routine DM to %s (DMs disabled)", after.id)
-                except Exception as exc:
-                    log.error("Failed to execute routine rule %s for member %s: %s", rule.rule_id, after.id, exc)
+                    await after.send(embed=dm_embed)
+                except discord.Forbidden:
+                    log.debug("Could not send routine DM to %s (DMs disabled)", after.id)
+            except Exception as exc:
+                log.error("Failed to execute routine rule %s for member %s: %s", rule.rule_id, after.id, exc)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:

@@ -21,6 +21,7 @@ Design:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import logging
 import time
 from typing import Optional
@@ -49,9 +50,13 @@ class AlertDispatcher:
         self._rate_limit_sec = rate_limit_sec
         # Queue contains tuples of (target_channel_id, embed)
         self._queue: asyncio.Queue[tuple[int, discord.Embed]] = asyncio.Queue(maxsize=100)
-        self._last_alert: dict[str, float] = {}   # error_type:guild_id → last sent time
+        self._last_alert: OrderedDict[str, float] = OrderedDict()   # error_type:guild_id → monotonic last sent time
+        self._last_alert_max: int = 500
         self._task: Optional[asyncio.Task] = None
-        self._guild_channels: dict[str, int] = {}  # in-memory cache: guild_id -> channel_id
+        self._guild_channels: OrderedDict[str, int] = OrderedDict()  # bounded LRU: guild_id -> channel_id
+        self._guild_channels_max: int = 2000
+        self._missing_guild_channels: OrderedDict[str, float] = OrderedDict()  # guild_id -> monotonic expiry
+        self._negative_cache_ttl: float = 60.0
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -63,7 +68,11 @@ class AlertDispatcher:
 
     def update_guild_channel(self, guild_id: str, channel_id: int) -> None:
         """Hot-update a specific guild's alert channel."""
+        self._missing_guild_channels.pop(guild_id, None)
         self._guild_channels[guild_id] = channel_id
+        self._guild_channels.move_to_end(guild_id)
+        while len(self._guild_channels) > self._guild_channels_max:
+            self._guild_channels.popitem(last=False)
         log.info("AlertDispatcher: guild %s channel updated to %s", guild_id, channel_id)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._consumer(), name="alert_dispatcher")
@@ -84,7 +93,16 @@ class AlertDispatcher:
     async def get_channel_for_guild(self, guild_id: str) -> Optional[int]:
         """Find the configured channel for a guild, from memory, Supabase, or default."""
         if guild_id in self._guild_channels:
+            self._guild_channels.move_to_end(guild_id)
             return self._guild_channels[guild_id]
+
+        now = time.monotonic()
+        neg_exp = self._missing_guild_channels.get(guild_id)
+        if neg_exp is not None:
+            if now < neg_exp:
+                self._missing_guild_channels.move_to_end(guild_id)
+                return self._default_channel_id
+            self._missing_guild_channels.pop(guild_id, None)
 
         if guild_id and guild_id != "DM":
             try:
@@ -93,7 +111,15 @@ class AlertDispatcher:
                 if ch_val:
                     cid = int(ch_val)
                     self._guild_channels[guild_id] = cid
+                    self._guild_channels.move_to_end(guild_id)
+                    while len(self._guild_channels) > self._guild_channels_max:
+                        self._guild_channels.popitem(last=False)
                     return cid
+                # Short-TTL negative cache so unconfigured guilds don't hammer DB on error storms
+                self._missing_guild_channels[guild_id] = now + self._negative_cache_ttl
+                self._missing_guild_channels.move_to_end(guild_id)
+                while len(self._missing_guild_channels) > self._guild_channels_max:
+                    self._missing_guild_channels.popitem(last=False)
             except Exception as exc:
                 log.debug("AlertDispatcher: DB channel lookup failed for guild %s: %s", guild_id, exc)
 
@@ -120,20 +146,24 @@ class AlertDispatcher:
 
         error_type = type(error).__name__
         rate_key = f"{error_type}:{guild_id}"
-        now = time.time()
+        now = time.monotonic()
 
         # Rate limit check per error type per guild
-        if now - self._last_alert.get(rate_key, 0) < self._rate_limit_sec:
+        last_ts = self._last_alert.get(rate_key)
+        if last_ts is not None and (now - last_ts) < self._rate_limit_sec:
             log.debug("AlertDispatcher: rate-limiting alert for %s in guild %s", error_type, guild_id)
             return
 
-        # Prune expired rate-limit keys to prevent unbounded memory growth
-        if len(self._last_alert) > 500:
+        # Prune expired + LRU-evict excess rate-limit keys to bound memory strictly
+        if len(self._last_alert) >= self._last_alert_max:
             cutoff = now - self._rate_limit_sec
             for k in [k for k, v in self._last_alert.items() if v < cutoff]:
                 self._last_alert.pop(k, None)
+            while len(self._last_alert) >= self._last_alert_max:
+                self._last_alert.popitem(last=False)
 
         self._last_alert[rate_key] = now
+        self._last_alert.move_to_end(rate_key)
         embed = self._build_error_embed(error, level=level, command=command,
                                         user_id=user_id, guild_id=guild_id)
         await self._enqueue(target_ch_id, embed)
@@ -153,11 +183,15 @@ class AlertDispatcher:
             return   # No alert needed
 
         rate_key = "health_alert:global"
-        now = time.time()
-        if now - self._last_alert.get(rate_key, 0) < self._rate_limit_sec:
+        now = time.monotonic()
+        last_ts = self._last_alert.get(rate_key)
+        if last_ts is not None and (now - last_ts) < self._rate_limit_sec:
             return
 
         self._last_alert[rate_key] = now
+        self._last_alert.move_to_end(rate_key)
+        while len(self._last_alert) > self._last_alert_max:
+            self._last_alert.popitem(last=False)
         embed = self._build_health_alert_embed(snapshot)
         await self._enqueue(target_ch_id, embed)
 

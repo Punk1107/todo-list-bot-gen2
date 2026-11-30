@@ -239,15 +239,15 @@ class DailyDigestView(discord.ui.View):
         tasks, page, tot = await view._fetch_page()
         filter_label = t("tasks_filter_Pending", lang)
         now_iso = datetime.now(UTC).isoformat()
-        total_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND parent_task_id IS NULL AND is_deleted=FALSE", (uid,)
+        counts_row = await db.afetchone(
+            """SELECT COUNT(*) AS total_count,
+                      COUNT(*) FILTER (WHERE status='Pending' AND deadline<$2) AS overdue_count
+               FROM tasks
+               WHERE owner_id=$1 AND parent_task_id IS NULL AND is_deleted=FALSE""",
+            (uid, now_iso),
         )
-        overdue_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND parent_task_id IS NULL "
-            "AND status='Pending' AND deadline<$2 AND is_deleted=FALSE", (uid, now_iso)
-        )
-        total_count   = total_row["c"]   if total_row   else 0
-        overdue_count = overdue_row["c"] if overdue_row else 0
+        total_count   = int(counts_row["total_count"] or 0) if counts_row else 0
+        overdue_count = int(counts_row["overdue_count"] or 0) if counts_row else 0
         embed = build_task_list_embed(
             tasks, page, tot, lang, tz_name, filter_label,
             total_count=total_count, overdue_count=overdue_count,
@@ -283,7 +283,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self._digest_sent_today: set[str] = set()
+        self._digest_sent_today: set[tuple[str, str]] = set()
         self._digest_day: str = ""
 
         # Configure intervals from config
@@ -458,12 +458,17 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
                         (tid,),
                     ))
+                except discord.HTTPException as http_exc:
+                    if http_exc.status in (429, 500, 502, 503, 504):
+                        log.warning("Transient Discord HTTP %s sending reminder task_id=%d; will retry", http_exc.status, tid)
+                    else:
+                        log.error("Discord HTTP %s reminder error task_id=%d: %s", http_exc.status, tid, http_exc)
+                        reminder_updates.append((
+                            "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
+                            (tid,),
+                        ))
                 except Exception as exc:
                     log.error("Reminder error task_id=%d: %s", tid, exc)
-                    reminder_updates.append((
-                        "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
-                        (tid,),
-                    ))
 
             # Flush all last_reminder updates as a batch
             if reminder_updates:
@@ -499,6 +504,8 @@ class RemindersCog(commands.Cog, name="Reminders"):
                            FOR UPDATE SKIP LOCKED""",
                         now,
                     )
+                    complete_ids: list[int] = []
+                    insert_rows: list[tuple] = []
                     for row in expired:
                         try:
                             rule = decode_rule(row["recurrence_rule"])
@@ -519,30 +526,52 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             nxt = nxt_after
                             iterations += 1
 
-                        await conn.execute(
-                            """UPDATE tasks
-                               SET status='Completed', completed_at=NOW(), updated_at=NOW()
-                               WHERE task_id=$1 AND status IN ('Pending', 'In_Progress')""",
-                            row["task_id"],
-                        )
                         encoded_rule = json.dumps(rule) if rule is not None else None
                         row_dict = dict(row)
                         proj_id = row_dict.get("project_id")
                         guild_id = row_dict.get("guild_id")
                         is_pinned = int(row_dict.get("is_pinned") or 0)
                         is_private = bool(row_dict.get("is_private") or False)
-                        await conn.execute(
-                            """INSERT INTO tasks
-                               (task, deadline, priority, status, recurring, recurrence_rule,
-                                category_id, tags, description, owner_id, project_id, guild_id, is_pinned, is_private)
-                               VALUES ($1,$2,$3,'Pending',$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                        complete_ids.append(int(row["task_id"]))
+                        insert_rows.append((
                             row["task"], nxt, row["priority"], row["recurring"], encoded_rule,
                             row["category_id"], row["tags"], row["description"], row["owner_id"],
                             proj_id, guild_id, is_pinned, is_private,
-                        )
+                        ))
                         changed_owners.add(row["owner_id"])
                         log.info("Recurring task renewed: id=%d owner=%s next=%s project=%s",
                                  row["task_id"], row["owner_id"], nxt[:16], proj_id)
+
+                    if complete_ids:
+                        if getattr(db, "_pool", None) is not None and hasattr(conn, "executemany"):
+                            await conn.execute(
+                                """UPDATE tasks
+                                   SET status='Completed', completed_at=NOW(), updated_at=NOW()
+                                   WHERE task_id = ANY($1::int[]) AND status IN ('Pending', 'In_Progress')""",
+                                complete_ids,
+                            )
+                            await conn.executemany(
+                                """INSERT INTO tasks
+                                   (task, deadline, priority, status, recurring, recurrence_rule,
+                                    category_id, tags, description, owner_id, project_id, guild_id, is_pinned, is_private)
+                                   VALUES ($1,$2,$3,'Pending',$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                                insert_rows,
+                            )
+                        else:
+                            for tid_c, ins in zip(complete_ids, insert_rows):
+                                await conn.execute(
+                                    """UPDATE tasks
+                                       SET status='Completed', completed_at=NOW(), updated_at=NOW()
+                                       WHERE task_id=$1 AND status IN ('Pending', 'In_Progress')""",
+                                    tid_c,
+                                )
+                                await conn.execute(
+                                    """INSERT INTO tasks
+                                       (task, deadline, priority, status, recurring, recurrence_rule,
+                                        category_id, tags, description, owner_id, project_id, guild_id, is_pinned, is_private)
+                                       VALUES ($1,$2,$3,'Pending',$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                                    *ins,
+                                )
             for owner_id in changed_owners:
                 db.invalidate_stats(owner_id)
             if changed_owners:
@@ -571,16 +600,15 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
             now = datetime.now(UTC)
 
-            # Reset in-memory set at UTC midnight (safe guard — DB column is the truth)
+            # Prune in-memory keys older than 2 days (safe across all UTC-12..UTC+14 offsets)
+            cutoff_date = (now - timedelta(days=2)).strftime("%Y-%m-%d")
             today_key = now.strftime("%Y-%m-%d")
             if self._digest_day != today_key:
-                self._digest_sent_today = set()
+                self._digest_sent_today = {
+                    entry for entry in self._digest_sent_today
+                    if isinstance(entry, tuple) and len(entry) == 2 and entry[1] >= cutoff_date
+                }
                 self._digest_day = today_key
-
-            # Only trigger near the :00 mark of the minute — the HH:MM check below
-            # and the in-memory/DB idempotency guards prevent double-sending.
-            # We allow the full 60-second window so event-loop lag never silently
-            # drops a user's digest for the day.
 
             users = await db.afetchall(
                 """SELECT user_id, channel_id, timezone, lang, last_digest_date,
@@ -589,32 +617,30 @@ class RemindersCog(commands.Cog, name="Reminders"):
                    WHERE daily_digest=1 AND notify_enabled=1 AND channel_id IS NOT NULL""",
             )
 
+            due_items: list[tuple[str, str, str, datetime, str, discord.abc.Messageable]] = []
             for user in users:
-                uid        = user["user_id"]
+                uid        = str(user["user_id"])
                 tz_name    = user["timezone"] or "Asia/Bangkok"
                 raw_hour   = user["digest_hour"]
                 digest_hour = int(raw_hour) if raw_hour is not None else 8
 
-                # ── Compute user local time ────────────────────────────────────────
                 try:
                     local_tz  = pytz.timezone(tz_name)
                     local_now = now.astimezone(local_tz)
                 except Exception:
                     continue
 
-                # Only fire when user's local HH:MM == digest_hour:00
                 if local_now.hour != digest_hour or local_now.minute != 0:
                     continue
 
-                # ── Idempotency: in-memory guard ───────────────────────────────────
-                if uid in self._digest_sent_today:
+                today_local_str = local_now.strftime("%Y-%m-%d")
+                sent_key = (uid, today_local_str)
+                if sent_key in self._digest_sent_today:
                     continue
 
-                # ── Idempotency: DB guard (survives restarts) ─────────────────────
-                today_local_str = local_now.strftime("%Y-%m-%d")
                 last_sent = user["last_digest_date"]
                 if last_sent == today_local_str:
-                    self._digest_sent_today.add(uid)
+                    self._digest_sent_today.add(sent_key)
                     continue
 
                 channel = self.bot.get_channel(user["channel_id"])
@@ -622,28 +648,49 @@ class RemindersCog(commands.Cog, name="Reminders"):
                     continue
 
                 lang = user["lang"] or "th"
+                due_items.append((uid, lang, tz_name, local_now, today_local_str, channel))
 
+            if not due_items:
+                return
+
+            sem = asyncio.Semaphore(5)
+            digest_updates: list[tuple[str, tuple]] = []
+
+            async def _send_one_digest(
+                uid: str,
+                lang: str,
+                tz_name: str,
+                local_now: datetime,
+                today_local_str: str,
+                channel: discord.abc.Messageable,
+            ) -> None:
+                async with sem:
+                    try:
+                        pub_gid = str(channel.guild.id) if getattr(channel, "guild", None) else None
+                        embed = await _build_digest_embed(
+                            uid, lang, tz_name, local_now, now, public_guild_id=pub_gid
+                        )
+                        view  = DailyDigestView(lang)
+                        await channel.send(f"<@{uid}>", embed=embed, view=view)
+                        self._digest_sent_today.add((uid, today_local_str))
+                        digest_updates.append((
+                            "UPDATE users SET last_digest_date=$1 WHERE user_id=$2",
+                            (today_local_str, uid),
+                        ))
+                        log.info("Daily digest sent: uid=%s tz=%s local=%s",
+                                 uid, tz_name, local_now.strftime("%H:%M"))
+                    except discord.Forbidden:
+                        log.warning("Digest: no send permission in channel %s for user %s",
+                                    getattr(channel, "id", "?"), uid)
+                    except Exception as exc:
+                        log.error("Daily digest error uid=%s: %s", uid, exc)
+
+            await asyncio.gather(*(_send_one_digest(*item) for item in due_items), return_exceptions=True)
+            if digest_updates:
                 try:
-                    pub_gid = str(channel.guild.id) if getattr(channel, "guild", None) else None
-                    embed = await _build_digest_embed(
-                        uid, lang, tz_name, local_now, now, public_guild_id=pub_gid
-                    )
-                    view  = DailyDigestView(lang)
-                    await channel.send(f"<@{uid}>", embed=embed, view=view)
-                    self._digest_sent_today.add(uid)
-
-                    # Persist to DB — prevents double-send even after restart
-                    db.bulk_writer.enqueue(
-                        "UPDATE users SET last_digest_date=$1 WHERE user_id=$2",
-                        (today_local_str, uid),
-                    )
-                    log.info("Daily digest sent: uid=%s tz=%s local=%s",
-                             uid, tz_name, local_now.strftime("%H:%M"))
-                except discord.Forbidden:
-                    log.warning("Digest: no send permission in channel %s for user %s",
-                                user["channel_id"], uid)
+                    await db.aexecute_batch(digest_updates)
                 except Exception as exc:
-                    log.error("Daily digest error uid=%s: %s", uid, exc)
+                    log.error("Batch daily digest last_digest_date update failed: %s", exc)
         except Exception as loop_exc:
             log.error("Unexpected error in daily_digest_loop: %s", loop_exc, exc_info=True)
 
@@ -681,6 +728,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
             from history_reporting import service as history_service
 
+            due_uids: list[str] = []
             for user in users:
                 uid = str(user["user_id"])
                 tz_name = user["timezone"] or "UTC"
@@ -700,11 +748,19 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 current_week_str = (local_now - timedelta(days=local_now.weekday())).strftime("%Y-W%W")
                 if user.get("last_retrospective_date") == current_week_str:
                     continue
+                due_uids.append(uid)
 
-                try:
-                    await history_service.send_weekly_retrospective_dm(self.bot, uid)
-                except Exception as exc:
-                    log.error("weekly_retrospective_loop error uid=%s: %s", uid, exc)
+            if due_uids:
+                sem = asyncio.Semaphore(5)
+
+                async def _send_one_retro(uid: str) -> None:
+                    async with sem:
+                        try:
+                            await history_service.send_weekly_retrospective_dm(self.bot, uid)
+                        except Exception as exc:
+                            log.error("weekly_retrospective_loop error uid=%s: %s", uid, exc)
+
+                await asyncio.gather(*(_send_one_retro(u) for u in due_uids), return_exceptions=True)
         except Exception as loop_exc:
             log.error("Unexpected error in weekly_retrospective_loop: %s", loop_exc, exc_info=True)
 
@@ -894,21 +950,26 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             (new_mask, tid),
                         ))
 
-                    except discord.Forbidden:
-                        log.debug("DM blocked for user %s (DMs disabled)", uid)
-                        # Still mark as sent so we don't keep retrying for closed DMs
+                    except (discord.Forbidden, discord.NotFound):
+                        log.debug("DM blocked/not found for user %s", uid)
+                        # Permanent failure: mark as sent so we don't keep retrying closed DMs
                         new_mask = row["dm_reminded"] | bit
                         dm_updates.append((
                             "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
                             (new_mask, tid),
                         ))
+                    except discord.HTTPException as http_exc:
+                        if http_exc.status in (429, 500, 502, 503, 504):
+                            log.warning("Transient Discord HTTP %s in deadline_dm_loop task_id=%d; will retry", http_exc.status, tid)
+                        else:
+                            log.error("deadline_dm_loop HTTP %s task_id=%d: %s", http_exc.status, tid, http_exc)
+                            new_mask = row["dm_reminded"] | bit
+                            dm_updates.append((
+                                "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
+                                (new_mask, tid),
+                            ))
                     except Exception as exc:
                         log.error("deadline_dm_loop error task_id=%d: %s", tid, exc)
-                        new_mask = row["dm_reminded"] | bit
-                        dm_updates.append((
-                            "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                            (new_mask, tid),
-                        ))
 
                 if dm_updates:
                     try:

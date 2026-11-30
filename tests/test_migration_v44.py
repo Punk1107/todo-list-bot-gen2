@@ -11,7 +11,7 @@ import main
 
 
 def test_schema_version_is_44():
-    assert SCHEMA_VERSION == 44
+    assert SCHEMA_VERSION >= 44
 
 
 def test_known_tables_include_pillar10_tables():

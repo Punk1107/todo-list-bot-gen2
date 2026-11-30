@@ -3,6 +3,7 @@ history_reporting/views.py — Discord UI Views for Task History and Weekly Retr
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import math
@@ -421,7 +422,7 @@ class WeeklyRetrospectiveView(ui.View):
     """
 
     def __init__(self, user_id: str, lang: str = "th") -> None:
-        super().__init__(timeout=None)
+        super().__init__(timeout=86400.0)
         self.user_id = user_id
         self.lang = lang
 
@@ -436,7 +437,7 @@ class WeeklyRetrospectiveView(ui.View):
         from history_reporting import service as history_service
 
         tasks = await db.afetchall(
-            "SELECT * FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE ORDER BY created_at DESC",
+            "SELECT * FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE ORDER BY created_at DESC LIMIT 2000",
             (uid,),
         )
         if not tasks:
@@ -449,7 +450,8 @@ class WeeklyRetrospectiveView(ui.View):
         )
         tz_name = await get_user_timezone(uid)
 
-        file_bytes = history_service.build_html_export_bytes(
+        file_bytes = await asyncio.to_thread(
+            history_service.build_html_export_bytes,
             tasks=tasks,
             categories=cats or [],
             user_id=uid,

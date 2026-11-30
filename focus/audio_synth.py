@@ -8,6 +8,7 @@ focus/audio_synth.py — In-Memory Harmonic Chime Audio Synthesizer for Discord 
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import io
 import math
 import struct
@@ -28,6 +29,29 @@ WORK_START_FREQS = (523.25, 659.25, 783.99)   # C5, E5, G5 (Ascending C-Major Tr
 BREAK_START_FREQS = (783.99, 659.25, 523.25)  # G5, E5, C5 (Descending Relaxing Triad — Break Start)
 
 
+@lru_cache(maxsize=8)
+def _synthesize_chime_pcm_cached(
+    duration: float,
+    sample_rate: int,
+    freqs_tuple: tuple[float, ...],
+    volume: float,
+    decay_rate: float,
+) -> bytes:
+    num_samples = int(duration * sample_rate)
+    frames = bytearray()
+    max_amp = 32767.0 * max(0.0, min(1.0, volume))
+    freq_count = max(1, len(freqs_tuple))
+
+    for i in range(num_samples):
+        t = float(i) / sample_rate
+        envelope = math.exp(-decay_rate * t)
+        val = sum(math.sin(2.0 * math.pi * f * t) for f in freqs_tuple) / freq_count
+        sample_val = int(max(-32768, min(32767, int(val * envelope * max_amp))))
+        frames.extend(struct.pack("<hh", sample_val, sample_val))
+
+    return bytes(frames)
+
+
 def synthesize_chime_pcm(
     duration: float = 1.6,
     sample_rate: int = SAMPLE_RATE,
@@ -37,24 +61,15 @@ def synthesize_chime_pcm(
 ) -> bytes:
     """
     Synthesize gentle harmonic bell chime into raw 16-bit signed stereo PCM bytes.
-    Uses exponential decay envelope: A(t) = exp(-decay_rate * t).
+    Cached via LRU so static work/break chimes are computed once per process.
     """
-    num_samples = int(duration * sample_rate)
-    frames = bytearray()
-    max_amp = 32767.0 * max(0.0, min(1.0, volume))
-    freq_count = max(1, len(freqs))
-
-    for i in range(num_samples):
-        t = float(i) / sample_rate
-        # Exponential decay envelope for brass/singing-bowl chime
-        envelope = math.exp(-decay_rate * t)
-        # Synthesize harmonic sum
-        val = sum(math.sin(2.0 * math.pi * f * t) for f in freqs) / freq_count
-        sample_val = int(max(-32768, min(32767, int(val * envelope * max_amp))))
-        # Pack little-endian 16-bit signed stereo (left, right)
-        frames.extend(struct.pack("<hh", sample_val, sample_val))
-
-    return bytes(frames)
+    return _synthesize_chime_pcm_cached(
+        float(duration),
+        int(sample_rate),
+        tuple(float(f) for f in freqs),
+        float(volume),
+        float(decay_rate),
+    )
 
 
 def synthesize_chime_wav(

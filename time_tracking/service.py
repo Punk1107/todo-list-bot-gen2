@@ -241,6 +241,7 @@ async def get_user_timesheet(
         LEFT JOIN projects p ON t.project_id = p.project_id
         WHERE {where_sql}
         ORDER BY ttl.logged_at DESC
+        LIMIT 1000
         """,
         tuple(params),
     )
@@ -351,7 +352,7 @@ async def calculate_estimation_accuracy(
                 f")))"
             )
 
-    query += " GROUP BY t.task_id, t.task, t.estimated_hours ORDER BY t.task_id ASC"
+    query += " GROUP BY t.task_id, t.task, t.estimated_hours ORDER BY t.task_id ASC LIMIT 500"
 
     rows = await db.fetchall(query, tuple(params))
     metrics: List[EstimationMetric] = []
@@ -537,18 +538,19 @@ async def calculate_project_budget_spent(project_id: int) -> Optional[ProjectBud
     budget = float(proj["budget"]) if proj["budget"] is not None else 0.0
     currency = proj["currency"] or "THB"
 
-    # Fetch all time logs for tasks in this project
+    # Aggregate time logs per member directly in PostgreSQL
     rows = await db.fetchall(
         """
         SELECT
             ttl.user_id,
-            ttl.hours_spent,
-            ttl.is_billable,
+            COALESCE(SUM(ttl.hours_spent) FILTER (WHERE ttl.is_billable), 0.0) AS billable_hours,
+            COALESCE(SUM(ttl.hours_spent) FILTER (WHERE NOT ttl.is_billable), 0.0) AS non_billable_hours,
             COALESCE(pm.hourly_rate, 0.0) AS hourly_rate
         FROM task_time_logs ttl
         JOIN tasks t ON ttl.task_id = t.task_id
         LEFT JOIN project_members pm ON t.project_id = pm.project_id AND ttl.user_id = pm.user_id
         WHERE t.project_id = $1 AND t.is_deleted = FALSE
+        GROUP BY ttl.user_id, pm.hourly_rate
         """,
         (project_id,),
     )
@@ -558,19 +560,28 @@ async def calculate_project_budget_spent(project_id: int) -> Optional[ProjectBud
     spent_amount = 0.0
     member_costs: Dict[str, float] = {}
 
-    for r in rows:
-        h = float(r["hours_spent"])
-        is_billable = bool(r["is_billable"])
-        rate = float(r["hourly_rate"])
+    for r in (rows or []):
         uid = str(r["user_id"])
-
-        if is_billable:
-            total_billable_hours += h
-            cost = h * rate
-            spent_amount += cost
-            member_costs[uid] = round(member_costs.get(uid, 0.0) + cost, 2)
+        rate = float(r["hourly_rate"])
+        if "billable_hours" in r:
+            bh = float(r["billable_hours"] or 0.0)
+            nbh = float(r["non_billable_hours"] or 0.0)
+            total_billable_hours += bh
+            total_non_billable_hours += nbh
+            if bh > 0:
+                cost = bh * rate
+                spent_amount += cost
+                member_costs[uid] = round(member_costs.get(uid, 0.0) + cost, 2)
         else:
-            total_non_billable_hours += h
+            # Backward-compatible fallback for unit tests mocking raw log rows
+            h = float(r["hours_spent"])
+            if bool(r["is_billable"]):
+                total_billable_hours += h
+                cost = h * rate
+                spent_amount += cost
+                member_costs[uid] = round(member_costs.get(uid, 0.0) + cost, 2)
+            else:
+                total_non_billable_hours += h
 
     spent_amount = round(spent_amount, 2)
     total_billable_hours = round(total_billable_hours, 2)

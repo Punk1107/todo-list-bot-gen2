@@ -65,6 +65,8 @@ async def _fetch_attachment_bytes(
     storage_path: str,
     public_url: Optional[str],
     session: aiohttp.ClientSession,
+    *,
+    max_bytes: Optional[int] = None,
 ) -> Optional[bytes]:
     """Download one attachment from Supabase Storage (signed URL first, public fallback)."""
     candidate_urls: list[str] = []
@@ -83,9 +85,26 @@ async def _fetch_attachment_bytes(
 
     for target_url in candidate_urls:
         try:
-            async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=15, sock_connect=5, sock_read=10)) as resp:
                 if resp.status == 200:
-                    return await resp.read()
+                    if max_bytes is not None:
+                        cl_header = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
+                        if cl_header and str(cl_header).isdigit() and int(cl_header) > max_bytes:
+                            return None
+                        content_stream = getattr(resp, "content", None)
+                        if content_stream is not None and hasattr(content_stream, "iter_chunked"):
+                            chunks: list[bytes] = []
+                            total = 0
+                            async for chunk in content_stream.iter_chunked(65536):
+                                total += len(chunk)
+                                if total > max_bytes:
+                                    return None
+                                chunks.append(chunk)
+                            return b"".join(chunks)
+                    raw = await resp.read()
+                    if max_bytes is not None and len(raw) > max_bytes:
+                        return None
+                    return raw
         except Exception as exc:
             log.warning("Could not download attachment %s: %s", storage_path, exc)
     return None
@@ -200,31 +219,34 @@ async def build_backup_bundle(
         item["assignees"] = sorted(set(assignees_map.get(tid, [])))
         enriched_tasks.append(item)
 
-    payload_json = json.dumps(
-        {
-            "exported_at": datetime.now(timezone.utc).isoformat(),
-            "scope": clean_scope,
-            "scope_id": str(guild_id if clean_scope == "server" else user_id),
-            "timezone": tz_name,
-            "task_count": len(enriched_tasks),
-            "doc_count": len(docs_list),
-            "categories": cats_list,
-            "tasks": enriched_tasks,
-            "wiki_docs": docs_list,
-        },
-        ensure_ascii=False,
-        indent=2,
-        default=_json_default,
-    ).encode("utf-8")
+    def _build_base_exports() -> tuple[bytes, bytes, bytes]:
+        p_json = json.dumps(
+            {
+                "exported_at": datetime.now(timezone.utc).isoformat(),
+                "scope": clean_scope,
+                "scope_id": str(guild_id if clean_scope == "server" else user_id),
+                "timezone": tz_name,
+                "task_count": len(enriched_tasks),
+                "doc_count": len(docs_list),
+                "categories": cats_list,
+                "tasks": enriched_tasks,
+                "wiki_docs": docs_list,
+            },
+            ensure_ascii=False,
+            indent=2,
+            default=_json_default,
+        ).encode("utf-8")
+        c_bytes = build_csv_export(tasks_list, tz_name).getvalue()
+        h_bytes = history_service.build_html_export_bytes(
+            tasks=tasks_list,
+            categories=cats_list,
+            user_id=str(user_id),
+            tz_name=tz_name,
+            lang=lang,
+        ).getvalue()
+        return p_json, c_bytes, h_bytes
 
-    csv_stream = build_csv_export(tasks_list, tz_name)
-    html_stream = history_service.build_html_export_bytes(
-        tasks=tasks_list,
-        categories=cats_list,
-        user_id=str(user_id),
-        tz_name=tz_name,
-        lang=lang,
-    )
+    payload_json, csv_raw, html_raw = await asyncio.to_thread(_build_base_exports)
 
     zip_buf = io.BytesIO()
     att_included = 0
@@ -238,8 +260,8 @@ async def build_backup_bundle(
 
     with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("tasks.json", payload_json)
-        zf.writestr("tasks.csv", csv_stream.getvalue())
-        zf.writestr("dashboard.html", html_stream.getvalue())
+        zf.writestr("tasks.csv", csv_raw)
+        zf.writestr("dashboard.html", html_raw)
 
         # Write Markdown wiki docs
         used_doc_paths: set[str] = set()
@@ -264,17 +286,21 @@ async def build_backup_bundle(
             )
             zf.writestr(rel_path, md_text.encode("utf-8"))
 
-        # Stream attachments within Discord's upload ceiling
+        # Stream attachments within Discord's upload ceiling without downloading oversized blobs into RAM
         approx_budget = max(0, max_zip_bytes - zip_buf.tell() - 512 * 1024)
         if attachments_list:
             sem = asyncio.Semaphore(5)
 
             async def _download_with_sem(sess: aiohttp.ClientSession, att: dict[str, Any]):
+                known_size = att.get("file_size")
+                if isinstance(known_size, int) and known_size > approx_budget:
+                    return att, None
                 async with sem:
                     content = await _fetch_attachment_bytes(
                         str(att.get("storage_path") or ""),
                         att.get("public_url"),
                         sess,
+                        max_bytes=approx_budget,
                     )
                     return att, content
 

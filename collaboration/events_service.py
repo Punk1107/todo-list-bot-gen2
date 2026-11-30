@@ -101,9 +101,29 @@ async def sync_project_events(
         SELECT milestone_id, title, target_date
         FROM project_milestones
         WHERE project_id = $1 AND status = 'active'
+        ORDER BY target_date ASC NULLS LAST
+        LIMIT 25
         """,
         (project_id,),
     )
+
+    def _event_changed(ev: discord.ScheduledEvent, name: str, start_t: datetime, end_t: datetime, desc: str) -> bool:
+        ev_start = getattr(ev, "start_time", None)
+        ev_end = getattr(ev, "end_time", None)
+        start_same = (
+            isinstance(ev_start, datetime)
+            and abs((ev_start - start_t).total_seconds()) < 60
+        )
+        end_same = (
+            isinstance(ev_end, datetime)
+            and abs((ev_end - end_t).total_seconds()) < 60
+        )
+        return not (
+            getattr(ev, "name", None) == name
+            and (getattr(ev, "description", None) or "") == (desc or "")
+            and start_same
+            and end_same
+        )
 
     for m in milestone_rows:
         mid = m["milestone_id"]
@@ -122,6 +142,8 @@ async def sync_project_events(
         existing_event = guild_events.get(mapped_event_id) if mapped_event_id else None
 
         if existing_event and existing_event.status == discord.EventStatus.scheduled:
+            if not _event_changed(existing_event, event_name, start_time, end_time, event_desc):
+                continue
             try:
                 await existing_event.edit(
                     name=event_name,
@@ -158,6 +180,8 @@ async def sync_project_events(
           AND status NOT IN ('Completed', 'Cancelled')
           AND COALESCE(is_private, FALSE) = FALSE
           AND is_deleted = FALSE AND deadline IS NOT NULL
+        ORDER BY deadline ASC
+        LIMIT 25
         """,
         (project_id,),
     )
@@ -179,6 +203,8 @@ async def sync_project_events(
         existing_event = guild_events.get(mapped_event_id) if mapped_event_id else None
 
         if existing_event and existing_event.status == discord.EventStatus.scheduled:
+            if not _event_changed(existing_event, event_name, start_time, end_time, event_desc):
+                continue
             try:
                 await existing_event.edit(
                     name=event_name,

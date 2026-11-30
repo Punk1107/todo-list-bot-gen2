@@ -46,7 +46,7 @@ async def _ready(request: web.Request) -> web.Response:
         from core.database import db
         if db._pool is None:
             return web.json_response({"ready": False, "error": "Database pool not initialized"}, status=503)
-        async with db.acquire() as conn:
+        async with db.acquire(timeout=3.0) as conn:
             await conn.fetchval("SELECT 1")
         return web.json_response({"ready": True}, status=200)
     except Exception as exc:

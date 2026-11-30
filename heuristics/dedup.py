@@ -153,23 +153,51 @@ async def find_potential_duplicate(
     )
     rows = await db.fetchall(query, params)
 
-    best_match: Optional[dict[str, Any]] = None
-    best_sim = 0.0
+    import asyncio
 
-    for r in rows:
-        tid = int(r["task_id"])
-        if exclude_task_id is not None and tid == int(exclude_task_id):
-            continue
-        existing_title = str(r["task"] or "")
-        sim = calculate_task_similarity(task_name, existing_title)
-        if sim >= threshold and sim > best_sim:
-            best_sim = sim
-            best_match = {
-                "task_id": tid,
-                "task": existing_title,
-                "similarity": round(best_sim, 2),
-                "similarity_pct": int(round(best_sim * 100)),
-            }
+    def _scan_best_match() -> Optional[dict[str, Any]]:
+        norm_query = re.sub(r"\s+", " ", task_name.strip().lower())
+        if not norm_query:
+            return None
+        query_trigrams = _extract_trigrams(norm_query)
+        q_len = len(norm_query)
+        best: Optional[dict[str, Any]] = None
+        best_s = 0.0
 
-    return best_match
+        for r in rows:
+            tid = int(r["task_id"])
+            if exclude_task_id is not None and tid == int(exclude_task_id):
+                continue
+            existing_title = str(r["task"] or "")
+            norm_existing = re.sub(r"\s+", " ", existing_title.strip().lower())
+            if not norm_existing:
+                continue
+            if norm_query == norm_existing:
+                sim = 1.0
+            else:
+                e_len = len(norm_existing)
+                max_len = max(q_len, e_len)
+                min_len = min(q_len, e_len)
+                # Fast upper-bound length check skips expensive O(N*M) Levenshtein DP when impossible
+                len_ratio = min_len / float(max_len) if max_len else 0.0
+                if len_ratio < threshold:
+                    t2 = _extract_trigrams(norm_existing)
+                    union_n = len(query_trigrams | t2)
+                    tri = (len(query_trigrams & t2) / float(union_n)) if union_n else 0.0
+                    if tri < threshold:
+                        continue
+                    sim = tri
+                else:
+                    sim = calculate_task_similarity(task_name, existing_title)
+            if sim >= threshold and sim > best_s:
+                best_s = sim
+                best = {
+                    "task_id": tid,
+                    "task": existing_title,
+                    "similarity": round(best_s, 2),
+                    "similarity_pct": int(round(best_s * 100)),
+                }
+        return best
+
+    return await asyncio.to_thread(_scan_best_match)
 

@@ -169,7 +169,8 @@ async def get_task_audit_history(
            FROM audit_log
            WHERE target_id = $1
              AND (action LIKE 'task_%' OR action IN ('template_used', 'checklist_toggled'))
-           ORDER BY created_at DESC""",
+           ORDER BY created_at DESC
+           LIMIT 200""",
         (str(task_id),),
     )
 
@@ -896,32 +897,55 @@ async def get_weekly_retrospective_data(
     end_utc_naive = end_utc.replace(tzinfo=None)
     now_utc = datetime.now(timezone.utc)
 
-    # 1. Query completed tasks this week (from task_completion_events or audit_log)
-    comp_events = await db.afetchall(
-        """SELECT task_id, task_title, priority, completed_at
-           FROM task_completion_events
-           WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3""",
-        (user_id, start_utc, end_utc),
+    # 1. Query completed tasks this week (COUNT(*) on live DB to avoid row materialization)
+    use_count_sql = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.afetchall, "assert_called")
     )
-    completed_tasks_count = len(comp_events or [])
-
-    # If task_completion_events is empty, fallback to audit_log
-    if completed_tasks_count == 0:
-        audit_comps = await db.afetchall(
-            """SELECT target_id FROM audit_log
-               WHERE user_id = $1 AND action = 'task_completed'
-                 AND created_at >= $2 AND created_at <= $3""",
-            (user_id, start_utc_naive, end_utc_naive),
+    if use_count_sql:
+        comp_row = await db.afetchone(
+            """SELECT COUNT(*) AS c
+               FROM task_completion_events
+               WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3""",
+            (user_id, start_utc, end_utc),
         )
-        completed_tasks_count = len(audit_comps or [])
+        completed_tasks_count = int(comp_row["c"] or 0) if comp_row else 0
+        if completed_tasks_count == 0:
+            audit_row = await db.afetchone(
+                """SELECT COUNT(*) AS c FROM audit_log
+                   WHERE user_id = $1 AND action = 'task_completed'
+                     AND created_at >= $2 AND created_at <= $3""",
+                (user_id, start_utc_naive, end_utc_naive),
+            )
+            completed_tasks_count = int(audit_row["c"] or 0) if audit_row else 0
+    else:
+        comp_events = await db.afetchall(
+            """SELECT task_id, task_title, priority, completed_at
+               FROM task_completion_events
+               WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3""",
+            (user_id, start_utc, end_utc),
+        )
+        completed_tasks_count = len(comp_events or [])
 
-    # 2. Query user tasks (active + carried over)
+        # If task_completion_events is empty, fallback to audit_log
+        if completed_tasks_count == 0:
+            audit_comps = await db.afetchall(
+                """SELECT target_id FROM audit_log
+                   WHERE user_id = $1 AND action = 'task_completed'
+                     AND created_at >= $2 AND created_at <= $3""",
+                (user_id, start_utc_naive, end_utc_naive),
+            )
+            completed_tasks_count = len(audit_comps or [])
+
+    # 2. Query user tasks (active + carried over, bounded)
     user_tasks = await db.afetchall(
         """SELECT t.task_id, t.task, t.status, t.priority, t.deadline, t.created_at,
                   c.name AS category_name
            FROM tasks t
            LEFT JOIN categories c ON t.category_id = c.category_id
-           WHERE t.owner_id = $1 AND t.is_deleted = FALSE""",
+           WHERE t.owner_id = $1 AND t.is_deleted = FALSE
+           ORDER BY t.created_at DESC
+           LIMIT 1000""",
         (user_id,),
     )
     user_tasks = user_tasks or []

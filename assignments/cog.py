@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from assignments import service
+from core.database import db
 from core.security import rate_limit_check
 from gamification import service as gamification_service
 from locales.i18n import t
@@ -267,20 +268,19 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
-        actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
+        actor_roles = [int(r.id) for r in getattr(interaction.user, "roles", [])]
         summary_pre = await service.get_assignment_summary(task_id)
         role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
         is_owner = str(task_row["owner_id"]) == uid
-        is_assigned = await service.is_user_assigned_to_task(task_id, uid, actor_roles)
+        is_direct_assigned = uid in summary_pre.user_ids
+        actor_role_set = set(actor_roles)
+        is_role_assigned = bool(actor_role_set and any(rid in actor_role_set for rid in summary_pre.role_ids))
+        is_assigned = is_direct_assigned or is_role_assigned
         if not (is_owner or is_assigned):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
-        role_authorized = bool(
-            not is_owner
-            and is_assigned
-            and not await service.is_user_assigned_to_task(task_id, uid, [])
-        )
+        role_authorized = bool(not is_owner and is_role_assigned and not is_direct_assigned)
 
         if task_row.get("project_id") is not None:
             blocker_row = await db.afetchone(
@@ -301,7 +301,7 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 return
 
         res = await service.handle_task_completion_attempt(
-            task_id, uid, role_member_ids=role_members
+            task_id, uid, role_member_ids=role_members, summary=summary_pre
         )
         if res.completed:
             awarded = await gamification_service.complete_personal_task(

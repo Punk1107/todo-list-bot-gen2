@@ -131,7 +131,9 @@ async def test_export_slash_command_html_and_csv():
 
     interaction = MagicMock()
     interaction.user.id = 12345
+    interaction.response.defer = AsyncMock()
     interaction.response.send_message = AsyncMock()
+    interaction.followup.send = AsyncMock()
 
     sample_tasks = [{"task_id": 1, "task": "Task A", "status": "Pending", "priority": 1, "deadline": None, "recurring": None, "category_id": None, "tags": None, "description": None, "created_at": None}]
     sample_cats = [{"category_id": 1, "name": "General", "emoji": "📝", "color": "#6366f1"}]
@@ -143,15 +145,16 @@ async def test_export_slash_command_html_and_csv():
 
         # 1. Default format (HTML)
         await cog.export.callback(cog, interaction, format=None)
-        assert interaction.response.send_message.called
-        call_args = interaction.response.send_message.call_args[1]
+        assert interaction.response.defer.called
+        assert interaction.followup.send.called
+        call_args = interaction.followup.send.call_args[1]
         assert "html" in call_args["file"].filename
 
         # 2. Explicit CSV format
         csv_choice = MagicMock()
         csv_choice.value = "csv"
-        interaction.response.send_message.reset_mock()
+        interaction.followup.send.reset_mock()
         await cog.export.callback(cog, interaction, format=csv_choice)
-        assert interaction.response.send_message.called
-        call_args_csv = interaction.response.send_message.call_args[1]
+        assert interaction.followup.send.called
+        call_args_csv = interaction.followup.send.call_args[1]
         assert "csv" in call_args_csv["file"].filename
