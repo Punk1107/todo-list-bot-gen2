@@ -53,7 +53,7 @@ _SUSPICIOUS_RE = re.compile(
     r"javascript:"
     r"|"
     # Inline event handler injection (onerror=, onclick=, etc.)
-    r"on\w+\s*="
+    r"\bon\w+\s*="
     r")",
     re.IGNORECASE,
 )
@@ -141,6 +141,11 @@ class RateLimiter:
     ) -> bool:
         now = time.monotonic()
         with self._lock:
+            if uid in self._blocked:
+                if now < self._blocked[uid]:
+                    self._stats["blocked"] += 1
+                    return True
+                del self._blocked[uid]
             q = bucket[uid]
             while q and q[0] < now - window:
                 q.popleft()
@@ -265,7 +270,10 @@ def rate_limit_check(check_type: str = "command"):
                 else:
                     msg = t("rate_limited", lang, seconds=secs)
 
-                await interaction.response.send_message(msg, ephemeral=True)
+                if interaction.response.is_done():
+                    await interaction.followup.send(msg, ephemeral=True)
+                else:
+                    await interaction.response.send_message(msg, ephemeral=True)
                 return
 
             if isinstance(self_or_interaction, discord.Interaction):

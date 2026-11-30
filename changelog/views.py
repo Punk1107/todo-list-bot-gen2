@@ -60,7 +60,7 @@ class ChangelogPreviewView(ui.View):
                 is_guild_admin=is_admin,
                 caller_guild_id=str(interaction.guild.id),
             )
-        except collab_service.ProjectPermissionError:
+        except (collab_service.ProjectPermissionError, collab_service.ProjectNotFound):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -72,7 +72,7 @@ class ChangelogPreviewView(ui.View):
         me = interaction.guild.me
         if me:
             perms = target_ch.permissions_for(me)
-            if not perms.send_messages or not perms.embed_links:
+            if not perms.send_messages or not perms.embed_links or not perms.attach_files:
                 await interaction.response.send_message(
                     t("changelog_channel_no_perm", lang, channel=target_ch.mention),
                     ephemeral=True,

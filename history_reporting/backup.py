@@ -139,7 +139,7 @@ async def build_backup_bundle(
             """SELECT pd.* FROM project_documents pd
                LEFT JOIN tasks t ON t.task_id = pd.task_id
                WHERE (
-                   pd.author_id=$1
+                   (pd.author_id=$1 AND pd.project_id IS NULL)
                    OR pd.project_id IN (
                        SELECT project_id FROM project_members WHERE user_id=$1
                        UNION
@@ -162,33 +162,32 @@ async def build_backup_bundle(
     attachments_list: list[dict[str, Any]] = []
 
     if task_ids:
-        placeholders = ",".join(f"${i + 1}" for i in range(len(task_ids)))
         cl_rows = await db.afetchall(
-            f"SELECT * FROM task_checklists WHERE task_id IN ({placeholders}) ORDER BY position ASC",
-            tuple(task_ids),
+            "SELECT * FROM task_checklists WHERE task_id = ANY($1::int[]) ORDER BY position ASC",
+            (task_ids,),
         )
         for cr in (cl_rows or []):
             checklists_map.setdefault(int(cr["task_id"]), []).append(dict(cr))
 
         cm_rows = await db.afetchall(
-            f"SELECT * FROM task_comments WHERE task_id IN ({placeholders}) ORDER BY created_at ASC",
-            tuple(task_ids),
+            "SELECT * FROM task_comments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC",
+            (task_ids,),
         )
         for mr in (cm_rows or []):
             comments_map.setdefault(int(mr["task_id"]), []).append(dict(mr))
 
         as_rows = await db.afetchall(
-            f"""SELECT task_id, user_id FROM task_assignees WHERE task_id IN ({placeholders})
-                UNION
-                SELECT task_id, user_id FROM task_assignments WHERE task_id IN ({placeholders})""",
-            tuple(task_ids),
+            """SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1::int[])
+               UNION
+               SELECT task_id, user_id FROM task_assignments WHERE task_id = ANY($1::int[])""",
+            (task_ids,),
         )
         for ar in (as_rows or []):
             assignees_map.setdefault(int(ar["task_id"]), []).append(str(ar["user_id"]))
 
         att_rows = await db.afetchall(
-            f"SELECT * FROM task_attachments WHERE task_id IN ({placeholders}) ORDER BY created_at ASC",
-            tuple(task_ids),
+            "SELECT * FROM task_attachments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC",
+            (task_ids,),
         )
         attachments_list = [dict(a) for a in (att_rows or [])]
 

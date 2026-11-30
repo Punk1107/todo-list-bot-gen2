@@ -154,18 +154,14 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         if task_id <= 0 or task_id > _MAX_INT32:
             return
         guild_id_raw = getattr(payload, "guild_id", None)
-        guild_clause = ""
-        params: tuple = (task_id, user_id)
         if isinstance(guild_id_raw, int):
             guild_clause = "AND (guild_id IS NULL OR guild_id = $3)"
-            params = (task_id, user_id, str(guild_id_raw))
+            params: tuple = (task_id, user_id, str(guild_id_raw))
+        else:
+            guild_clause = "AND guild_id IS NULL"
+            params = (task_id, user_id)
 
-        # Update task status to completed only if actor is owner or assigned,
-        # and task does not have pending DoD checklists, collective all_signoff, or active blockers.
-        res = await db.execute(
-            f"""
-            UPDATE tasks
-            SET status = 'Completed', completed_at = NOW()
+        where_conditions = f"""
             WHERE task_id = $1
               AND is_deleted = FALSE
               AND status IN ('Pending', 'In_Progress')
@@ -187,6 +183,32 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
                   OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = tasks.task_id AND ta.user_id = $2)
                   OR EXISTS (SELECT 1 FROM task_assignments ta2 WHERE ta2.task_id = tasks.task_id AND ta2.user_id = $2)
               )
+        """
+
+        if getattr(db, "_pool", None) is not None:
+            eligible = await db.afetchone(
+                f"SELECT task_id FROM tasks {where_conditions}",
+                params,
+            )
+            if not eligible:
+                return
+            from gamification import service as gamification_service
+            awarded = await gamification_service.complete_personal_task(
+                task_id, user_id, allow_assigned=True
+            )
+            if awarded is not None:
+                await db.alog_action(user_id, "task_completed", str(task_id))
+                try:
+                    await message.add_reaction("🎉")
+                except Exception:
+                    pass
+            return
+
+        res = await db.execute(
+            f"""
+            UPDATE tasks
+            SET status = 'Completed', completed_at = NOW(), updated_at = NOW()
+            {where_conditions}
             """,
             params,
         )

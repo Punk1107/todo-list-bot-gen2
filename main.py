@@ -286,8 +286,8 @@ async def on_ready() -> None:
     # If any guild has set an admin_log_channel_id via /monitoring setup,
     # apply it now so alerts work correctly after a restart.
     if config.monitoring.enabled and bot._alert_dispatcher and bot.guilds:
-        try:
-            for guild in bot.guilds:
+        for guild in bot.guilds:
+            try:
                 ch_id_str = await db.get_guild_setting(str(guild.id), "admin_log_channel_id")
                 if ch_id_str:
                     ch_id = int(ch_id_str)
@@ -296,8 +296,8 @@ async def on_ready() -> None:
                         "Monitoring: loaded admin_log_channel_id=%s for guild %s (%s)",
                         ch_id, guild.id, guild.name,
                     )
-        except Exception as exc:
-            log.warning("Monitoring: could not load guild settings: %s", exc)
+            except Exception as exc:
+                log.warning("Monitoring: could not load guild settings for %s: %s", guild.id, exc)
 
     await bot.change_presence(
         activity=discord.Activity(
@@ -421,6 +421,26 @@ async def on_app_command_error(
         pass   # interaction already responded — safe to ignore
     except Exception as exc:
         log.debug("on_app_command_error: could not reply: %s", exc)
+
+
+@bot.event
+async def on_app_command_completion(
+    interaction: discord.Interaction,
+    command: discord.app_commands.Command | discord.app_commands.ContextMenu,
+) -> None:
+    """Record successful slash command executions for /cmdstats."""
+    if not config.monitoring.enabled:
+        return
+    try:
+        from monitoring.commands_log import commands_logger
+        commands_logger.log_command(
+            getattr(command, "qualified_name", getattr(command, "name", "-")),
+            user_id=str(interaction.user.id),
+            guild_id=str(interaction.guild_id or "DM"),
+            success=True,
+        )
+    except Exception as exc:
+        log.debug("on_app_command_completion log failed: %s", exc)
 
 
 bot.tree.on_error = on_app_command_error

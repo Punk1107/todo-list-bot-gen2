@@ -36,7 +36,10 @@ CREATE POLICY projects_update ON projects
     )
     WITH CHECK (
         owner_id = current_app_user()
-        OR get_project_role(project_id, current_app_user()) = 'lead'
+        OR (
+            get_project_role(project_id, current_app_user()) = 'lead'
+            AND owner_id = (SELECT p.owner_id FROM projects p WHERE p.project_id = projects.project_id)
+        )
     );
 
 DROP POLICY IF EXISTS projects_delete ON projects;

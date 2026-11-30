@@ -19,13 +19,17 @@ def hash_feed_token(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+_ICAL_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def escape_ical(value: str) -> str:
-    return (value.replace("\\", "\\\\")
-                 .replace("\r\n", "\n")
-                 .replace("\r", "\n")
-                 .replace("\n", "\\n")
-                 .replace(",", "\\,")
-                 .replace(";", "\\;"))
+    cleaned = _ICAL_CONTROL_RE.sub("", str(value))
+    return (cleaned.replace("\\", "\\\\")
+                   .replace("\r\n", "\n")
+                   .replace("\r", "\n")
+                   .replace("\n", "\\n")
+                   .replace(",", "\\,")
+                   .replace(";", "\\;"))
 
 
 def _fold_ical_line(line: str) -> str:

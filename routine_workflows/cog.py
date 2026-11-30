@@ -374,7 +374,8 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
     async def template_create(self, interaction: discord.Interaction) -> None:
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        gid = str(interaction.guild_id) if interaction.guild_id else None
+        is_guild_manager = self._has_manage_guild_permission(interaction)
+        gid = str(interaction.guild_id) if (interaction.guild_id and is_guild_manager) else None
         await interaction.response.send_modal(
             TemplateCreateModal(user_id=uid, lang=lang, guild_id=gid)
         )
@@ -502,17 +503,14 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
         gid = str(interaction.guild_id) if interaction.guild_id else None
         await interaction.response.defer(ephemeral=True)
 
-        # Check if built-in
-        if name.strip().lower() in service.BUILT_IN_TEMPLATES:
-            await interaction.followup.send(t("template_cannot_delete_builtin", lang), ephemeral=True)
-            return
-
         is_admin = interaction.user.guild_permissions.manage_guild if interaction.guild and isinstance(interaction.user, discord.Member) else False
         deleted = await service.delete_custom_template(
             name=name, owner_id=uid, is_admin=is_admin, guild_id=gid
         )
         if deleted:
             await interaction.followup.send(t("template_deleted_success", lang, name=name), ephemeral=True)
+        elif name.strip().lower() in service.BUILT_IN_TEMPLATES:
+            await interaction.followup.send(t("template_cannot_delete_builtin", lang), ephemeral=True)
         else:
             await interaction.followup.send(t("template_not_found_or_denied", lang), ephemeral=True)
 
@@ -555,7 +553,7 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
             await interaction.followup.send(t("routine_role_required", lang), ephemeral=True)
             return
 
-        tmpl = await service.get_template(template, owner_id=uid, guild_id=gid)
+        tmpl = await service.get_template(template, owner_id=None, guild_id=gid)
         if not tmpl:
             await interaction.followup.send(t("template_not_found", lang, name=template), ephemeral=True)
             return

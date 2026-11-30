@@ -281,9 +281,18 @@ class BooleanSearchParser:
             return TermNode("t.status = ?", mapped_status)
 
         # 4. Assignee / Owner
-        if key in ("assignee", "owner"):
+        if key == "owner":
             cleaned_id = re.sub(r"[<@!>]", "", val)
             return TermNode("t.owner_id = ?", cleaned_id)
+        if key == "assignee":
+            cleaned_id = re.sub(r"[<@!>]", "", val)
+            return OrNode(
+                TermNode("t.owner_id = ?", cleaned_id),
+                OrNode(
+                    TermNode("EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.task_id AND ta.user_id = ?)", cleaned_id),
+                    TermNode("EXISTS (SELECT 1 FROM task_assignments ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = ?)", cleaned_id),
+                ),
+            )
 
         # 5. Due (Deadline)
         if key in ("due", "deadline"):

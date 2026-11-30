@@ -145,9 +145,12 @@ class AttachmentDeleteButton(ui.Button):
 
         await interaction.followup.send(t("storage_deleted_success", lang), ephemeral=True)
         try:
-            await interaction.message.edit(embed=embed, view=view)  # type: ignore[union-attr]
+            await interaction.edit_original_response(embed=embed, view=view)
         except Exception:
-            pass
+            try:
+                await interaction.message.edit(embed=embed, view=view)  # type: ignore[union-attr]
+            except Exception:
+                pass
 
 
 async def _fetch_task_name(task_id: int) -> Optional[dict]:
@@ -234,9 +237,12 @@ class AttachmentDeleteSelect(ui.Select):
 
         await interaction.followup.send(t("storage_deleted_success", self.lang), ephemeral=True)
         try:
-            await interaction.message.edit(embed=embed, view=view)
+            await interaction.edit_original_response(embed=embed, view=view)
         except Exception:
-            pass
+            try:
+                await interaction.message.edit(embed=embed, view=view)
+            except Exception:
+                pass
 
 
 class TaskAttachmentsView(ui.View):

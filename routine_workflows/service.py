@@ -305,6 +305,10 @@ async def create_custom_template(
         from utils.helpers import ensure_user
         await ensure_user(str(owner_id))
     cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Template name cannot be empty.")
+    if cleaned_name.lower() in BUILT_IN_TEMPLATES:
+        raise ValueError(f"Template name '{cleaned_name}' is reserved for a built-in template.")
     priority = max(0, min(7, int(priority)))
     json_str = json.dumps(items, ensure_ascii=False)
 
@@ -965,12 +969,15 @@ async def save_checklist_template_from_task(
     items = await get_checklists(task_id)
     if not items:
         raise ValueError(f"Task #{task_id} has no checklist items to save.")
+    is_private_source = bool(task_row.get("is_private"))
+    effective_gid = None if is_private_source else guild_id
+    effective_shared = False if is_private_source else is_shared
     return await create_checklist_template(
         name=name,
         items=[it.title for it in items],
         owner_id=owner_id,
-        guild_id=guild_id,
-        is_shared=is_shared,
+        guild_id=effective_gid,
+        is_shared=effective_shared,
         description=description or f"Saved from task #{task_id}",
     )
 

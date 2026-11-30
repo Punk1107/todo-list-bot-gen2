@@ -156,6 +156,17 @@ async def update_voice_channel_status(
     return False
 
 
+_GUILD_VOICE_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _get_guild_voice_lock(guild_id: int) -> asyncio.Lock:
+    lock = _GUILD_VOICE_LOCKS.get(guild_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _GUILD_VOICE_LOCKS[guild_id] = lock
+    return lock
+
+
 async def play_chime_in_voice(
     voice_channel: discord.VoiceChannel,
     phase: str = "work",
@@ -164,38 +175,62 @@ async def play_chime_in_voice(
     Connect to voice channel and play in-memory synthesized chime without FFmpeg.
     """
     guild = voice_channel.guild
-    # Check bot permissions in voice channel
-    bot_member = guild.me
-    perms = voice_channel.permissions_for(bot_member)
-    if not (perms.connect and perms.speak):
-        log.debug("Bot lacks CONNECT or SPEAK permissions in voice channel %s", voice_channel.id)
+    if guild is None:
         return
 
-    freqs = audio_synth.WORK_START_FREQS if phase == "work" else audio_synth.BREAK_START_FREQS
-    pcm_bytes = audio_synth.synthesize_chime_pcm(
-        duration=1.8 if phase == "work" else 2.2,
-        freqs=freqs,
-        volume=0.65,
-    )
-    source = audio_synth.ChimeAudioSource(pcm_bytes)
+    # Respect user chime settings: skip chime if all human members in channel disabled chimes
+    human_members = [m for m in getattr(voice_channel, "members", []) if not getattr(m, "bot", False)]
+    if human_members:
+        any_enabled = False
+        for m in human_members:
+            try:
+                if await get_user_chime_setting(str(m.id)):
+                    any_enabled = True
+                    break
+            except Exception:
+                any_enabled = True
+                break
+        if not any_enabled:
+            return
 
-    vc: Optional[discord.VoiceClient] = guild.voice_client  # type: ignore[assignment]
-    try:
-        if vc is None:
-            vc = await voice_channel.connect(timeout=5.0, reconnect=False)
-        elif vc.channel != voice_channel:
-            await vc.move_to(voice_channel)
-
-        if vc and vc.is_connected() and not vc.is_playing():
-            vc.play(source)
-            # Wait for audio playback to finish
-            await asyncio.sleep(2.0)
-    except Exception as exc:
-        log.debug("Could not play voice chime in channel %s: %s", voice_channel.id, exc)
-    finally:
-        # Disconnect cleanly after chime
+    lock = _get_guild_voice_lock(guild.id)
+    async with lock:
+        vc: Optional[discord.VoiceClient] = None
         try:
-            if vc and vc.is_connected():
-                await vc.disconnect(force=True)
-        except Exception:
-            pass
+            bot_member = guild.me
+            if bot_member is None:
+                return
+            perms = voice_channel.permissions_for(bot_member)
+            if not (perms.connect and perms.speak):
+                log.debug("Bot lacks CONNECT or SPEAK permissions in voice channel %s", voice_channel.id)
+                return
+
+            duration = 1.8 if phase == "work" else 2.2
+            freqs = audio_synth.WORK_START_FREQS if phase == "work" else audio_synth.BREAK_START_FREQS
+            pcm_bytes = await asyncio.to_thread(
+                audio_synth.synthesize_chime_pcm,
+                duration=duration,
+                freqs=freqs,
+                volume=0.65,
+            )
+            source = audio_synth.ChimeAudioSource(pcm_bytes)
+
+            vc = guild.voice_client  # type: ignore[assignment]
+            if vc is None:
+                vc = await voice_channel.connect(timeout=5.0, reconnect=False)
+            elif vc.channel != voice_channel:
+                await vc.move_to(voice_channel)
+
+            if vc and vc.is_connected() and not vc.is_playing():
+                vc.play(source)
+                # Wait for full audio playback to finish
+                await asyncio.sleep(duration + 0.25)
+        except Exception as exc:
+            log.debug("Could not play voice chime in channel %s: %s", voice_channel.id, exc)
+        finally:
+            # Disconnect cleanly after chime
+            try:
+                if vc and vc.is_connected():
+                    await vc.disconnect(force=True)
+            except Exception:
+                pass

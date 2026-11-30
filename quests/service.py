@@ -53,7 +53,7 @@ async def create_quest(
             str(guild_id),
             str(creator_id),
             clean_title,
-            description.strip() if description else None,
+            description.strip()[:1500] if description and description.strip() else None,
             clean_target,
             clean_min,
             clean_exp,
@@ -121,37 +121,64 @@ async def record_task_contribution(guild_id: str, user_id: str) -> Optional[dict
     quest_id = quest.quest_id
     uid = str(user_id)
 
-    # Atomically increment quest completion and transition status on target hit
-    # so concurrent completions cannot double-trigger reward distribution.
-    updated_row = await db.fetchone(
-        """
-        UPDATE guild_quests
-        SET completed_tasks = completed_tasks + 1,
-            status = CASE
-                WHEN completed_tasks + 1 >= target_tasks THEN 'completed'
-                ELSE status
-            END
-        WHERE quest_id = $1
-          AND status = 'active'
-          AND end_date > NOW()
-        RETURNING *
-        """,
-        (quest_id,),
-    )
-    if not updated_row:
-        return None
-
-    # Upsert participant contribution
-    await db.execute(
-        """
-        INSERT INTO guild_quest_participants (quest_id, user_id, tasks_contributed, last_contributed_at)
-        VALUES ($1, $2, 1, NOW())
-        ON CONFLICT (quest_id, user_id) DO UPDATE SET
-            tasks_contributed = guild_quest_participants.tasks_contributed + 1,
-            last_contributed_at = NOW()
-        """,
-        quest_id, uid,
-    )
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                updated_row = await conn.fetchrow(
+                    """
+                    UPDATE guild_quests
+                    SET completed_tasks = completed_tasks + 1,
+                        status = CASE
+                            WHEN completed_tasks + 1 >= target_tasks THEN 'completed'
+                            ELSE status
+                        END
+                    WHERE quest_id = $1
+                      AND status = 'active'
+                      AND end_date > NOW()
+                    RETURNING *
+                    """,
+                    quest_id,
+                )
+                if not updated_row:
+                    return None
+                await conn.execute(
+                    """
+                    INSERT INTO guild_quest_participants (quest_id, user_id, tasks_contributed, last_contributed_at)
+                    VALUES ($1, $2, 1, NOW())
+                    ON CONFLICT (quest_id, user_id) DO UPDATE SET
+                        tasks_contributed = guild_quest_participants.tasks_contributed + 1,
+                        last_contributed_at = NOW()
+                    """,
+                    quest_id, uid,
+                )
+    else:
+        updated_row = await db.fetchone(
+            """
+            UPDATE guild_quests
+            SET completed_tasks = completed_tasks + 1,
+                status = CASE
+                    WHEN completed_tasks + 1 >= target_tasks THEN 'completed'
+                    ELSE status
+                END
+            WHERE quest_id = $1
+              AND status = 'active'
+              AND end_date > NOW()
+            RETURNING *
+            """,
+            (quest_id,),
+        )
+        if not updated_row:
+            return None
+        await db.execute(
+            """
+            INSERT INTO guild_quest_participants (quest_id, user_id, tasks_contributed, last_contributed_at)
+            VALUES ($1, $2, 1, NOW())
+            ON CONFLICT (quest_id, user_id) DO UPDATE SET
+                tasks_contributed = guild_quest_participants.tasks_contributed + 1,
+                last_contributed_at = NOW()
+            """,
+            quest_id, uid,
+        )
 
     db.query_cache.invalidate_table("guild_quests")
     db.query_cache.invalidate_table("guild_quest_participants")

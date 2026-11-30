@@ -111,14 +111,19 @@ async def apply_migration(dry_run: bool = False, rollback: bool = False) -> None
         return
 
     await db.initialize()
-    async with db.acquire() as conn:
-        async with conn.transaction():
-            for idx, stmt in enumerate(statements, 1):
-                clean = stmt.strip()
-                if not clean:
-                    continue
-                log.info("Executing statement %d/%d: %.60s...", idx, len(statements), clean.replace("\n", " "))
-                await conn.execute(clean)
+    try:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                for idx, stmt in enumerate(statements, 1):
+                    clean = stmt.strip()
+                    if not clean:
+                        continue
+                    log.info("Executing statement %d/%d: %.60s...", idx, len(statements), clean.replace("\n", " "))
+                    await conn.execute(clean)
+    finally:
+        if getattr(db, "_pool", None) is not None:
+            await db._pool.close()
+            db._pool = None
 
     log.info("Successfully executed all RLS statements!")
 

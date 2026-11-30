@@ -34,7 +34,7 @@ async def send_kudos(
     if f_uid == t_uid:
         raise ValueError("Cannot send kudos to yourself.")
 
-    clean_reason = reason.strip()
+    clean_reason = reason.strip()[:300]
     if not clean_reason:
         raise ValueError("A reason for the kudos must be provided.")
 
@@ -81,9 +81,8 @@ async def send_kudos(
                     if role is None:
                         raise ValueError("Cannot attach a task from a project you are not a member of.")
             if task_id is not None and (
-                (t_gid is None and t_owner is None)
+                (t_gid is None and (t_owner is None or str(t_owner) == f_uid))
                 or str(t_gid or "") == str(guild_id)
-                or str(t_owner or "") == f_uid
             ):
                 task_title = t_row["task"]
             else:
@@ -168,7 +167,12 @@ async def get_user_recent_kudos(
     if guild_id:
         rows = await db.fetchall(
             """
-            SELECT pk.*, t.task AS task_title
+            SELECT pk.*,
+                   CASE
+                       WHEN t.is_deleted = FALSE AND COALESCE(t.is_private, FALSE) = FALSE
+                       THEN t.task
+                       ELSE NULL
+                   END AS task_title
             FROM peer_kudos pk
             LEFT JOIN tasks t ON pk.task_id = t.task_id
             WHERE pk.to_user_id = $1 AND pk.created_at >= $2 AND pk.guild_id = $3
@@ -180,7 +184,12 @@ async def get_user_recent_kudos(
     else:
         rows = await db.fetchall(
             """
-            SELECT pk.*, t.task AS task_title
+            SELECT pk.*,
+                   CASE
+                       WHEN t.is_deleted = FALSE AND COALESCE(t.is_private, FALSE) = FALSE
+                       THEN t.task
+                       ELSE NULL
+                   END AS task_title
             FROM peer_kudos pk
             LEFT JOIN tasks t ON pk.task_id = t.task_id
             WHERE pk.to_user_id = $1 AND pk.created_at >= $2

@@ -149,12 +149,13 @@ class KudosCog(commands.Cog, name="Kudos"):
             title=f"💖 ประวัติคำขอบคุณของ {target.display_name}",
             color=discord.Color.from_rgb(255, 105, 180),
         )
-        for k in recent:
+        for k in recent[:25]:
             date_str = k["created_at"].strftime("%Y-%m-%d")
             task_info = f" (งาน #{k['task_id']})" if k.get("task_id") else ""
+            reason_val = str(k.get("reason") or "")[:900]
             embed.add_field(
-                name=f"จาก <@{k['from_user_id']}> ({date_str}){task_info}",
-                value=f"• *\"{k['reason']}\"* (`+{k['points']} EXP`)",
+                name=f"จาก <@{k['from_user_id']}> ({date_str}){task_info}"[:256],
+                value=f"• *\"{reason_val}\"* (`+{k['points']} EXP`)"[:1024],
                 inline=False,
             )
         await interaction.response.send_message(embed=embed, ephemeral=True)

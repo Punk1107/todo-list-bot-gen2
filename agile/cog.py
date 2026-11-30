@@ -649,6 +649,16 @@ class AgileCog(commands.Cog, name="Agile"):
             await interaction.followup.send(f"❌ ไม่พบ Sprint #{sprint_id} ในโปรเจกต์ #{project_id}", ephemeral=True)
             return
 
+        from collaboration import service as collab_service
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        try:
+            await collab_service.get_project_task(
+                task_id, project_id, str(interaction.guild.id), actor_id=uid, is_guild_admin=is_admin
+            )
+        except Exception:
+            await interaction.followup.send(f"❌ ไม่พบงาน `#{task_id}` หรือไม่มีสิทธิ์เข้าถึงในโปรเจกต์ #{project_id}", ephemeral=True)
+            return
+
         ok = await service.add_task_to_sprint(task_id, sprint_id, project_id)
         if ok:
             await interaction.followup.send(f"✅ ดึงงาน `#{task_id}` เข้าสู่ **Sprint #{sprint_id} ({sprint_obj.name})** สำเร็จ!", ephemeral=True)
@@ -791,6 +801,16 @@ class AgileCog(commands.Cog, name="Agile"):
         await interaction.response.defer(ephemeral=True)
 
         if not await _verify_project_access(interaction, project_id, lang, require_member=True, deferred=True):
+            return
+
+        from collaboration import service as collab_service
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        try:
+            await collab_service.get_project_task(
+                task_id, project_id, str(interaction.guild.id), actor_id=uid, is_guild_admin=is_admin
+            )
+        except Exception:
+            await interaction.followup.send(f"❌ ไม่พบงาน `#{task_id}` หรือไม่มีสิทธิ์เข้าถึงในโปรเจกต์ #{project_id}", ephemeral=True)
             return
 
         try:

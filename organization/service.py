@@ -253,16 +253,28 @@ async def create_saved_filter(
 
     crit_json = json.dumps(criteria.to_dict())
 
-    row = await db.afetchone(
-        """INSERT INTO saved_filters (owner_id, guild_id, name, criteria, created_at, updated_at)
-           VALUES ($1, $2, $3, $4::jsonb, NOW(), NOW())
-           ON CONFLICT (owner_id, name) DO UPDATE
-           SET criteria = EXCLUDED.criteria,
-               guild_id = EXCLUDED.guild_id,
-               updated_at = NOW()
-           RETURNING *""",
-        (owner_id, guild_id, clean_name, crit_json),
-    )
+    if existing:
+        row = await db.afetchone(
+            """UPDATE saved_filters
+               SET name = $1,
+                   criteria = $2::jsonb,
+                   guild_id = $3,
+                   updated_at = NOW()
+               WHERE filter_id = $4 AND owner_id = $5
+               RETURNING *""",
+            (clean_name, crit_json, guild_id, existing.filter_id, owner_id),
+        )
+    else:
+        row = await db.afetchone(
+            """INSERT INTO saved_filters (owner_id, guild_id, name, criteria, created_at, updated_at)
+               VALUES ($1, $2, $3, $4::jsonb, NOW(), NOW())
+               ON CONFLICT (owner_id, name) DO UPDATE
+               SET criteria = EXCLUDED.criteria,
+                   guild_id = EXCLUDED.guild_id,
+                   updated_at = NOW()
+               RETURNING *""",
+            (owner_id, guild_id, clean_name, crit_json),
+        )
     db.query_cache.invalidate_table("saved_filters")
     return SavedFilter.from_record(row)
 
@@ -367,9 +379,9 @@ async def execute_saved_filter(
         guild_ph = f"${idx + 1}"
         where_clauses.append(
             f"(t.owner_id = {user_ph} OR (t.guild_id = {guild_ph} AND COALESCE(t.is_private, FALSE) = FALSE "
-            f"AND (t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id "
+            f"AND t.project_id IS NOT NULL AND EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id "
             f"AND (p.owner_id = {user_ph} OR EXISTS ("
-            f"SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {user_ph}))))))"
+            f"SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {user_ph})))))"
         )
         params.extend([user_id, guild_id])
         idx += 2

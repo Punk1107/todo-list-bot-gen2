@@ -110,6 +110,10 @@ class HealthMonitor:
             try:
                 self._latest = await self._take_snapshot()
                 self._log_snapshot(self._latest)
+                if not self._latest.is_healthy and self._bot is not None:
+                    dispatcher = getattr(self._bot, "_alert_dispatcher", None)
+                    if dispatcher is not None:
+                        await dispatcher.dispatch_health_alert(self._latest)
             except Exception as exc:
                 log.error("HealthMonitor snapshot failed: %s", exc, exc_info=True)
             await asyncio.sleep(self._interval)
@@ -258,8 +262,9 @@ class HealthMonitor:
             ),
             inline=True,
         )
-        snap_ts = int(snap.timestamp)
-        embed.set_footer(text=f"{t('health_last_checked', lang)} · <t:{snap_ts}:R>")
+        from datetime import datetime, timezone
+        embed.timestamp = datetime.fromtimestamp(snap.timestamp, tz=timezone.utc)
+        embed.set_footer(text=t("health_last_checked", lang))
         return embed
 
 

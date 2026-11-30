@@ -7,6 +7,7 @@ calls, Discord DM delivery) on the serverless Edge, leaving the bot lightweight.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Optional
@@ -104,12 +105,17 @@ class AnalyticsClient:
                     return None, "No metrics returned by Edge Function"
 
                 metrics = WeeklyMetrics.from_dict(metrics_data)
+                if send_dm and data.get("dmSent") is False:
+                    return metrics, None
                 chart_url: str = data.get("chartUrl", "")
                 return metrics, chart_url
 
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             log.error("[analytics] HTTP client error calling Edge Function: %s", exc)
             return None, f"Network error: {exc}"
+        except (ValueError, KeyError, TypeError) as exc:
+            log.error("[analytics] Invalid response payload from Edge Function: %s", exc)
+            return None, f"Invalid response from Edge Function: {exc}"
 
     async def trigger_cron_batch(self) -> tuple[int, int]:
         """

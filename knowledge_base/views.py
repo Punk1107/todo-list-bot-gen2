@@ -228,6 +228,7 @@ class DocViewerView(ui.View):
                     task_id=self.doc.task_id,
                     require_write=require_write,
                     is_guild_admin=is_admin,
+                    allow_deleted_task=not require_write,
                 )
             except (doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
                 await interaction.response.send_message(t(str(exc), self.lang), ephemeral=True)

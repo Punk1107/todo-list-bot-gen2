@@ -20,10 +20,11 @@ class CalendarFeedCog(commands.Cog, name="Calendar Feed"):
     )
 
     async def _replace_token(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        public_url = config.webserver.public_url
-        parts = urlsplit(public_url or "")
+        public_url = (config.webserver.public_url or "").strip().rstrip("/")
+        parts = urlsplit(public_url)
         if (
             not public_url
             or parts.scheme != "https"
@@ -32,7 +33,7 @@ class CalendarFeedCog(commands.Cog, name="Calendar Feed"):
             or parts.query
             or parts.fragment
         ):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("calendar_public_url_missing", lang), ephemeral=True
             )
             return
@@ -46,7 +47,7 @@ class CalendarFeedCog(commands.Cog, name="Calendar Feed"):
             (uid, hash_feed_token(token)),
         )
         url = f"{public_url}/calendar/{token}.ics"
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("calendar_link_created", lang, url=url), ephemeral=True
         )
 
@@ -60,13 +61,14 @@ class CalendarFeedCog(commands.Cog, name="Calendar Feed"):
 
     @calendar_group.command(name="revoke", description="Disable your calendar subscription link")
     async def calendar_revoke(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         result = await db.aexecute(
             "DELETE FROM calendar_feed_tokens WHERE user_id=$1", (uid,)
         )
         revoked = not result.endswith(" 0")
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("calendar_revoked" if revoked else "calendar_no_link", lang),
             ephemeral=True,
         )

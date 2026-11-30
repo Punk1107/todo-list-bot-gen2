@@ -45,11 +45,13 @@ def evaluate_streak_update(
         return current_streak + 1, False, False, freeze_tokens
 
     # Case 3: Vacation Mode active / bridging
-    # Shield the streak only when vacation covered last_day through completion_day (or the day right before)
+    # Shield the streak only when vacation covered last_day through completion_day
+    # and the gap is within the max vacation window (91 days) so broken ancient streaks cannot be resurrected
     if (
         vacation_until is not None
         and vacation_until >= last_day
         and completion_day <= vacation_until + timedelta(days=1)
+        and (completion_day - last_day).days <= 91
     ):
         return current_streak + 1, False, True, freeze_tokens
 

@@ -51,12 +51,12 @@ async def soft_delete_task(
                 caller_guild_id=str(guild_id) if guild_id is not None else None,
             )
             if not can_delete:
-                # Fall back to checking if user is lead
-                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                try:
+                    proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                except collab_service.ProjectNotFound:
+                    return False
                 if proj.owner_id != user_id:
-                    role = await collab_service.get_member_role(int(t_proj_id), user_id)
-                    if role != "lead":
-                        return False
+                    return False
     else:
         # Personal task — only the owner (or guild admin of the same guild when task is guild-scoped) can delete
         same_guild_admin = bool(
@@ -152,7 +152,10 @@ async def restore_task(
             return False, "permission_denied", None
         if not (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) and task_owner != user_id:
             from collaboration import service as collab_service
-            proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+            try:
+                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+            except collab_service.ProjectNotFound:
+                return False, "permission_denied", None
             if proj.owner_id != user_id:
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
                 if role != "lead":
@@ -164,13 +167,23 @@ async def restore_task(
         if task_owner != user_id and not same_guild_admin:
             return False, "permission_denied", None
 
-    # Restore main task and any subtasks
-    await db.aexecute(
-        """UPDATE tasks
-           SET is_deleted=FALSE, deleted_at=NULL
-           WHERE task_id=$1 OR parent_task_id=$1""",
-        (task_id,),
-    )
+    # Restore main task and subtasks deleted alongside it (avoid reviving earlier independently deleted subtasks)
+    if del_at is not None:
+        aware_del_at = del_at if del_at.tzinfo else del_at.replace(tzinfo=timezone.utc)
+        await db.aexecute(
+            """UPDATE tasks
+               SET is_deleted=FALSE, deleted_at=NULL
+               WHERE task_id=$1
+                  OR (parent_task_id=$1 AND (deleted_at IS NULL OR deleted_at >= $2 - INTERVAL '5 seconds'))""",
+            (task_id, aware_del_at),
+        )
+    else:
+        await db.aexecute(
+            """UPDATE tasks
+               SET is_deleted=FALSE, deleted_at=NULL
+               WHERE task_id=$1 OR parent_task_id=$1""",
+            (task_id,),
+        )
 
     # If this was a subtask, restore parent if parent is currently soft-deleted
     if parent_id is not None:
@@ -277,7 +290,10 @@ async def hard_delete_trash(
             return False
         if not (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) and task_owner != user_id:
             from collaboration import service as collab_service
-            proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+            try:
+                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+            except collab_service.ProjectNotFound:
+                return False
             if proj.owner_id != user_id:
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
                 if role != "lead":
@@ -294,6 +310,8 @@ async def hard_delete_trash(
         (task_id,),
     )
     db.invalidate_stats(task_owner)
+    if task_owner != user_id:
+        db.invalidate_stats(user_id)
     db.query_cache.invalidate_table("tasks")
     await db.alog_action(user_id, "task_permanently_deleted", str(task_id))
     return True

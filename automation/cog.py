@@ -262,9 +262,15 @@ class AutomationCog(commands.Cog, name="Automation"):
         await ensure_user(user_id)
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
 
-        escalations = await engine.get_escalation_status(guild_id, owner_id=user_id)
+        is_admin = bool(
+            interaction.guild
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
+        )
+        escalations = await engine.get_escalation_status(
+            guild_id, owner_id=user_id, is_guild_admin=is_admin
+        )
         embed = build_escalation_embed(escalations, interaction.guild.name if interaction.guild else "Direct Messages")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @escalation.command(
         name="set",
@@ -357,14 +363,18 @@ class AutomationCog(commands.Cog, name="Automation"):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
-        await engine.upsert_project_sla_policy(
-            project_id=project_id,
-            guild_id=guild_id,
-            p7_hours=p7_hours,
-            p6_hours=p6_hours,
-            p5_hours=p5_hours,
-            p4_hours=p4_hours,
-        )
+        try:
+            await engine.upsert_project_sla_policy(
+                project_id=project_id,
+                guild_id=guild_id,
+                p7_hours=p7_hours,
+                p6_hours=p6_hours,
+                p5_hours=p5_hours,
+                p4_hours=p4_hours,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
 
         msg = t("sla_config_updated", lang, project_name=proj.get("name", f"#{project_id}"))
         await interaction.response.send_message(msg)

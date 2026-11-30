@@ -245,8 +245,8 @@ async def optimize_day_schedule(
         # Ergonomic Break Block (if time remains before end of day)
         if curr < end_total_mins:
             b_dur = min(break_mins, end_total_mins - curr)
-            # If entering lunch, skip normal short break
-            if not lunch_scheduled and curr >= lunch_start:
+            # If entering or overlapping lunch, skip normal short break so lunch follows directly
+            if not lunch_scheduled and (curr >= lunch_start or curr + b_dur >= lunch_start):
                 continue
 
             blocks.append(
@@ -254,7 +254,7 @@ async def optimize_day_schedule(
                     start_str=_mins_to_str(curr),
                     end_str=_mins_to_str(curr + b_dur),
                     block_type="BREAK",
-                    task_title="☕ พักสายตา & ยืดเหยียด / 15m Ergonomic Break",
+                    task_title=f"☕ พักสายตา & ยืดเหยียด / {b_dur}m Ergonomic Break",
                     is_break=True,
                     duration_mins=b_dur,
                 )

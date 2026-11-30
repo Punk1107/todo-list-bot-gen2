@@ -118,6 +118,7 @@ CREATE POLICY tasks_group_delete ON tasks
     FOR DELETE
     USING (
         project_id IS NOT NULL
+        AND is_project_member(project_id, current_app_user())
         AND (
             get_project_role(project_id, current_app_user()) = 'lead'
             OR owner_id = current_app_user()

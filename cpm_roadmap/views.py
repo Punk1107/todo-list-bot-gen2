@@ -118,13 +118,13 @@ def build_roadmap_embed(
         embed.description += "\n\n*ยังไม่มี Milestone ในโครงการนี้ สร้างได้ด้วยคำสั่ง `/roadmap create`*"
         return embed
 
-    for m in milestones:
+    for m in milestones[:25]:
         health = health_map.get(m.milestone_id)
         status_badge = health.status.emoji if health else "⚪"
         status_label = health.status.label_th if health else "ไม่ทราบสถานะ"
         ts = int(m.target_date.timestamp())
 
-        field_title = f"{status_badge} Milestone: {m.title} (#{m.milestone_id})"
+        field_title = f"{status_badge} Milestone: {m.title} (#{m.milestone_id})"[:256]
         val_lines = [
             f"🎯 **วันส่งมอบ:** <t:{ts}:D> (<t:{ts}:R>)",
             f"📊 **ความคืบหน้า:** {_progress_bar(m.completion_pct)} ({m.completed_tasks}/{m.total_tasks} Tasks)",
@@ -142,9 +142,13 @@ def build_roadmap_embed(
                     b_lines.append(f"  ⚠️ `#{b['task_id']}` {b['task'][:30]} (บล็อกงานอื่น {b.get('blocked_dependents_count', 0)} งาน)")
                 val_lines.append("**งานคอขวดที่ต้องแก้ไขด่วน (Bottlenecks):**\n" + "\n".join(b_lines))
 
-        embed.add_field(name=field_title, value="\n".join(val_lines), inline=False)
+        val_text = "\n".join(val_lines)
+        if len(val_text) > 1024:
+            val_text = val_text[:1021] + "..."
+        embed.add_field(name=field_title, value=val_text, inline=False)
 
-    embed.set_footer(text=f"Health Thresholds: 🟢 On Track (<10% lag) · 🟡 At Risk (10-25% lag) · 🔴 Delayed (>25% lag)")
+    footer_extra = f" · Showing 25/{len(milestones)} milestones" if len(milestones) > 25 else ""
+    embed.set_footer(text=f"Health Thresholds: 🟢 On Track (<10% lag) · 🟡 At Risk (10-25% lag) · 🔴 Delayed (>25% lag){footer_extra}")
     return embed
 
 

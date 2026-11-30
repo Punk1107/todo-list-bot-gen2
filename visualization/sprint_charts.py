@@ -69,8 +69,17 @@ def render_burndown_chart(
     plot_width = plot_right - plot_left
     plot_height = plot_bottom - plot_top
 
-    # Y-axis scaling (account for scope creep in ideal_burn/actual_burn so lines stay inside plot bounds)
-    max_series = max([float(total_points), *(float(x) for x in ideal_burn), *(float(x) for x in actual_burn)], default=1.0)
+    import math
+
+    def _safe_pt(val: float) -> float:
+        f = float(val)
+        return f if math.isfinite(f) and f >= 0.0 else 0.0
+
+    # Y-axis scaling (account for scope creep in ideal_burn/actual_burn while ignoring NaN/Inf)
+    max_series = max(
+        [_safe_pt(total_points), *(_safe_pt(x) for x in ideal_burn), *(_safe_pt(x) for x in actual_burn)],
+        default=1.0,
+    )
     max_y = max(1.0, max_series * 1.1)
 
     # Draw horizontal grid lines & Y labels (5 steps)
@@ -93,9 +102,9 @@ def render_burndown_chart(
 
     # 1. Draw Ideal Burn Line (Dashed)
     ideal_coords = []
-    for idx, pt in enumerate(ideal_burn):
+    for idx, pt in enumerate(list(ideal_burn)[:num_days]):
         x = int(plot_left + (idx * x_step))
-        y = int(plot_bottom - (max(0.0, pt) / max_y) * plot_height)
+        y = int(plot_bottom - (min(max_y, _safe_pt(pt)) / max_y) * plot_height)
         ideal_coords.append((x, y))
 
     for i in range(len(ideal_coords) - 1):
@@ -105,9 +114,9 @@ def render_burndown_chart(
 
     # 2. Draw Actual Burn Line
     actual_coords = []
-    for idx, pt in enumerate(actual_burn):
+    for idx, pt in enumerate(list(actual_burn)[:num_days]):
         x = int(plot_left + (idx * x_step))
-        y = int(plot_bottom - (max(0.0, pt) / max_y) * plot_height)
+        y = int(plot_bottom - (min(max_y, _safe_pt(pt)) / max_y) * plot_height)
         actual_coords.append((x, y))
 
     if len(actual_coords) >= 2:
@@ -210,28 +219,34 @@ def render_cfd_chart(
         if n <= 10 or idx % 2 == 0 or idx == n - 1:
             draw.text((x_pos - 12, plot_bottom + 8), str(d_lbl), fill=text_secondary, font=font)
 
-    # Helper to calculate points polygon
+    # Helper to calculate points polygon (duplicate single point across plot width when n == 1)
     def get_points(series: Sequence[int]) -> list[tuple[int, int]]:
-        return [
-            (int(plot_left + idx * x_step), int(plot_bottom - (v / max_y) * plot_height))
+        pts = [
+            (int(plot_left + idx * x_step), int(plot_bottom - (max(0, v) / max_y) * plot_height))
             for idx, v in enumerate(series)
         ]
+        if len(pts) == 1:
+            pts.append((plot_right, pts[0][1]))
+        return pts
 
     pts_completed = get_points(cum_completed)
     pts_in_prog = get_points(cum_in_prog)
     pts_pending = get_points(cum_pending)
 
     # 1. Draw Pending layer (Top)
-    poly_pending = [(plot_left, plot_bottom)] + pts_pending + [(plot_right, plot_bottom)]
-    draw.polygon(poly_pending, fill=color_pending)
+    if pts_pending:
+        poly_pending = [(plot_left, plot_bottom)] + pts_pending + [(pts_pending[-1][0], plot_bottom)]
+        draw.polygon(poly_pending, fill=color_pending)
 
     # 2. Draw In Progress layer (Middle)
-    poly_in_prog = [(plot_left, plot_bottom)] + pts_in_prog + [(plot_right, plot_bottom)]
-    draw.polygon(poly_in_prog, fill=color_in_prog)
+    if pts_in_prog:
+        poly_in_prog = [(plot_left, plot_bottom)] + pts_in_prog + [(pts_in_prog[-1][0], plot_bottom)]
+        draw.polygon(poly_in_prog, fill=color_in_prog)
 
     # 3. Draw Completed layer (Bottom)
-    poly_completed = [(plot_left, plot_bottom)] + pts_completed + [(plot_right, plot_bottom)]
-    draw.polygon(poly_completed, fill=color_completed)
+    if pts_completed:
+        poly_completed = [(plot_left, plot_bottom)] + pts_completed + [(pts_completed[-1][0], plot_bottom)]
+        draw.polygon(poly_completed, fill=color_completed)
 
     # Legend
     legend_y = height - 25

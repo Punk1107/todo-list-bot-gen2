@@ -467,11 +467,16 @@ class AddProjectTaskModal(ui.Modal):
         if self.priority.value and self.priority.value.strip().isdigit():
             prio_val = max(0, min(7, int(self.priority.value.strip())))
 
-        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+        is_admin = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+            and caller_gid == str(self.project.guild_id)
+        )
         try:
             task = await service.add_project_task(
                 project_id  = self.project.project_id,
-                guild_id    = self.project.guild_id,
+                guild_id    = caller_gid,
                 task_name   = self.task_name.value.strip(),
                 deadline_iso= dt.isoformat(),
                 creator_id  = uid,
@@ -990,8 +995,15 @@ class ProjectDashboardView(ui.View):
             return
         embed = build_board_embed(board, lang, "pending")
         view  = ProjectBoardView(self.project_id, self.guild_id, lang, self.user, board)
-        view._message = interaction.message
-        await interaction.message.edit(embed=embed, view=view)
+        has_private = any(
+            getattr(tk, "is_private", False)
+            for tk in (board.pending + board.in_progress + board.completed)
+        )
+        if has_private:
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+        else:
+            view._message = interaction.message
+            await interaction.message.edit(embed=embed, view=view)
 
     @ui.button(label="👥 Members", style=discord.ButtonStyle.secondary, custom_id="proj_dash_members", row=0)
     async def btn_members(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1110,8 +1122,13 @@ class ProjectDashboardView(ui.View):
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
             return
 
+        is_home_admin = bool(
+            is_admin
+            and interaction.guild
+            and str(interaction.guild.id) == str(board.project.guild_id)
+        )
         role = await service.get_member_role(self.project_id, actor_id)
-        if not (role is not None or is_admin):
+        if not (role in ("owner", "lead", "member") or board.project.owner_id == actor_id or is_home_admin):
             await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1452,10 +1469,13 @@ class TaskDiscussionView(ui.View):
                 )}
                 member_ids.add(project.owner_id)
                 for member_id in sorted(member_ids):
-                    member = interaction.guild.get_member(int(member_id))
+                    if not str(member_id).isdigit():
+                        continue
+                    mid = int(member_id)
+                    member = interaction.guild.get_member(mid)
                     if member is None:
                         try:
-                            member = await interaction.guild.fetch_member(int(member_id))
+                            member = await interaction.guild.fetch_member(mid)
                         except discord.NotFound:
                             continue
                     await created_thread.add_user(member)
@@ -1587,8 +1607,13 @@ class ProjectBoardView(ui.View):
         # Permission check: Any member of the project can complete tasks!
         actor_id = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        is_home_admin = bool(
+            is_admin
+            and interaction.guild
+            and str(interaction.guild.id) == str(board.project.guild_id)
+        )
         role = await service.get_member_role(self.project_id, actor_id)
-        if not (role is not None or is_admin):
+        if not (role in ("owner", "lead", "member") or board.project.owner_id == actor_id or is_home_admin):
             await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1913,9 +1938,10 @@ class MembersView(ui.View):
     @ui.button(label="⬅️ Dashboard", style=discord.ButtonStyle.secondary, custom_id="members_back")
     async def btn_back(self, interaction: discord.Interaction, button: ui.Button) -> None:
         await interaction.response.defer()
-        stats = await service.get_project_stats(self.project.project_id, self.project.guild_id)
+        caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+        stats = await service.get_project_stats(self.project.project_id, caller_gid)
         embed = build_project_dashboard_embed(stats, self.lang)
-        view  = ProjectDashboardView(self.project.project_id, self.project.guild_id, self.lang, self.user)
+        view  = ProjectDashboardView(self.project.project_id, caller_gid, self.lang, self.user)
         await interaction.message.edit(embed=embed, view=view)
 
 
@@ -2032,8 +2058,13 @@ class ProjectPermissionsView(ui.View):
 
     async def _can_manage_permissions(self, interaction: discord.Interaction) -> bool:
         actor_id = str(interaction.user.id)
-        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
-        if is_admin or self.project.owner_id == actor_id:
+        caller_gid = str(interaction.guild.id) if interaction.guild else None
+        is_home_admin = bool(
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+            and caller_gid == str(self.project.guild_id)
+        )
+        if is_home_admin or self.project.owner_id == actor_id:
             return True
         role = await service.get_member_role(self.project.project_id, actor_id)
         return role == "lead"
@@ -2045,16 +2076,21 @@ class ProjectPermissionsView(ui.View):
                 return
             await interaction.response.defer()
             actor_id = str(interaction.user.id)
-            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+            is_home_admin = bool(
+                isinstance(interaction.user, discord.Member)
+                and interaction.user.guild_permissions.administrator
+                and caller_gid == str(self.project.guild_id)
+            )
             new_val = not self.permissions.get(perm_key, False)
             await service.set_project_role_permission(
                 self.project.project_id,
-                self.project.guild_id,
+                caller_gid,
                 self.role,
                 perm_key,
                 new_val,
                 actor_id,
-                is_guild_admin=is_admin,
+                is_guild_admin=is_home_admin,
             )
             self.permissions = await service.get_project_role_permissions(self.project.project_id, self.role)
             self._sync_components()

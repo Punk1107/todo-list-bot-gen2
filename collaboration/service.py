@@ -719,17 +719,18 @@ async def notify_project_completed(
     bot_user_id = str(bot.user.id) if getattr(bot, "user", None) else None
 
     for uid in stakeholder_ids:
-        if not uid or uid == bot_user_id:
+        if not uid or uid == bot_user_id or not str(uid).isdigit():
             continue
 
+        uid_int = int(uid)
         target_user = None
         if guild:
-            target_user = guild.get_member(int(uid))
+            target_user = guild.get_member(uid_int)
         if target_user is None:
-            target_user = bot.get_user(int(uid))
+            target_user = bot.get_user(uid_int)
         if target_user is None:
             try:
-                target_user = await bot.fetch_user(int(uid))
+                target_user = await bot.fetch_user(uid_int)
             except Exception:
                 target_user = None
 
@@ -972,8 +973,12 @@ async def add_task_dependency(
     """Make a project task depend on another task, rejecting cycles."""
     project = await get_project(project_id, guild_id)
     await require_role(project, actor_id, "member", is_guild_admin, caller_guild_id=guild_id)
-    await get_project_task(task_id, project_id, guild_id)
-    await get_project_task(blocked_by_task_id, project_id, guild_id)
+    await get_project_task(
+        task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin
+    )
+    await get_project_task(
+        blocked_by_task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin
+    )
     if task_id == blocked_by_task_id:
         raise ValueError("A task cannot depend on itself.")
     await require_project_permission(
@@ -1029,8 +1034,12 @@ async def remove_task_dependency(
     await require_project_permission(
         project, actor_id, "can_manage_dependencies", is_guild_admin, caller_guild_id=guild_id
     )
-    await get_project_task(task_id, project_id, guild_id)
-    await get_project_task(blocked_by_task_id, project_id, guild_id)
+    await get_project_task(
+        task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin
+    )
+    await get_project_task(
+        blocked_by_task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin
+    )
     row = await db.fetchone(
         """DELETE FROM project_task_dependencies
            WHERE task_id=$1 AND blocked_by_task_id=$2
@@ -1063,7 +1072,9 @@ async def assign_task_role(
     await require_project_permission(
         project, actor_id, "can_assign_tasks", is_guild_admin, caller_guild_id=guild_id
     )
-    task = await get_project_task(task_id, project_id, guild_id)
+    task = await get_project_task(
+        task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin
+    )
     if task.status in ("Completed", "Cancelled"):
         raise ValueError("Cannot assign a completed or cancelled task.")
     if task.status == "Pending":

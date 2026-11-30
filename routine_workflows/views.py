@@ -161,9 +161,12 @@ class TaskChecklistView(ui.View):
             for item in self.items:
                 icon = "✅" if item.is_done else "⬜"
                 lines.append(f"{icon} `#{item.position + 1}` {item.title}")
+            joined = "\n".join(lines)
+            if len(joined) > 1024:
+                joined = joined[:1021] + "..."
             embed.add_field(
                 name=t("dod_field_items", self.lang),
-                value="\n".join(lines),
+                value=joined,
                 inline=False,
             )
 

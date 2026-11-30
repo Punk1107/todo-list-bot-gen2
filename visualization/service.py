@@ -80,7 +80,7 @@ async def get_sprint_burndown_data(sprint_id: int) -> Optional[dict[str, Any]]:
         return None
 
     tasks = await db.fetchall(
-        "SELECT task_id, status, story_points, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE",
+        "SELECT task_id, status, story_points, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'",
         int(sprint_id),
     )
 
@@ -158,7 +158,7 @@ async def get_sprint_cfd_data(sprint_id: int) -> Optional[dict[str, Any]]:
         return None
 
     tasks = await db.fetchall(
-        "SELECT task_id, status, created_at, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE",
+        "SELECT task_id, status, created_at, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'",
         int(sprint_id),
     )
 
@@ -170,10 +170,10 @@ async def get_sprint_cfd_data(sprint_id: int) -> Optional[dict[str, Any]]:
     num_days = min(14, max(3, (now_utc.date() - start_dt.date()).days + 1))
     dates = [(start_dt + timedelta(days=i)).strftime("%b %d") for i in range(num_days)]
 
-    # Current task status breakdown
+    # Current task status breakdown (exclude Cancelled)
     completed_cnt = sum(1 for t in tasks if t.get("status") == "Completed")
     in_prog_cnt = sum(1 for t in tasks if t.get("status") in ("In_Progress", "In Progress"))
-    pending_cnt = sum(1 for t in tasks if t.get("status") not in ("Completed", "In_Progress", "In Progress"))
+    pending_cnt = sum(1 for t in tasks if t.get("status") not in ("Completed", "In_Progress", "In Progress", "Cancelled"))
 
     # Construct gradual accumulation series ending at exact current counts on the final day
     total_tracked = completed_cnt + in_prog_cnt + pending_cnt
@@ -210,7 +210,7 @@ async def get_project_velocity_history(project_id: int) -> dict[str, Any]:
                   COALESCE(SUM(t.story_points), 0) AS total_points,
                   COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
            FROM sprints s
-           LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE
+           LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
            WHERE s.project_id = $1
            GROUP BY s.sprint_id, s.name, s.status
            ORDER BY s.sprint_id DESC

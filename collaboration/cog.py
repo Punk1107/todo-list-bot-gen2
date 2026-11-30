@@ -175,7 +175,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         embed = build_project_dashboard_embed(stats, lang)
         view  = ProjectDashboardView(project_id, guild_id, lang, interaction.user)
-        msg   = await interaction.followup.send(embed=embed, view=view)
+        msg   = await interaction.followup.send(embed=embed, view=view, wait=True)
         view._message = msg
 
     # ─────────────────────────────────────────────────────────────────────────

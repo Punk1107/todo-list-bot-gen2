@@ -84,14 +84,16 @@ DROP POLICY IF EXISTS attachments_delete ON task_attachments;
 CREATE POLICY attachments_delete ON task_attachments
     FOR DELETE
     USING (
-        uploader_id = current_app_user()
-        OR EXISTS (
+        EXISTS (
             SELECT 1 FROM tasks t
             WHERE t.task_id = task_attachments.task_id
               AND (
-                  (t.project_id IS NULL AND t.owner_id = current_app_user())
+                  (t.project_id IS NULL AND (t.owner_id = current_app_user() OR task_attachments.uploader_id = current_app_user()))
                   OR
-                  (t.project_id IS NOT NULL AND get_project_role(t.project_id, current_app_user()) = 'lead')
+                  (t.project_id IS NOT NULL AND is_project_member(t.project_id, current_app_user()) AND (
+                      task_attachments.uploader_id = current_app_user()
+                      OR get_project_role(t.project_id, current_app_user()) = 'lead'
+                  ))
               )
         )
     );

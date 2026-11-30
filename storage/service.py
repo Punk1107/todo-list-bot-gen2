@@ -95,9 +95,9 @@ async def initialize() -> None:
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _sanitise_filename(name: str) -> str:
-    """Strip unsafe characters from a filename."""
-    name = re.sub(r"[^\w.\-]", "_", name)
-    return name[:120]  # limit path component length
+    """Strip unsafe/non-ASCII characters so Supabase Storage keys remain valid."""
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]", "_", name)
+    return (cleaned or "file")[:120]  # limit path component length
 
 
 def _build_object_path(task_id: int, file_name: str, project_id: Optional[int] = None) -> str:
@@ -238,8 +238,9 @@ async def delete_attachment(
         task_gid = row.get("task_guild_id") if hasattr(row, "get") else None
         same_guild_admin = bool(
             is_guild_admin
+            and guild_id is not None
             and task_gid is not None
-            and (guild_id is None or str(task_gid) == str(guild_id))
+            and str(task_gid) == str(guild_id)
         )
         if not same_guild_admin:
             raise AttachmentPermissionError("Only the uploader or a same-guild admin can delete this file.")

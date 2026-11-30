@@ -104,7 +104,13 @@ async def get_task_time_logs(task_id: int) -> List[TimeLogEntry]:
 
 async def start_timer(user_id: str, task_id: int, note: Optional[str] = None) -> ActiveTimer:
     """Start an active stopwatch timer for a user on a specific task."""
-    clean_note = note.strip() if note and note.strip() else None
+    t_row = await db.fetchone(
+        "SELECT task, is_deleted FROM tasks WHERE task_id = $1",
+        (task_id,),
+    )
+    if t_row is not None and t_row.get("is_deleted"):
+        raise ValueError(f"Task #{task_id} has been deleted.")
+    clean_note = note.strip()[:500] if note and note.strip() else None
     row = await db.fetchone(
         """
         INSERT INTO active_time_timers (user_id, task_id, started_at, note)
@@ -119,7 +125,6 @@ async def start_timer(user_id: str, task_id: int, note: Optional[str] = None) ->
     )
     db.query_cache.invalidate_table("active_time_timers")
 
-    t_row = await db.fetchone("SELECT task FROM tasks WHERE task_id = $1", (task_id,))
     merged = dict(row) if row else {}
     if t_row:
         merged["task_title"] = t_row["task"]
@@ -190,10 +195,12 @@ async def get_user_timesheet(
     period: str = "week",
     guild_id: Optional[str] = None,
     viewer_id: Optional[str] = None,
+    *,
+    is_guild_admin: bool = False,
 ) -> TimesheetSummary:
     """
     Aggregate user's logged hours over a specified period ('today', 'week', 'month', 'all').
-    Enforces tenant isolation (guild_id) and hides private tasks when viewed by another user.
+    Enforces tenant isolation (guild_id), project membership, and hides private tasks when viewed by another user.
     """
     now = datetime.now(timezone.utc)
     if period == "today":
@@ -214,6 +221,16 @@ async def get_user_timesheet(
         idx += 1
     if viewer_id is not None and viewer_id != user_id:
         conditions.append("COALESCE(t.is_private, FALSE) = FALSE")
+        if not is_guild_admin:
+            v_ph = f"${idx}"
+            params.append(viewer_id)
+            idx += 1
+            conditions.append(
+                f"(t.project_id IS NOT NULL AND ("
+                f"p.owner_id = {v_ph} OR EXISTS ("
+                f"SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph}"
+                f")))"
+            )
 
     where_sql = " AND ".join(conditions)
     rows = await db.fetchall(
@@ -249,6 +266,14 @@ async def get_user_timesheet(
     )
 
 
+def _sanitize_csv_cell(val: Any) -> Any:
+    if isinstance(val, str):
+        stripped = val.lstrip(" \t\r\n")
+        if stripped.startswith(("=", "+", "-", "@")) or val.startswith(("\t", "\r")):
+            return "'" + val
+    return val
+
+
 def export_timesheet_csv(timesheet: TimesheetSummary) -> str:
     """Generate RFC 4180 compliant CSV string for timesheet records."""
     buf = io.StringIO()
@@ -267,12 +292,12 @@ def export_timesheet_csv(timesheet: TimesheetSummary) -> str:
         writer.writerow([
             e.log_id,
             e.task_id,
-            e.task_title or "",
-            e.project_name or "Personal",
+            _sanitize_csv_cell(e.task_title or ""),
+            _sanitize_csv_cell(e.project_name or "Personal"),
             f"{e.hours_spent:.2f}",
             "Yes" if e.is_billable else "No",
             e.logged_at.strftime("%Y-%m-%d %H:%M:%S"),
-            e.note or "",
+            _sanitize_csv_cell(e.note or ""),
         ])
     return buf.getvalue()
 
@@ -285,6 +310,9 @@ async def calculate_estimation_accuracy(
     project_id: Optional[int] = None,
     user_id: Optional[str] = None,
     guild_id: Optional[str] = None,
+    *,
+    viewer_id: Optional[str] = None,
+    is_guild_admin: bool = False,
 ) -> Dict[str, Any]:
     """
     Compare estimated_hours vs actual logged hours across tasks.
@@ -310,6 +338,18 @@ async def calculate_estimation_accuracy(
     if guild_id is not None:
         params.append(str(guild_id))
         query += f" AND t.guild_id = ${len(params)}"
+    if viewer_id is not None:
+        params.append(str(viewer_id))
+        v_ph = f"${len(params)}"
+        query += f" AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = {v_ph})"
+        if not is_guild_admin:
+            query += (
+                f" AND (t.owner_id = {v_ph} OR ("
+                f"t.project_id IS NOT NULL AND ("
+                f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = {v_ph}) "
+                f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph})"
+                f")))"
+            )
 
     query += " GROUP BY t.task_id, t.task, t.estimated_hours ORDER BY t.task_id ASC"
 
