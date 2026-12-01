@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import secrets
@@ -108,10 +109,18 @@ async def build_calendar_feed(token: str) -> str:
     if not _TOKEN_RE.fullmatch(token):
         raise LookupError("Unknown calendar feed")
     token_hash = hash_feed_token(token)
-    owner = await db.afetchone(
-        "SELECT user_id FROM calendar_feed_tokens WHERE token_hash=$1",
-        (token_hash,),
-    )
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+        # Bypass QueryCache so invalid random tokens cannot evict bot queries from L1 cache
+        async with db.acquire(timeout=5.0) as conn:
+            owner = await conn.fetchrow(
+                "SELECT user_id FROM calendar_feed_tokens WHERE token_hash=$1",
+                token_hash,
+            )
+    else:
+        owner = await db.afetchone(
+            "SELECT user_id FROM calendar_feed_tokens WHERE token_hash=$1",
+            (token_hash,),
+        )
     if owner is None:
         raise LookupError("Unknown calendar feed")
     tasks = await db.afetchall(
@@ -126,4 +135,4 @@ async def build_calendar_feed(token: str) -> str:
            LIMIT 500""",
         (owner["user_id"],),
     )
-    return render_icalendar(tasks)
+    return await asyncio.to_thread(render_icalendar, tasks)

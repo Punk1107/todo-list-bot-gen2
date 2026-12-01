@@ -47,8 +47,8 @@ def build_matrix_embed(
     )
 
     embed = discord.Embed(
-        title=title,
-        description=f"{t('matrix_desc', lang)}\n\n{summary}",
+        title=title[:256],
+        description=f"{t('matrix_desc', lang)}\n\n{summary}"[:4096],
         color=theme_color,
     )
 
@@ -233,8 +233,8 @@ class QuadrantDetailView(ui.View):
         desc = t(meta.desc_key, self.lang)
 
         embed = discord.Embed(
-            title=title,
-            description=f"*{desc}*",
+            title=title[:256],
+            description=f"*{desc}*"[:4096],
             color=meta.color_int,
         )
 
@@ -242,7 +242,7 @@ class QuadrantDetailView(ui.View):
         page_tasks = self.tasks[start_idx : start_idx + self.page_size]
 
         if not page_tasks:
-            embed.description += f"\n\n*{t('matrix_empty', self.lang)}*"
+            embed.description = (embed.description + f"\n\n*{t('matrix_empty', self.lang)}*")[:4096]
         else:
             for task in page_tasks:
                 time_str = f" | `{task.relative_time}`" if task.relative_time else ""
@@ -251,8 +251,8 @@ class QuadrantDetailView(ui.View):
                 if task.description:
                     val += f"\n> {task.description[:80]}"
                 embed.add_field(
-                    name=f"{task.priority_emoji} #{task.task_id} {task.task}",
-                    value=val,
+                    name=f"{task.priority_emoji} #{task.task_id} {task.task}"[:256],
+                    value=val[:1024],
                     inline=False,
                 )
 
@@ -286,6 +286,8 @@ class QuadrantDetailView(ui.View):
             self.page -= 1
             self._build_components()
             await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        else:
+            await interaction.response.defer()
 
     async def _on_next(self, interaction: discord.Interaction) -> None:
         if str(interaction.user.id) != self.user_id:
@@ -295,6 +297,8 @@ class QuadrantDetailView(ui.View):
             self.page += 1
             self._build_components()
             await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        else:
+            await interaction.response.defer()
 
     async def _on_back(self, interaction: discord.Interaction) -> None:
         if str(interaction.user.id) != self.user_id:
@@ -337,27 +341,27 @@ def build_saved_filter_embed(
     desc = f"🔍 **Criteria**: {' | '.join(crit_parts)}" if crit_parts else ""
 
     embed = discord.Embed(
-        title=title,
-        description=desc,
+        title=title[:256],
+        description=desc[:4096],
         color=theme_color,
     )
 
     if not tasks:
-        embed.description = (desc + f"\n\n*{t('filter_empty', lang)}*").strip()
+        embed.description = (desc + f"\n\n*{t('filter_empty', lang)}*").strip()[:4096]
     else:
         for t_row in tasks[:10]:
             prio = int(t_row.get("priority") or 0)
             prio_emoji = ["⚪", "🔵", "🟡", "🟠", "🔴", "🔴", "💀", "🚨"][prio] if 0 <= prio <= 7 else "⚪"
-            dl = f" | 📅 {t_row['deadline'][:16]}" if t_row.get("deadline") else ""
+            dl = f" | 📅 {str(t_row['deadline'])[:16]}" if t_row.get("deadline") else ""
             embed.add_field(
-                name=f"{prio_emoji} #{t_row['task_id']} {t_row['task']}",
-                value=f"Status: `{t_row.get('status')}`{dl}",
+                name=f"{prio_emoji} #{t_row['task_id']} {t_row['task']}"[:256],
+                value=f"Status: `{t_row.get('status')}`{dl}"[:1024],
                 inline=False,
             )
         if len(tasks) > 10:
-            embed.set_footer(text=f"Showing top 10 of {len(tasks)} {t('matrix_tasks', lang)} • {t('footer_text', lang)}")
+            embed.set_footer(text=f"Showing top 10 of {len(tasks)} {t('matrix_tasks', lang)} • {t('footer_text', lang)}"[:2048])
         else:
-            embed.set_footer(text=t("footer_text", lang))
+            embed.set_footer(text=t("footer_text", lang)[:2048])
 
     return embed
 
@@ -369,24 +373,29 @@ def build_filter_list_embed(
 ) -> discord.Embed:
     """Build embed listing all saved filters for a user."""
     embed = discord.Embed(
-        title=f"🔖 {t('filter_list_title', lang)}",
+        title=f"🔖 {t('filter_list_title', lang)}"[:256],
         color=theme_color,
     )
     if not filters:
-        embed.description = f"*{t('filter_list_empty', lang)}*"
+        embed.description = f"*{t('filter_list_empty', lang)}*"[:4096]
     else:
-        embed.description = t("filter_list_desc", lang)
-        for sf in filters:
+        embed.description = t("filter_list_desc", lang)[:4096]
+        budget = 5600 - len(embed.title or "") - len(embed.description or "")
+        for sf in filters[:25]:
             crit = sf.criteria
             details = []
             if crit.tags:
-                details.append(f"tags: `{','.join(crit.tags)}`")
+                details.append(f"tags: `{','.join(crit.tags[:10])}`")
             if crit.min_priority is not None:
                 details.append(f"priority >={crit.min_priority}")
             if crit.status:
                 details.append(f"status: `{crit.status}`")
-            val_str = f"⚙️ {', '.join(details)}" if details else "⚙️ Default active"
-            embed.add_field(name=f"📌 {sf.name}", value=val_str, inline=False)
+            val_str = (f"⚙️ {', '.join(details)}" if details else "⚙️ Default active")[:1024]
+            fname = f"📌 {sf.name}"[:256]
+            if len(fname) + len(val_str) > budget:
+                break
+            embed.add_field(name=fname, value=val_str, inline=False)
+            budget -= len(fname) + len(val_str)
 
-    embed.set_footer(text=t("footer_text", lang))
+    embed.set_footer(text=t("footer_text", lang)[:2048])
     return embed

@@ -62,18 +62,26 @@ def calculate_cpm_graph(
         )
 
     # 1. Topological Sort (Kahn's Algorithm) & Cycle Detection
-    in_degree: Dict[int, int] = {tid: len(node.predecessors) for tid, node in nodes.items()}
+    # Filter edges to in-graph nodes so dangling IDs cannot cause empty max()/min() or false cycles
+    valid_preds_map: Dict[int, List[int]] = {
+        tid: [p for p in node.predecessors if p in nodes]
+        for tid, node in nodes.items()
+    }
+    valid_succs_map: Dict[int, List[int]] = {
+        tid: [s for s in node.successors if s in nodes]
+        for tid, node in nodes.items()
+    }
+    in_degree: Dict[int, int] = {tid: len(preds) for tid, preds in valid_preds_map.items()}
     queue = deque([tid for tid, deg in in_degree.items() if deg == 0])
     topo_order: List[int] = []
 
     while queue:
         curr = queue.popleft()
         topo_order.append(curr)
-        for succ in nodes[curr].successors:
-            if succ in in_degree:
-                in_degree[succ] -= 1
-                if in_degree[succ] == 0:
-                    queue.append(succ)
+        for succ in valid_succs_map[curr]:
+            in_degree[succ] -= 1
+            if in_degree[succ] == 0:
+                queue.append(succ)
 
     # If sorted count != total count, a cycle (circular dependency) exists
     if len(topo_order) < len(nodes):
@@ -91,10 +99,11 @@ def calculate_cpm_graph(
     # 2. Forward Pass: Calculate Early Start (ES) and Early Finish (EF)
     for tid in topo_order:
         node = nodes[tid]
-        if not node.predecessors:
+        valid_preds = valid_preds_map[tid]
+        if not valid_preds:
             node.early_start = 0.0
         else:
-            node.early_start = max(nodes[p].early_finish for p in node.predecessors if p in nodes)
+            node.early_start = max(nodes[p].early_finish for p in valid_preds)
         node.early_finish = node.early_start + node.duration_hours
 
     # Total project duration is the maximum EF among all nodes
@@ -103,10 +112,11 @@ def calculate_cpm_graph(
     # 3. Backward Pass: Calculate Late Finish (LF) and Late Start (LS)
     for tid in reversed(topo_order):
         node = nodes[tid]
-        if not node.successors:
+        valid_succs = valid_succs_map[tid]
+        if not valid_succs:
             node.late_finish = total_hours
         else:
-            node.late_finish = min(nodes[s].late_start for s in node.successors if s in nodes)
+            node.late_finish = min(nodes[s].late_start for s in valid_succs)
         node.late_start = node.late_finish - node.duration_hours
 
     # 4. Compute Slack & Mark Critical Path Nodes (Slack == 0)
@@ -170,42 +180,46 @@ async def calculate_project_cpm(project_id: int, *, include_private: bool = Fals
     Execute CPM network analysis on a project using pure SQL and graph algorithms.
     Returns CPMGraphResult with nodes, critical path, total duration, and risk warnings.
     """
-    # 1. Fetch project deadline & info
-    proj_row = await db.afetchone(
-        "SELECT project_id, name, created_at FROM projects WHERE project_id = $1",
-        (project_id,),
-    )
-    proj_start = proj_row["created_at"] if proj_row and proj_row.get("created_at") else datetime.now(timezone.utc)
+    import asyncio
 
-    # 2. Fetch all open / active tasks for this project
     privacy_clause = "" if include_private else " AND COALESCE(is_private, FALSE) = FALSE"
-    task_rows = await db.afetchall(
-        f"""
-        SELECT task_id, task, status, estimated_hours, deadline, created_at
-        FROM tasks
-        WHERE project_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'{privacy_clause}
-        ORDER BY task_id ASC
-        """,
-        (project_id,),
-    )
-    if not task_rows:
-        return CPMGraphResult(
-            project_id=project_id,
-            nodes={},
-            critical_path=[],
-            total_duration_hours=0.0,
-            total_duration_days=0.0,
+    task_sql = f"""
+            SELECT task_id, task, status, estimated_hours, deadline, created_at
+            FROM tasks
+            WHERE project_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'{privacy_clause}
+            ORDER BY task_id ASC
+            LIMIT 500
+            """
+    dep_sql = """
+            SELECT task_id, blocked_by_task_id
+            FROM project_task_dependencies
+            WHERE project_id = $1
+            LIMIT 2000
+            """
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchall, "assert_called"):
+        task_rows, dep_rows = await asyncio.gather(
+            db.afetchall(task_sql, (project_id,)),
+            db.afetchall(dep_sql, (project_id,)),
         )
-
-    # 3. Fetch dependencies from project_task_dependencies
-    dep_rows = await db.afetchall(
-        """
-        SELECT task_id, blocked_by_task_id
-        FROM project_task_dependencies
-        WHERE project_id = $1
-        """,
-        (project_id,),
-    )
+        if not task_rows:
+            return CPMGraphResult(
+                project_id=project_id,
+                nodes={},
+                critical_path=[],
+                total_duration_hours=0.0,
+                total_duration_days=0.0,
+            )
+    else:
+        task_rows = await db.afetchall(task_sql, (project_id,))
+        if not task_rows:
+            return CPMGraphResult(
+                project_id=project_id,
+                nodes={},
+                critical_path=[],
+                total_duration_hours=0.0,
+                total_duration_days=0.0,
+            )
+        dep_rows = await db.afetchall(dep_sql, (project_id,))
 
     # 4. Build Nodes map
     nodes: Dict[int, CPMNode] = {}

@@ -108,3 +108,21 @@ BEGIN
     RETURN v_role IN ('lead', 'member');
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+
+
+-- Non-recursive task assignment lookup (breaks mutual RLS recursion between tasks & task_assignments)
+CREATE OR REPLACE FUNCTION is_task_assigned(p_task_id INTEGER, p_user_id TEXT)
+RETURNS BOOLEAN AS $$
+BEGIN
+    IF p_task_id IS NULL OR p_user_id IS NULL THEN
+        RETURN FALSE;
+    END IF;
+
+    RETURN EXISTS (
+        SELECT 1
+        FROM task_assignments
+        WHERE task_id = p_task_id
+          AND user_id = p_user_id
+    );
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;

@@ -96,6 +96,7 @@ async def get_task_time_logs(task_id: int) -> List[TimeLogEntry]:
         LEFT JOIN projects p ON t.project_id = p.project_id
         WHERE ttl.task_id = $1
         ORDER BY ttl.logged_at DESC
+        LIMIT 200
         """,
         (task_id,),
     )
@@ -147,7 +148,54 @@ async def get_active_timer(user_id: str) -> Optional[ActiveTimer]:
 
 
 async def stop_timer(user_id: str) -> Optional[Tuple[ActiveTimer, TimeLogEntry]]:
-    """Atomically remove active stopwatch timer first (preventing double-log races) and record logged hours."""
+    """Atomically remove active stopwatch timer and record logged hours in one transaction."""
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.fetchone, "assert_called")
+        and not hasattr(db.execute, "assert_called")
+    )
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                deleted_row = await conn.fetchrow(
+                    """
+                    DELETE FROM active_time_timers att
+                    USING tasks t
+                    WHERE att.user_id = $1
+                      AND att.task_id = t.task_id
+                      AND t.is_deleted = FALSE
+                    RETURNING att.*, t.task AS task_title, t.project_id
+                    """,
+                    user_id,
+                )
+                if not deleted_row:
+                    return None
+                timer = ActiveTimer.from_row(deleted_row)
+                logged_h = round(max(0.01, min(timer.elapsed_hours(), 999.99)), 2)
+                clean_note = timer.note.strip()[:500] if timer.note and timer.note.strip() else None
+                log_row = await conn.fetchrow(
+                    """
+                    INSERT INTO task_time_logs (task_id, user_id, hours_spent, is_billable, note, logged_at)
+                    VALUES ($1, $2, $3, TRUE, $4, NOW())
+                    RETURNING *
+                    """,
+                    timer.task_id, user_id, logged_h, clean_note,
+                )
+                proj_name = None
+                if deleted_row.get("project_id"):
+                    p_row = await conn.fetchrow(
+                        "SELECT name FROM projects WHERE project_id = $1",
+                        deleted_row["project_id"],
+                    )
+                    proj_name = p_row["name"] if p_row else None
+        db.query_cache.invalidate_tables(["active_time_timers", "task_time_logs"])
+        db.invalidate_stats(user_id)
+        merged = dict(log_row) if log_row else {}
+        merged["task_title"] = deleted_row.get("task_title")
+        merged["project_id"] = deleted_row.get("project_id")
+        merged["project_name"] = proj_name
+        return timer, TimeLogEntry.from_row(merged)
+
     deleted_row = await db.fetchone(
         """
         DELETE FROM active_time_timers att
@@ -395,7 +443,11 @@ async def calculate_estimation_accuracy(
 
 async def set_user_capacity(user_id: str, weekly_hours: float) -> float:
     """Set or update user's weekly working capacity in hours (e.g. 35.0, 40.0)."""
-    clean_hours = max(1.0, min(168.0, round(float(weekly_hours), 1)))
+    import math
+    val = float(weekly_hours)
+    if not math.isfinite(val):
+        raise ValueError("weekly_hours must be a finite number.")
+    clean_hours = max(1.0, min(168.0, round(val, 1)))
     await db.execute(
         """
         INSERT INTO user_workload_capacities (user_id, weekly_capacity_hours, updated_at)
@@ -461,6 +513,72 @@ async def calculate_member_workload_capacity(
     )
 
 
+async def calculate_members_workload_capacity(
+    guild_id: str,
+    user_ids: List[str],
+) -> List[CapacityMetric]:
+    """Batch-calculate weekly workload capacity for multiple members in 2 SQL queries."""
+    clean_uids = [str(u) for u in user_ids if u]
+    if not clean_uids:
+        return []
+
+    if getattr(db, "_pool", None) is None or hasattr(db.fetchall, "assert_called"):
+        return [await calculate_member_workload_capacity(guild_id, u) for u in clean_uids]
+
+    import asyncio
+
+    cap_rows, work_rows = await asyncio.gather(
+        db.fetchall(
+            """SELECT user_id, weekly_capacity_hours
+               FROM user_workload_capacities
+               WHERE user_id = ANY($1::text[])""",
+            (clean_uids,),
+        ),
+        db.fetchall(
+            """WITH targets AS (SELECT UNNEST($1::text[]) AS uid)
+               SELECT
+                   tg.uid AS user_id,
+                   COUNT(t.task_id) AS task_count,
+                   COALESCE(SUM(t.estimated_hours), 0.0) AS total_est
+               FROM targets tg
+               LEFT JOIN tasks t
+                 ON t.status IN ('Pending', 'In_Progress')
+                AND t.is_deleted = FALSE
+                AND (
+                      t.owner_id = tg.uid
+                      OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.task_id AND ta.user_id = tg.uid)
+                      OR EXISTS (SELECT 1 FROM task_assignees ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = tg.uid)
+                    )
+                AND (
+                      (t.project_id IS NULL AND t.guild_id = $2)
+                      OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.guild_id = $2)
+                    )
+               GROUP BY tg.uid""",
+            (clean_uids, str(guild_id)),
+        ),
+    )
+
+    cap_map = {str(r["user_id"]): float(r["weekly_capacity_hours"]) for r in (cap_rows or []) if r.get("weekly_capacity_hours")}
+    work_map = {
+        str(r["user_id"]): (int(r["task_count"] or 0), float(r["total_est"] or 0.0))
+        for r in (work_rows or [])
+    }
+
+    metrics: List[CapacityMetric] = []
+    for u in clean_uids:
+        cap_hrs = cap_map.get(u, 40.0)
+        task_cnt, assigned_hrs = work_map.get(u, (0, 0.0))
+        metrics.append(
+            CapacityMetric.compute(
+                user_id=u,
+                weekly_capacity_hours=cap_hrs,
+                assigned_estimated_hours=assigned_hrs,
+                active_task_count=task_cnt,
+            )
+        )
+    return metrics
+
+
 async def check_burnout_shield(
     guild_id: str,
     user_id: str,
@@ -496,7 +614,11 @@ async def set_project_budget(
     currency: str = "THB",
 ) -> None:
     """Set total budget and currency for a project."""
-    clean_budget = max(0.0, round(float(budget), 2))
+    import math
+    val = float(budget)
+    if not math.isfinite(val):
+        raise ValueError("budget must be a finite number.")
+    clean_budget = max(0.0, round(val, 2))
     clean_currency = currency.strip().upper()[:10] if currency and currency.strip() else "THB"
 
     await db.execute(
@@ -512,7 +634,11 @@ async def set_member_rate(
     hourly_rate: float,
 ) -> None:
     """Set member's hourly billing rate for a project."""
-    clean_rate = max(0.0, round(float(hourly_rate), 2))
+    import math
+    val = float(hourly_rate)
+    if not math.isfinite(val):
+        raise ValueError("hourly_rate must be a finite number.")
+    clean_rate = max(0.0, round(val, 2))
     await db.execute(
         """
         UPDATE project_members

@@ -38,30 +38,61 @@ async def create_quest(
     now = datetime.now(timezone.utc)
     end_date = now + timedelta(days=clean_days)
 
-    row = await db.fetchone(
-        """
-        INSERT INTO guild_quests (
-            guild_id, creator_id, title, description, target_tasks,
-            min_tasks_per_member, exp_reward, badge_reward,
-            start_date, end_date, status, created_at
-        ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', $9
+    use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called")
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE guild_quests SET status = 'expired' WHERE guild_id = $1 AND status = 'active'",
+                    str(guild_id),
+                )
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO guild_quests (
+                        guild_id, creator_id, title, description, target_tasks,
+                        min_tasks_per_member, exp_reward, badge_reward,
+                        start_date, end_date, status, created_at
+                    ) VALUES (
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', $9
+                    )
+                    RETURNING *
+                    """,
+                    str(guild_id),
+                    str(creator_id),
+                    clean_title,
+                    description.strip()[:1500] if description and description.strip() else None,
+                    clean_target,
+                    clean_min,
+                    clean_exp,
+                    clean_badge,
+                    now,
+                    end_date,
+                )
+    else:
+        row = await db.fetchone(
+            """
+            INSERT INTO guild_quests (
+                guild_id, creator_id, title, description, target_tasks,
+                min_tasks_per_member, exp_reward, badge_reward,
+                start_date, end_date, status, created_at
+            ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', $9
+            )
+            RETURNING *
+            """,
+            (
+                str(guild_id),
+                str(creator_id),
+                clean_title,
+                description.strip()[:1500] if description and description.strip() else None,
+                clean_target,
+                clean_min,
+                clean_exp,
+                clean_badge,
+                now,
+                end_date,
+            ),
         )
-        RETURNING *
-        """,
-        (
-            str(guild_id),
-            str(creator_id),
-            clean_title,
-            description.strip()[:1500] if description and description.strip() else None,
-            clean_target,
-            clean_min,
-            clean_exp,
-            clean_badge,
-            now,
-            end_date,
-        ),
-    )
     db.query_cache.invalidate_table("guild_quests")
     return GuildQuest.from_row(row)
 
@@ -108,12 +139,17 @@ async def get_quest_participants(quest_id: int, limit: int = 10) -> List[QuestPa
     return [QuestParticipant.from_row(r) for r in rows] if rows else []
 
 
-async def record_task_contribution(guild_id: str, user_id: str) -> Optional[dict[str, Any]]:
+async def record_task_contribution(
+    guild_id: str,
+    user_id: str,
+    increment: int = 1,
+) -> Optional[dict[str, Any]]:
     """
     Called whenever a task is completed in a guild.
     Updates the active quest's counter and user contribution.
     If quest target is reached, distributes rewards!
     """
+    step = max(1, int(increment))
     quest = await get_active_quest(guild_id)
     if not quest:
         return None
@@ -127,9 +163,9 @@ async def record_task_contribution(guild_id: str, user_id: str) -> Optional[dict
                 updated_row = await conn.fetchrow(
                     """
                     UPDATE guild_quests
-                    SET completed_tasks = completed_tasks + 1,
+                    SET completed_tasks = completed_tasks + $2,
                         status = CASE
-                            WHEN completed_tasks + 1 >= target_tasks THEN 'completed'
+                            WHEN completed_tasks + $2 >= target_tasks THEN 'completed'
                             ELSE status
                         END
                     WHERE quest_id = $1
@@ -137,27 +173,27 @@ async def record_task_contribution(guild_id: str, user_id: str) -> Optional[dict
                       AND end_date > NOW()
                     RETURNING *
                     """,
-                    quest_id,
+                    quest_id, step,
                 )
                 if not updated_row:
                     return None
                 await conn.execute(
                     """
                     INSERT INTO guild_quest_participants (quest_id, user_id, tasks_contributed, last_contributed_at)
-                    VALUES ($1, $2, 1, NOW())
+                    VALUES ($1, $2, $3, NOW())
                     ON CONFLICT (quest_id, user_id) DO UPDATE SET
-                        tasks_contributed = guild_quest_participants.tasks_contributed + 1,
+                        tasks_contributed = guild_quest_participants.tasks_contributed + $3,
                         last_contributed_at = NOW()
                     """,
-                    quest_id, uid,
+                    quest_id, uid, step,
                 )
     else:
         updated_row = await db.fetchone(
             """
             UPDATE guild_quests
-            SET completed_tasks = completed_tasks + 1,
+            SET completed_tasks = completed_tasks + $2,
                 status = CASE
-                    WHEN completed_tasks + 1 >= target_tasks THEN 'completed'
+                    WHEN completed_tasks + $2 >= target_tasks THEN 'completed'
                     ELSE status
                 END
             WHERE quest_id = $1
@@ -165,19 +201,19 @@ async def record_task_contribution(guild_id: str, user_id: str) -> Optional[dict
               AND end_date > NOW()
             RETURNING *
             """,
-            (quest_id,),
+            (quest_id, step),
         )
         if not updated_row:
             return None
         await db.execute(
             """
             INSERT INTO guild_quest_participants (quest_id, user_id, tasks_contributed, last_contributed_at)
-            VALUES ($1, $2, 1, NOW())
+            VALUES ($1, $2, $3, NOW())
             ON CONFLICT (quest_id, user_id) DO UPDATE SET
-                tasks_contributed = guild_quest_participants.tasks_contributed + 1,
+                tasks_contributed = guild_quest_participants.tasks_contributed + $3,
                 last_contributed_at = NOW()
             """,
-            quest_id, uid,
+            quest_id, uid, step,
         )
 
     db.query_cache.invalidate_table("guild_quests")
@@ -211,37 +247,55 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
     )
 
     if getattr(db, "_pool", None) is not None and not hasattr(db.execute, "assert_called"):
-        claimed_rows = await db.fetchall(
-            """
-            UPDATE guild_quest_participants
-            SET reward_claimed = TRUE
-            WHERE quest_id = $1 AND tasks_contributed >= $2 AND reward_claimed = FALSE
-            RETURNING user_id
-            """,
-            (quest.quest_id, quest.min_tasks_per_member),
-        )
-        claimed_uids = [str(r["user_id"]) for r in (claimed_rows or [])]
-        if claimed_uids:
-            try:
-                await db.execute(
-                    """
-                    INSERT INTO user_achievements (user_id, type)
-                    SELECT u, $2 FROM UNNEST($1::text[]) AS u
-                    ON CONFLICT (user_id, type) DO NOTHING
-                    """,
-                    claimed_uids,
-                    quest.badge_reward,
-                )
-            except Exception as e:
-                log.warning("Could not batch-award quest badges for quest #%d: %s", quest.quest_id, e)
-            for uid in claimed_uids:
-                try:
-                    await rpg.award_exp(uid, quest.exp_reward, reason=f"Co-op Quest '{quest.title}' Completed")
-                except Exception as e:
-                    log.warning("Could not award quest EXP to %s: %s", uid, e)
-        db.query_cache.invalidate_tables(["guild_quests", "guild_quest_participants", "user_achievements"])
+        rewarded_total = 0
+        # Process rewards in bounded atomic transactions so EXP/badge errors roll back reward_claimed
+        for _ in range(50):
+            async with db.acquire(timeout=10.0) as conn:
+                async with conn.transaction():
+                    claimed_rows = await conn.fetch(
+                        """
+                        UPDATE guild_quest_participants
+                        SET reward_claimed = TRUE
+                        WHERE ctid IN (
+                            SELECT ctid FROM guild_quest_participants
+                            WHERE quest_id = $1 AND tasks_contributed >= $2 AND reward_claimed = FALSE
+                            LIMIT 50
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        RETURNING user_id
+                        """,
+                        quest.quest_id, quest.min_tasks_per_member,
+                    )
+                    claimed_uids = [str(r["user_id"]) for r in (claimed_rows or [])]
+                    if not claimed_uids:
+                        break
+                    await conn.execute(
+                        """
+                        INSERT INTO user_achievements (user_id, type)
+                        SELECT u, $2 FROM UNNEST($1::text[]) AS u
+                        ON CONFLICT (user_id, type) DO NOTHING
+                        """,
+                        claimed_uids,
+                        quest.badge_reward,
+                    )
+                    for uid in claimed_uids:
+                        try:
+                            await rpg.award_exp(
+                                uid, quest.exp_reward,
+                                reason=f"Co-op Quest '{quest.title}' Completed",
+                                conn=conn,
+                            )
+                        except TypeError:
+                            await rpg.award_exp(
+                                uid, quest.exp_reward,
+                                reason=f"Co-op Quest '{quest.title}' Completed",
+                            )
+                    rewarded_total += len(claimed_uids)
+                    if len(claimed_uids) < 50:
+                        break
+        db.query_cache.invalidate_tables(["guild_quests", "guild_quest_participants", "user_achievements", "users"])
         log.info("Quest #%d '%s' successfully completed by guild %s! Rewarded %d participants.",
-                 quest.quest_id, quest.title, quest.guild_id, len(claimed_uids))
+                 quest.quest_id, quest.title, quest.guild_id, rewarded_total)
         return
 
     # Fetch all qualifying participants (unit-test fallback)

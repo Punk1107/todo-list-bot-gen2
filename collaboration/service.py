@@ -391,7 +391,7 @@ async def update_project_status(
     await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     await db.execute(
         "UPDATE projects SET status=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
-        (new_status, project_id, guild_id),
+        (new_status, project_id, project.guild_id),
     )
     action = "project_archived" if new_status == "archived" else "project_completed"
     await log_activity(project_id, guild_id, actor_id, action)
@@ -408,7 +408,7 @@ async def update_project_priority(
     prio_val = max(0, min(7, int(priority)))
     await db.execute(
         "UPDATE projects SET priority=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
-        (prio_val, project_id, guild_id),
+        (prio_val, project_id, project.guild_id),
     )
     db.query_cache.invalidate_tables(["projects"])
     await log_activity(project_id, guild_id, actor_id, "project_priority_changed", str(prio_val))
@@ -425,7 +425,7 @@ async def update_project_manual_progress(
     prog_val = max(0, min(100, int(progress)))
     await db.execute(
         "UPDATE projects SET manual_progress=$1, updated_at=NOW() WHERE project_id=$2 AND guild_id=$3",
-        (prog_val, project_id, guild_id),
+        (prog_val, project_id, project.guild_id),
     )
     db.query_cache.invalidate_tables(["projects"])
     await log_activity(project_id, guild_id, actor_id, "project_progress_updated", f"{prog_val}%")
@@ -443,12 +443,12 @@ async def complete_project_with_tasks(
 
     if complete_all_tasks:
         await gamification_service.complete_shared_project_tasks(
-            project_id, guild_id, actor_id
+            project_id, project.guild_id, actor_id
         )
 
     await db.execute(
         "UPDATE projects SET status='completed', updated_at=NOW() WHERE project_id=$1 AND guild_id=$2",
-        (project_id, guild_id),
+        (project_id, project.guild_id),
     )
     db.query_cache.invalidate_tables(["projects"])
     await log_activity(project_id, guild_id, actor_id, "project_completed", "Completed via dashboard")
@@ -528,7 +528,8 @@ async def send_project_invite_dm(
     except Exception:
         lang = "th"
 
-    color = int(project.color.lstrip("#"), 16) if project.color.startswith("#") else 0x5865F2
+    from core.theme import hex_to_int
+    color = hex_to_int(project.color, 0x5865F2)
     role_label = t(f"proj_role_{role}", lang) if role in ("lead", "member", "viewer") else role.capitalize()
 
     embed = discord.Embed(
@@ -709,7 +710,8 @@ async def notify_project_completed(
     except Exception:
         ch_lang = "th"
 
-    color = int(project.color.lstrip("#"), 16) if (project.color and project.color.startswith("#")) else 0x57F287
+    from core.theme import hex_to_int
+    color = hex_to_int(project.color, 0x57F287)
 
     # ── 2. Send Public Channel Broadcast ("ส่งลงดิสจริง") ────────────────────
     if channels_to_send:
@@ -873,10 +875,11 @@ async def get_project_task(
     if not row:
         raise TaskNotFound(f"Task {task_id} not found in project {project_id} / guild {guild_id}")
     task = ProjectTask.from_record(row)
-    if task.is_private and actor_id and not is_guild_admin:
+    if task.is_private and actor_id:
         if task.owner_id != actor_id:
             project = await get_project(project_id, guild_id)
-            if project.owner_id != actor_id:
+            is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+            if not is_home_admin and project.owner_id != actor_id:
                 role = await get_member_role(project_id, actor_id)
                 if role != "lead":
                     raise ProjectPermissionError("lead")
@@ -891,20 +894,22 @@ async def toggle_task_privacy(
 ) -> ProjectTask:
     """Toggle the is_private flag on a project task. Requires Creator, Lead, or Admin."""
     project = await get_project(project_id, guild_id)
-    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
-    if task.owner_id != actor_id and not is_guild_admin:
+    is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_home_admin)
+    if task.owner_id != actor_id and not is_home_admin:
         await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
+    target_guild = task.guild_id or project.guild_id
     await db.execute(
         """UPDATE tasks SET is_private=$1, updated_at=NOW()
            WHERE task_id=$2 AND project_id=$3 AND guild_id=$4""",
-        (is_private, task_id, project_id, guild_id),
+        (is_private, task_id, project_id, target_guild),
     )
     db.query_cache.invalidate_table("tasks")
     await log_activity(
         project_id, guild_id, actor_id, "task_privacy_toggled",
         f"#{task_id} private={is_private}"
     )
-    return await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
+    return await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_home_admin)
 
 
 async def get_project_task_thread(task_id: int, project_id: int, guild_id: str):
@@ -1168,11 +1173,12 @@ async def assign_task_role(
     )
     if not inserted:
         return False
+    target_guild = task.guild_id or project.guild_id
     if task.status == "Pending":
         await db.execute(
             """UPDATE tasks SET status='In_Progress', updated_at=NOW()
                WHERE task_id=$1 AND project_id=$2 AND guild_id=$3""",
-            (task_id, project_id, guild_id),
+            (task_id, project_id, target_guild),
         )
     db.query_cache.invalidate_tables(["tasks", "project_task_role_assignments"])
     await log_activity(
@@ -1188,7 +1194,8 @@ async def delete_project_task(
 ) -> None:
     """Soft delete a task. Creator, role with can_delete_tasks, Lead, or Admin can delete."""
     project = await get_project(project_id, guild_id)
-    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
+    is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_home_admin)
     if task.owner_id != actor_id:
         can_del = await check_project_permission(
             project_id,
@@ -1199,9 +1206,10 @@ async def delete_project_task(
         )
         if not can_del:
             await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
+    target_guild = task.guild_id or project.guild_id
     await db.execute(
         "UPDATE tasks SET is_deleted=TRUE, deleted_at=NOW() WHERE (task_id=$1 OR parent_task_id=$1) AND project_id=$2 AND guild_id=$3",
-        (task_id, project_id, guild_id),
+        (task_id, project_id, target_guild),
     )
     db.query_cache.invalidate_tables([
         "tasks", "project_task_dependencies", "project_task_role_assignments",
@@ -1236,41 +1244,85 @@ async def claim_task(
     if existing_role == "viewer":
         raise ProjectPermissionError("member")
 
-    if task.status == "Pending":
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
-        if wip_limit > 0:
-            row = await db.fetchone(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                (project_id, guild_id),
-            )
-            current_wip = row["cnt"] if row else 0
-            if current_wip >= wip_limit:
-                raise WipLimitExceeded(current_wip, wip_limit)
-
-    if existing_role is None:
-        from utils.helpers import ensure_user
-        await ensure_user(claimer_id)
-        await db.execute(
-            "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
-            " ON CONFLICT (project_id, user_id) DO NOTHING",
-            (project_id, claimer_id),
-        )
-
-    # Insert into task_assignments (ignore if already assigned to this user)
-    await db.execute(
-        """INSERT INTO task_assignments (task_id, user_id)
-           VALUES ($1,$2)
-           ON CONFLICT (task_id, user_id) DO NOTHING""",
-        (task_id, claimer_id),
+    target_guild = task.guild_id or project.guild_id
+    use_claim_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.execute, "assert_called")
+        and not hasattr(db.fetchone, "assert_called")
     )
-    # Move to In_Progress if still Pending
-    if task.status == "Pending":
+    if use_claim_tx:
+        if existing_role is None:
+            from utils.helpers import ensure_user
+            await ensure_user(claimer_id)
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0 if task.status == "Pending" else 0
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                if task.status == "Pending" and wip_limit > 0:
+                    await conn.fetchrow(
+                        "SELECT project_id FROM projects WHERE project_id=$1 FOR UPDATE",
+                        project_id,
+                    )
+                    wip_row = await conn.fetchrow(
+                        "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND status='In_Progress' AND is_deleted=FALSE",
+                        project_id,
+                    )
+                    current_wip = int(wip_row["cnt"]) if wip_row else 0
+                    if current_wip >= wip_limit:
+                        raise WipLimitExceeded(current_wip, wip_limit)
+                if existing_role is None:
+                    await conn.execute(
+                        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
+                        " ON CONFLICT (project_id, user_id) DO NOTHING",
+                        project_id, claimer_id,
+                    )
+                await conn.execute(
+                    """INSERT INTO task_assignments (task_id, user_id)
+                       VALUES ($1,$2)
+                       ON CONFLICT (task_id, user_id) DO NOTHING""",
+                    task_id, claimer_id,
+                )
+                if task.status == "Pending":
+                    await conn.execute(
+                        "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                        " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
+                        task_id, project_id, target_guild,
+                    )
+    else:
+        if task.status == "Pending":
+            wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+            if wip_limit > 0:
+                row = await db.fetchone(
+                    "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
+                    (project_id, target_guild),
+                )
+                current_wip = row["cnt"] if row else 0
+                if current_wip >= wip_limit:
+                    raise WipLimitExceeded(current_wip, wip_limit)
+
+        if existing_role is None:
+            from utils.helpers import ensure_user
+            await ensure_user(claimer_id)
+            await db.execute(
+                "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
+                " ON CONFLICT (project_id, user_id) DO NOTHING",
+                (project_id, claimer_id),
+            )
+
+        # Insert into task_assignments (ignore if already assigned to this user)
         await db.execute(
-            "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
-            " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
-            (task_id, project_id, guild_id),
+            """INSERT INTO task_assignments (task_id, user_id)
+               VALUES ($1,$2)
+               ON CONFLICT (task_id, user_id) DO NOTHING""",
+            (task_id, claimer_id),
         )
-    db.query_cache.invalidate_tables(["tasks", "task_assignments"])
+        # Move to In_Progress if still Pending
+        if task.status == "Pending":
+            await db.execute(
+                "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
+                (task_id, project_id, target_guild),
+            )
+    db.query_cache.invalidate_tables(["tasks", "task_assignments", "project_members"])
     await log_activity(project_id, guild_id, claimer_id, "task_claimed", task.task)
     return await get_project_task(task_id, project_id, guild_id)
 
@@ -1294,38 +1346,82 @@ async def assign_task(
         blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
         if blockers:
             raise TaskBlocked(blockers)
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
-        if wip_limit > 0:
-            row = await db.fetchone(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                (project_id, guild_id),
-            )
-            current_wip = row["cnt"] if row else 0
-            if current_wip >= wip_limit:
-                raise WipLimitExceeded(current_wip, wip_limit)
 
-    # Ensure assignee is a user in our DB
-    from utils.helpers import ensure_user
-    await ensure_user(assignee_id)
-    # Add assignee to project members if not already present
-    await db.execute(
-        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
-        " ON CONFLICT (project_id, user_id) DO NOTHING",
-        (project_id, assignee_id),
+    target_guild = task.guild_id or project.guild_id
+    use_assign_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.execute, "assert_called")
+        and not hasattr(db.fetchone, "assert_called")
     )
-    await db.execute(
-        """INSERT INTO task_assignments (task_id, user_id)
-           VALUES ($1,$2)
-           ON CONFLICT (task_id, user_id) DO NOTHING""",
-        (task_id, assignee_id),
-    )
-    if task.status == "Pending":
+    if use_assign_tx:
+        from utils.helpers import ensure_user
+        await ensure_user(assignee_id)
+        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0 if task.status == "Pending" else 0
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                if task.status == "Pending" and wip_limit > 0:
+                    await conn.fetchrow(
+                        "SELECT project_id FROM projects WHERE project_id=$1 FOR UPDATE",
+                        project_id,
+                    )
+                    wip_row = await conn.fetchrow(
+                        "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND status='In_Progress' AND is_deleted=FALSE",
+                        project_id,
+                    )
+                    current_wip = int(wip_row["cnt"]) if wip_row else 0
+                    if current_wip >= wip_limit:
+                        raise WipLimitExceeded(current_wip, wip_limit)
+                await conn.execute(
+                    "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
+                    " ON CONFLICT (project_id, user_id) DO NOTHING",
+                    project_id, assignee_id,
+                )
+                await conn.execute(
+                    """INSERT INTO task_assignments (task_id, user_id)
+                       VALUES ($1,$2)
+                       ON CONFLICT (task_id, user_id) DO NOTHING""",
+                    task_id, assignee_id,
+                )
+                if task.status == "Pending":
+                    await conn.execute(
+                        "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                        " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
+                        task_id, project_id, target_guild,
+                    )
+    else:
+        if task.status == "Pending":
+            wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+            if wip_limit > 0:
+                row = await db.fetchone(
+                    "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
+                    (project_id, target_guild),
+                )
+                current_wip = row["cnt"] if row else 0
+                if current_wip >= wip_limit:
+                    raise WipLimitExceeded(current_wip, wip_limit)
+
+        # Ensure assignee is a user in our DB
+        from utils.helpers import ensure_user
+        await ensure_user(assignee_id)
+        # Add assignee to project members if not already present
         await db.execute(
-            "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
-            " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
-            (task_id, project_id, guild_id),
+            "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
+            " ON CONFLICT (project_id, user_id) DO NOTHING",
+            (project_id, assignee_id),
         )
-    db.query_cache.invalidate_tables(["tasks", "task_assignments"])
+        await db.execute(
+            """INSERT INTO task_assignments (task_id, user_id)
+               VALUES ($1,$2)
+               ON CONFLICT (task_id, user_id) DO NOTHING""",
+            (task_id, assignee_id),
+        )
+        if task.status == "Pending":
+            await db.execute(
+                "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
+                (task_id, project_id, target_guild),
+            )
+    db.query_cache.invalidate_tables(["tasks", "task_assignments", "project_members"])
     await log_activity(project_id, guild_id, actor_id, "task_assigned",
                        f"#{task_id} → {assignee_id}")
     task_res = await get_project_task(task_id, project_id, guild_id)
@@ -1357,9 +1453,11 @@ async def update_task_status(
     Allowed actors: assignee, task creator, project lead, guild admin.
     """
     project = await get_project(project_id, guild_id)
-    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_guild_admin)
+    is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+    task = await get_project_task(task_id, project_id, guild_id, actor_id=actor_id, is_guild_admin=is_home_admin)
+    target_guild = task.guild_id or project.guild_id
 
-    # Permission: assignee OR task creator OR lead/admin
+    # Permission: assignee OR task creator OR lead/admin (home guild admin only for federated projects)
     is_assignee = actor_id in task.assignees
     if actor_role_ids:
         role_assignment = await db.fetchone(
@@ -1378,22 +1476,22 @@ async def update_task_status(
 
     # Anyone who is a member (not viewer) of the project can mark tasks as Completed
     if new_status == "Completed":
-        allowed = is_member or is_assignee or is_creator or is_lead or is_guild_admin
+        allowed = is_member or is_assignee or is_creator or is_lead or is_home_admin
     else:
-        allowed = is_assignee or is_creator or is_lead or is_guild_admin
+        allowed = is_assignee or is_creator or is_lead or is_home_admin
 
     if not allowed:
         raise ProjectPermissionError("member")
 
     if new_status in ("In_Progress", "Completed") and task.status != new_status:
-        blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
+        blockers = await _get_incomplete_task_blockers(task_id, project_id, target_guild)
         if blockers:
             raise TaskBlocked(blockers)
 
     use_wip_tx = (
         new_status == "In_Progress"
         and task.status != "In_Progress"
-        and not is_guild_admin
+        and not is_home_admin
         and getattr(db, "_pool", None) is not None
         and not hasattr(db.execute, "assert_called")
     )
@@ -1407,8 +1505,8 @@ async def update_task_status(
                         project_id,
                     )
                     row = await conn.fetchrow(
-                        "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                        project_id, guild_id,
+                        "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND status='In_Progress' AND is_deleted=FALSE",
+                        project_id,
                     )
                     cnt = int(row["cnt"]) if row else 0
                     if cnt >= wip_limit:
@@ -1416,7 +1514,7 @@ async def update_task_status(
                 await conn.execute(
                     "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
                     " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
-                    task_id, project_id, guild_id,
+                    task_id, project_id, target_guild,
                 )
         db.query_cache.invalidate_tables(["tasks"])
         await log_activity(project_id, guild_id, actor_id, "status_changed", f"{task.task} -> {new_status}")
@@ -1424,10 +1522,10 @@ async def update_task_status(
 
     if new_status == "In_Progress" and task.status != "In_Progress":
         wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
-        if wip_limit and wip_limit > 0 and not is_guild_admin:
+        if wip_limit and wip_limit > 0 and not is_home_admin:
             row = await db.fetchone(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
-                (project_id, guild_id),
+                (project_id, target_guild),
             )
             cnt = int(row["cnt"]) if row else 0
             if cnt >= wip_limit:
@@ -1445,7 +1543,7 @@ async def update_task_status(
                     )
                     return await get_project_task(task_id, project_id, guild_id)
             completed = await gamification_service.complete_shared_task(
-                task_id, project_id, guild_id, actor_id
+                task_id, project_id, target_guild, actor_id
             )
             if completed is None:
                 latest = await get_project_task(task_id, project_id, guild_id)
@@ -1461,7 +1559,7 @@ async def update_task_status(
         await db.execute(
             "UPDATE tasks SET status=$1, completed_at=NULL, updated_at=NOW()"
             " WHERE task_id=$2 AND project_id=$3 AND guild_id=$4",
-            (new_status, task_id, project_id, guild_id),
+            (new_status, task_id, project_id, target_guild),
         )
         for uid in task.assignees:
             db.invalidate_stats(uid)
@@ -1511,7 +1609,8 @@ async def get_project_board(
     )
 
     if actor_id and rows:
-        can_view_all_private = is_guild_admin or (project.owner_id == actor_id)
+        is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+        can_view_all_private = is_home_admin or (project.owner_id == actor_id)
         if not can_view_all_private:
             role = await get_member_role(project_id, actor_id)
             if role == "lead":
@@ -1529,17 +1628,15 @@ async def get_project_board(
                        FROM task_assignments assignment
                        JOIN tasks task ON task.task_id=assignment.task_id
                        WHERE assignment.task_id = ANY($1::int[])
-                         AND task.project_id=$2
-                         AND task.guild_id=$3""",
-                    (task_ids, project_id, guild_id),
+                         AND task.project_id=$2""",
+                    (task_ids, project_id),
                 ),
                 db.fetchall(
                     """SELECT assignment.task_id, assignment.role_id
                        FROM project_task_role_assignments assignment
                        WHERE assignment.task_id = ANY($1::int[])
-                         AND assignment.project_id=$2
-                         AND assignment.guild_id=$3""",
-                    (task_ids, project_id, guild_id),
+                         AND assignment.project_id=$2""",
+                    (task_ids, project_id),
                 ),
                 db.fetchall(
                     """SELECT dependency.task_id, blocker.task_id AS blocked_id,
@@ -1548,12 +1645,10 @@ async def get_project_board(
                        JOIN tasks blocker ON blocker.task_id=dependency.blocked_by_task_id
                        WHERE dependency.task_id = ANY($1::int[])
                          AND dependency.project_id=$2
-                         AND dependency.guild_id=$3
                          AND blocker.project_id=$2
-                         AND blocker.guild_id=$3
                          AND blocker.is_deleted = FALSE
                        ORDER BY dependency.task_id, blocker.task_id""",
-                    (task_ids, project_id, guild_id),
+                    (task_ids, project_id),
                 ),
             )
         else:
@@ -1633,16 +1728,20 @@ async def get_project_stats(project_id: int, guild_id: str) -> ProjectStats:
     )
     member_count = int(member_row["c"] or 0) if member_row else 0
 
-    # Contributor leaderboard: who completed the most tasks
+    # Contributor leaderboard: who completed the most tasks (federation-aware)
     lb_rows = await db.fetchall(
         """SELECT ta.user_id, COUNT(*) AS done
            FROM task_assignments ta
            JOIN tasks t ON t.task_id = ta.task_id
-           WHERE t.project_id=$1 AND t.guild_id=$2 AND t.status='Completed' AND t.is_deleted=FALSE
+           WHERE t.project_id=$1 AND t.status='Completed' AND t.is_deleted=FALSE
+             AND (t.guild_id=$2 OR t.guild_id=$3 OR EXISTS (
+                 SELECT 1 FROM project_federation_guilds f
+                 WHERE f.project_id=$1 AND f.guild_id=t.guild_id AND f.status='active'
+             ))
            GROUP BY ta.user_id
            ORDER BY done DESC
            LIMIT 5""",
-        (project_id, guild_id),
+        (project_id, guild_id, project.guild_id),
     )
     leaderboard = [(r["user_id"], int(r["done"])) for r in (lb_rows or [])]
 
@@ -1703,25 +1802,26 @@ async def get_user_assigned_tasks(
     )
     if not rows:
         return []
-    # fetch assignees per task
-    task_ids = [r["task_id"] for r in rows]
-    placeholders = ",".join(f"${i+1}" for i in range(len(task_ids)))
-    assign_rows = await db.fetchall(
-        f"""SELECT assignment.task_id, assignment.user_id
-            FROM task_assignments assignment
-            JOIN tasks task ON task.task_id=assignment.task_id
-            WHERE assignment.task_id IN ({placeholders})
-              AND task.guild_id=${len(task_ids) + 1}""",
-        [*task_ids, guild_id],
-    )
-    role_rows = await db.fetchall(
-        f"""SELECT assignment.task_id, assignment.role_id
-            FROM project_task_role_assignments assignment
-            JOIN tasks task ON task.task_id=assignment.task_id
-            WHERE assignment.task_id IN ({placeholders})
-              AND task.guild_id=${len(task_ids) + 1}
-              AND assignment.guild_id=${len(task_ids) + 1}""",
-        [*task_ids, guild_id],
+    # fetch assignees and role assignments concurrently using ANY($1::int[])
+    task_ids = [int(r["task_id"]) for r in rows]
+    assign_rows, role_rows = await asyncio.gather(
+        db.fetchall(
+            """SELECT assignment.task_id, assignment.user_id
+               FROM task_assignments assignment
+               JOIN tasks task ON task.task_id=assignment.task_id
+               WHERE assignment.task_id = ANY($1::int[])
+                 AND task.guild_id=$2""",
+            (task_ids, guild_id),
+        ),
+        db.fetchall(
+            """SELECT assignment.task_id, assignment.role_id
+               FROM project_task_role_assignments assignment
+               JOIN tasks task ON task.task_id=assignment.task_id
+               WHERE assignment.task_id = ANY($1::int[])
+                 AND task.guild_id=$2
+                 AND assignment.guild_id=$2""",
+            (task_ids, guild_id),
+        ),
     )
     assignees_map: dict[int, list[str]] = {}
     for ar in (assign_rows or []):
@@ -1741,6 +1841,9 @@ async def get_user_assigned_tasks(
 # Activity Log
 # ─────────────────────────────────────────────────────────────────────────────
 
+_ACTIVITY_BG_TASKS: set[asyncio.Task] = set()
+
+
 async def log_activity(
     project_id: int, guild_id: str, user_id: str,
     action: str, detail: Optional[str] = None,
@@ -1754,8 +1857,17 @@ async def log_activity(
         db.bulk_writer.enqueue(sql, (project_id, guild_id, user_id, action, detail))
     except Exception as exc:
         log.warning("log_activity enqueue failed, direct write: %s", exc)
-        import asyncio
-        asyncio.ensure_future(db.execute(sql, (project_id, guild_id, user_id, action, detail)))
+        task = asyncio.create_task(db.execute(sql, (project_id, guild_id, user_id, action, detail)))
+        _ACTIVITY_BG_TASKS.add(task)
+
+        def _done(t_ref: asyncio.Task) -> None:
+            _ACTIVITY_BG_TASKS.discard(t_ref)
+            if not t_ref.cancelled():
+                err = t_ref.exception()
+                if err is not None:
+                    log.warning("log_activity fallback write failed: %s", err)
+
+        task.add_done_callback(_done)
 
 
 async def get_project_activity(

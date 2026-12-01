@@ -173,9 +173,13 @@ async def close_sprint(
         raise SprintNotFoundError(f"Sprint #{sprint_id} not found in Project #{project_id}.")
 
     if carryover_target == "next" and next_sprint_id:
+        if int(next_sprint_id) == int(sprint_id):
+            raise AgileError("Cannot carry over tasks into the same sprint being closed.")
         target_sprint = await get_sprint(next_sprint_id)
         if not target_sprint or int(target_sprint.project_id) != int(project_id):
             raise SprintNotFoundError(f"Target Sprint #{next_sprint_id} not found in Project #{project_id}.")
+        if target_sprint.status == "closed":
+            raise AgileError(f"Target Sprint #{next_sprint_id} is already closed.")
 
     # 1-3. Atomically close sprint & carry over unfinished tasks when live DB pool is active
     now = datetime.now(timezone.utc)
@@ -320,6 +324,7 @@ async def list_sprints(project_id: int, status: Optional[str] = None) -> list[Sp
             WHERE s.project_id = $1 AND s.status = $2
             GROUP BY s.sprint_id
             ORDER BY s.created_at DESC
+            LIMIT 50
             """,
             (project_id, status),
         )
@@ -339,6 +344,7 @@ async def list_sprints(project_id: int, status: Optional[str] = None) -> list[Sp
             ORDER BY
                 CASE s.status WHEN 'active' THEN 1 WHEN 'planned' THEN 2 ELSE 3 END,
                 s.created_at DESC
+            LIMIT 50
             """,
             (project_id,),
         )
@@ -374,6 +380,7 @@ async def get_sprint_tasks(sprint_id: int, *, include_private: bool = False) -> 
         FROM tasks
         WHERE sprint_id = $1 AND is_deleted = FALSE{privacy_clause}
         ORDER BY priority DESC, task_id ASC
+        LIMIT 200
         """,
         (sprint_id,),
     )
@@ -599,7 +606,7 @@ async def list_epics(project_id: int, status: Optional[str] = None) -> list[Epic
         query += " AND e.status = $2"
         params.append(status)
 
-    query += " GROUP BY e.epic_id ORDER BY e.created_at ASC"
+    query += " GROUP BY e.epic_id ORDER BY e.created_at ASC LIMIT 100"
     rows = await db.afetchall(query, tuple(params))
     return [Epic.from_row(r) for r in (rows or [])]
 
@@ -656,6 +663,7 @@ async def get_epic_tree(epic_id: int) -> dict[str, Any]:
         FROM tasks
         WHERE epic_id = $1 AND is_deleted = FALSE AND COALESCE(is_private, FALSE) = FALSE
         ORDER BY parent_task_id NULLS FIRST, task_id ASC
+        LIMIT 200
         """,
         (epic_id,),
     )
@@ -718,6 +726,7 @@ async def get_retro_board(sprint_id: int) -> dict[str, list[RetroCard]]:
         FROM sprint_retros
         WHERE sprint_id = $1
         ORDER BY votes DESC, retro_id ASC
+        LIMIT 100
         """,
         (sprint_id,),
     )

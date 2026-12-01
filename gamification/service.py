@@ -161,8 +161,8 @@ async def _record_completion(
              SELECT 1 FROM tasks
              WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE
                AND CASE
-                     WHEN deadline ~ '^\\d{4}-\\d{2}-\\d{2}'
-                     THEN deadline::timestamptz < $2
+                     WHEN TRIM(COALESCE(deadline, '')) ~ '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])([T ]([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?([Zz]|[+-]([01]\\d|2[0-3]):?[0-5]\\d)?)?$'
+                     THEN TRIM(deadline)::timestamptz < $2
                      ELSE FALSE
                    END
            )""",
@@ -329,15 +329,69 @@ async def complete_shared_project_tasks(
                        WHERE task_id = ANY($1::int[])""",
                     completed_ids,
                 )
-                for task in tasks:
-                    completed_at = task["completed_at"]
-                    if completed_at.tzinfo is None:
-                        completed_at = completed_at.replace(tzinfo=timezone.utc)
-                    await _record_completion(conn, task, actor_id, completed_at)
+                # Batch-insert all completion events via executemany (except first task handled by _record_completion)
+                if len(tasks) > 1:
+                    extra_events = []
+                    for t_row in tasks[1:]:
+                        c_at = t_row["completed_at"]
+                        if c_at.tzinfo is None:
+                            c_at = c_at.replace(tzinfo=timezone.utc)
+                        c_at = c_at.astimezone(timezone.utc)
+                        extra_events.append((
+                            t_row["task_id"],
+                            actor_id,
+                            t_row["guild_id"],
+                            t_row["project_id"],
+                            t_row["task"],
+                            t_row["priority"],
+                            _deadline_datetime(t_row["deadline"]),
+                            c_at,
+                        ))
+                    await conn.executemany(
+                        """INSERT INTO task_completion_events
+                           (task_id, user_id, guild_id, project_id, task_title, priority, deadline, completed_at)
+                           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)""",
+                        extra_events,
+                    )
+                # Record first task + streak/badge update once for the batch
+                first_task = tasks[0]
+                first_completed_at = first_task["completed_at"]
+                if first_completed_at.tzinfo is None:
+                    first_completed_at = first_completed_at.replace(tzinfo=timezone.utc)
+                await _record_completion(conn, first_task, actor_id, first_completed_at)
+                # Award any task-specific badges (p7_slayer / speed_demon) triggered by remaining tasks
+                extra_badges: set[str] = set()
+                for t_row in tasks[1:]:
+                    if int(t_row["priority"] or 0) == 7:
+                        extra_badges.add("p7_slayer")
+                    dl = _deadline_datetime(t_row["deadline"])
+                    c_at = t_row["completed_at"]
+                    if c_at.tzinfo is None:
+                        c_at = c_at.replace(tzinfo=timezone.utc)
+                    if dl is not None and dl - c_at.astimezone(timezone.utc) >= timedelta(hours=24):
+                        extra_badges.add("speed_demon")
+                for badge in extra_badges:
+                    await _award(conn, actor_id, badge)
     affected_users: set[str] = {str(actor_id)}
-    for task in tasks or []:
-        await _apply_post_completion_rewards(task, actor_id)
-        affected_users.add(str(task["owner_id"]))
+    if tasks:
+        total_exp = sum(get_task_exp(int(t_row["priority"] or 1)) for t_row in tasks)
+        if total_exp > 0:
+            try:
+                await award_exp(
+                    actor_id,
+                    total_exp,
+                    reason=f"Project #{project_id} bulk completion ({len(tasks)} tasks)",
+                )
+            except Exception as exc:
+                log.warning("Could not award bulk RPG exp for user %s: %s", actor_id, exc)
+        if guild_id:
+            try:
+                from quests import service as quest_service
+                await quest_service.record_task_contribution(str(guild_id), actor_id, increment=len(tasks))
+            except Exception as exc:
+                log.warning("Could not record bulk quest contribution for guild %s: %s", guild_id, exc)
+        for task in tasks:
+            affected_users.add(str(task["owner_id"]))
     for assignment in assignments or []:
         affected_users.add(str(assignment["user_id"]))
     for uid_inv in affected_users:

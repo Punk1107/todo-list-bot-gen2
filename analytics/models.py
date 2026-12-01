@@ -46,8 +46,8 @@ class WeeklyMetrics:
             completion_rate_percent=   float(data["completionRatePercent"]),
             productivity_score=        int(data["productivityScore"]),
             daily_completions=         data["dailyCompletions"],
-            priority_breakdown=        {int(k): v for k, v in data.get("priorityBreakdown", {}).items()},
-            top_categories=            data.get("topCategories", []),
+            priority_breakdown=        {int(k): v for k, v in (data.get("priorityBreakdown") or {}).items()},
+            top_categories=            data.get("topCategories") or [],
         )
 
     @property

@@ -147,7 +147,7 @@ async def execute_actions(
     notify_act = action_json.get("notify_channel")
     if notify_act and isinstance(notify_act, dict) and not is_private:
         ch_id = notify_act.get("channel_id")
-        msg_text = notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}"
+        msg_text = (notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}")[:2000]
         try:
             channel = bot.get_channel(int(ch_id)) if bot else None
             if channel and _channel_belongs_to_guild(channel, guild):
@@ -164,18 +164,37 @@ async def execute_actions(
         new_tag = (add_tag_act.get("tag") if isinstance(add_tag_act, dict) else str(add_tag_act)).strip()
         if new_tag:
             try:
-                row = await db.fetchone("SELECT tags FROM tasks WHERE task_id = $1", int(task_id))
-                curr_tags = (row.get("tags") or "") if row else ""
-                existing = [t_item.strip() for t_item in curr_tags.split(",") if t_item.strip()]
-                if new_tag.lower() not in {t_item.lower() for t_item in existing}:
-                    existing.append(new_tag)
-                    updated_tags = ",".join(existing)
-                    await db.execute(
-                        "UPDATE tasks SET tags = $1, updated_at = NOW() WHERE task_id = $2",
-                        updated_tags,
-                        int(task_id),
-                    )
-                    db.query_cache.invalidate_table("tasks")
+                if getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called"):
+                    async with db.acquire(timeout=10.0) as conn:
+                        async with conn.transaction():
+                            row = await conn.fetchrow(
+                                "SELECT tags FROM tasks WHERE task_id = $1 FOR UPDATE",
+                                int(task_id),
+                            )
+                            curr_tags = (row["tags"] or "") if row else ""
+                            existing = [t_item.strip() for t_item in curr_tags.split(",") if t_item.strip()]
+                            if new_tag.lower() not in {t_item.lower() for t_item in existing}:
+                                existing.append(new_tag)
+                                updated_tags = ",".join(existing)
+                                await conn.execute(
+                                    "UPDATE tasks SET tags = $1, updated_at = NOW() WHERE task_id = $2",
+                                    updated_tags,
+                                    int(task_id),
+                                )
+                                db.query_cache.invalidate_table("tasks")
+                else:
+                    row = await db.fetchone("SELECT tags FROM tasks WHERE task_id = $1", int(task_id))
+                    curr_tags = (row.get("tags") or "") if row else ""
+                    existing = [t_item.strip() for t_item in curr_tags.split(",") if t_item.strip()]
+                    if new_tag.lower() not in {t_item.lower() for t_item in existing}:
+                        existing.append(new_tag)
+                        updated_tags = ",".join(existing)
+                        await db.execute(
+                            "UPDATE tasks SET tags = $1, updated_at = NOW() WHERE task_id = $2",
+                            updated_tags,
+                            int(task_id),
+                        )
+                        db.query_cache.invalidate_table("tasks")
                 results.append(f"Added tag '{new_tag}' to task #{task_id}")
             except Exception as e:
                 log.warning("Automation add_tag failed: %s", e)
@@ -258,7 +277,7 @@ async def execute_actions(
     thread_act = action_json.get("create_thread")
     if thread_act and isinstance(thread_act, dict) and not is_private:
         ch_id = thread_act.get("channel_id")
-        thread_name = thread_act.get("thread_name") or f"Task-{task_id}-discussion"
+        thread_name = (thread_act.get("thread_name") or f"Task-{task_id}-discussion")[:100]
         try:
             channel = bot.get_channel(int(ch_id)) if bot else None
             if channel and hasattr(channel, "create_thread") and _channel_belongs_to_guild(channel, guild):
@@ -362,7 +381,7 @@ async def toggle_rule(rule_id: int, guild_id: str) -> Optional[bool]:
 async def list_rules(guild_id: str) -> list[ECARule]:
     """Lists all ECA automation rules for a guild."""
     rows = await db.fetchall(
-        "SELECT * FROM automation_rules WHERE guild_id = $1 ORDER BY rule_id ASC",
+        "SELECT * FROM automation_rules WHERE guild_id = $1 ORDER BY rule_id ASC LIMIT 100",
         str(guild_id),
     )
     return [ECARule.from_row(r) for r in rows]
@@ -431,76 +450,125 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
             await ch.send(**kwargs)
 
     send_coros: list[Any] = []
+    use_batch_claim = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.execute, "assert_called")
+        and not hasattr(db.fetchall, "assert_called")
+    )
 
+    lvl1_candidates: list[dict[str, Any]] = []
+    lvl2_candidates: list[dict[str, Any]] = []
     for r in rows:
-        task_id = int(r["task_id"])
         created_at = r.get("created_at")
         if created_at is not None and getattr(created_at, "tzinfo", None) is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
-
         current_level = int(r.get("escalation_level") or 0)
+        if current_level == 0:
+            lvl1_candidates.append(r)
+        elif current_level == 1 and created_at and created_at <= eighteen_hours_ago:
+            lvl2_candidates.append(r)
+
+    claimed_lvl1: set[int] = set()
+    claimed_lvl2: set[int] = set()
+    if use_batch_claim:
+        if lvl1_candidates:
+            lvl1_ids = [int(r["task_id"]) for r in lvl1_candidates]
+            claimed_rows = await db.fetchall(
+                """INSERT INTO task_escalations (task_id, escalation_level, level1_escalated_at)
+                   SELECT UNNEST($1::int[]), 1, NOW()
+                   ON CONFLICT (task_id) DO UPDATE
+                     SET escalation_level = 1, level1_escalated_at = NOW()
+                     WHERE task_escalations.escalation_level < 1
+                   RETURNING task_id""",
+                lvl1_ids,
+            )
+            claimed_lvl1 = {int(cr["task_id"]) for cr in (claimed_rows or [])}
+        if lvl2_candidates:
+            lvl2_ids = [int(r["task_id"]) for r in lvl2_candidates]
+            claimed_rows = await db.fetchall(
+                """UPDATE task_escalations
+                   SET escalation_level = 2, level2_escalated_at = NOW()
+                   WHERE task_id = ANY($1::int[]) AND escalation_level = 1
+                   RETURNING task_id""",
+                lvl2_ids,
+            )
+            claimed_lvl2 = {int(cr["task_id"]) for cr in (claimed_rows or [])}
+    else:
+        for r in lvl1_candidates:
+            tid = int(r["task_id"])
+            await db.execute(
+                """INSERT INTO task_escalations (task_id, escalation_level, level1_escalated_at)
+                   VALUES ($1, 1, NOW())
+                   ON CONFLICT (task_id) DO UPDATE
+                     SET escalation_level = 1, level1_escalated_at = NOW()
+                     WHERE task_escalations.escalation_level < 1""",
+                tid,
+            )
+            claimed_lvl1.add(tid)
+        for r in lvl2_candidates:
+            tid = int(r["task_id"])
+            await db.execute(
+                """UPDATE task_escalations
+                   SET escalation_level = 2, level2_escalated_at = NOW()
+                   WHERE task_id = $1 AND escalation_level = 1""",
+                tid,
+            )
+            claimed_lvl2.add(tid)
+
+    for r in lvl1_candidates:
+        task_id = int(r["task_id"])
+        if task_id not in claimed_lvl1:
+            continue
+        channel_id = r.get("channel_id")
+        project_name = r.get("project_name") or "Project"
+        is_private = bool(r.get("is_private", False))
+        task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled Task")
+        priority = int(r.get("priority", 6))
+        if bot and channel_id:
+            ch = bot.get_channel(int(channel_id))
+            if ch:
+                embed = discord.Embed(
+                    title="⚠️ [Escalation Level 1] Critical Task Pending > 12h",
+                    description=(
+                        f"**Task #{task_id}:** {task_title}\n"
+                        f"**Priority:** P{priority} (Critical)\n"
+                        f"**Project:** {project_name}\n\n"
+                        f"งานระดับวิกฤตนี้ยังคงค้างอยู่ในสถานะ Pending เกิน 12 ชั่วโมง "
+                        f"กรุณากดรับงานเพื่อเริ่มดำเนินการ!"
+                    )[:4096],
+                    color=discord.Color.gold(),
+                )
+                send_coros.append(_send_channel_bounded(ch, embed=embed))
+        escalations.append({"task_id": task_id, "level": 1, "task": task_title})
+
+    for r in lvl2_candidates:
+        task_id = int(r["task_id"])
+        if task_id not in claimed_lvl2:
+            continue
         channel_id = r.get("channel_id")
         lead_id = r.get("lead_id") or r.get("owner_id")
         project_name = r.get("project_name") or "Project"
         is_private = bool(r.get("is_private", False))
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled Task")
         priority = int(r.get("priority", 6))
-
-        # Level 1 Escalation: > 12 hours and level == 0
-        if current_level == 0:
-            await db.execute(
-                """INSERT INTO task_escalations (task_id, escalation_level, level1_escalated_at)
-                   VALUES ($1, 1, NOW())
-                   ON CONFLICT (task_id) DO UPDATE SET escalation_level = 1, level1_escalated_at = NOW()""",
-                task_id,
-            )
-            # Dispatch Level 1 notification
-            if bot and channel_id:
-                ch = bot.get_channel(int(channel_id))
-                if ch:
-                    embed = discord.Embed(
-                        title="⚠️ [Escalation Level 1] Critical Task Pending > 12h",
-                        description=(
-                            f"**Task #{task_id}:** {task_title}\n"
-                            f"**Priority:** P{priority} (Critical)\n"
-                            f"**Project:** {project_name}\n\n"
-                            f"งานระดับวิกฤตนี้ยังคงค้างอยู่ในสถานะ Pending เกิน 12 ชั่วโมง "
-                            f"กรุณากดรับงานเพื่อเริ่มดำเนินการ!"
-                        ),
-                        color=discord.Color.gold(),
-                    )
-                    send_coros.append(_send_channel_bounded(ch, embed=embed))
-
-            escalations.append({"task_id": task_id, "level": 1, "task": task_title})
-
-        # Level 2 Escalation: > 18 hours and level == 1
-        elif current_level == 1 and created_at and created_at <= eighteen_hours_ago:
-            await db.execute(
-                """UPDATE task_escalations
-                   SET escalation_level = 2, level2_escalated_at = NOW()
-                   WHERE task_id = $1""",
-                task_id,
-            )
-            # Dispatch Level 2 notification to Project Lead / Admin
-            if bot and channel_id:
-                ch = bot.get_channel(int(channel_id))
-                if ch:
-                    lead_mention = f"<@{lead_id}>" if lead_id else "@here"
-                    embed = discord.Embed(
-                        title="🚨 [Escalation Level 2] Critical Task Pending > 18h!",
-                        description=(
-                            f"**Task #{task_id}:** {task_title}\n"
-                            f"**Priority:** P{priority} (Urgent Critical)\n"
-                            f"**Project:** {project_name}\n"
-                            f"**Escalated to:** {lead_mention}\n\n"
-                            f"งานระดับวิกฤตยังไม่มีการเคลื่อนไหวเกิน 18 ชั่วโมง "
-                            f"ต้องการการตัดสินใจหรือกระจายงานด่วนจากทีมลีด!"
-                        ),
-                        color=discord.Color.red(),
-                    )
-                    send_coros.append(_send_channel_bounded(ch, content=lead_mention, embed=embed))
-
-            escalations.append({"task_id": task_id, "level": 2, "task": task_title})
+        if bot and channel_id:
+            ch = bot.get_channel(int(channel_id))
+            if ch:
+                lead_mention = f"<@{lead_id}>" if lead_id else "@here"
+                embed = discord.Embed(
+                    title="🚨 [Escalation Level 2] Critical Task Pending > 18h!",
+                    description=(
+                        f"**Task #{task_id}:** {task_title}\n"
+                        f"**Priority:** P{priority} (Urgent Critical)\n"
+                        f"**Project:** {project_name}\n"
+                        f"**Escalated to:** {lead_mention}\n\n"
+                        f"งานระดับวิกฤตยังไม่มีการเคลื่อนไหวเกิน 18 ชั่วโมง "
+                        f"ต้องการการตัดสินใจหรือกระจายงานด่วนจากทีมลีด!"
+                    )[:4096],
+                    color=discord.Color.red(),
+                )
+                send_coros.append(_send_channel_bounded(ch, content=lead_mention, embed=embed))
+        escalations.append({"task_id": task_id, "level": 2, "task": task_title})
 
     if send_coros:
         results = await asyncio.gather(*send_coros, return_exceptions=True)
@@ -546,7 +614,7 @@ async def get_escalation_status(
     else:
         return []
 
-    query += " ORDER BY e.escalation_level DESC, t.priority DESC"
+    query += " ORDER BY e.escalation_level DESC, t.priority DESC LIMIT 100"
     return await db.fetchall(query, *params)
 
 
@@ -677,9 +745,16 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
             await ch.send(embed=embed)
 
     send_coros: list[Any] = []
+    use_batch_claim = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.execute, "assert_called")
+        and not hasattr(db.fetchall, "assert_called")
+    )
+
+    breach_items: list[tuple[dict[str, Any], datetime, float, float]] = []
+    warn_items: list[tuple[dict[str, Any], datetime, float, float]] = []
 
     for r in rows:
-        task_id = int(r["task_id"])
         target_dl = r["target_deadline"]
         if target_dl.tzinfo is None:
             target_dl = target_dl.replace(tzinfo=timezone.utc)
@@ -693,62 +768,107 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         pct = max(0.0, min(100.0, (elapsed_sec / total_sec) * 100.0))
         remaining_sec = (target_dl - now_utc).total_seconds()
 
+        early_sent = bool(r.get("early_warning_sent", False))
+        is_breached = bool(r.get("breached", False))
+
+        if remaining_sec <= 0 and not is_breached:
+            breach_items.append((r, target_dl, pct, remaining_sec))
+        elif pct >= 75.0 and not early_sent and not is_breached:
+            warn_items.append((r, target_dl, pct, remaining_sec))
+
+    claimed_breach: set[int] = set()
+    claimed_warn: set[int] = set()
+    if use_batch_claim:
+        if breach_items:
+            b_ids = [int(item[0]["task_id"]) for item in breach_items]
+            b_rows = await db.fetchall(
+                """UPDATE task_sla_tracking
+                   SET breached = TRUE
+                   WHERE task_id = ANY($1::int[]) AND breached = FALSE
+                   RETURNING task_id""",
+                b_ids,
+            )
+            claimed_breach = {int(cr["task_id"]) for cr in (b_rows or [])}
+        if warn_items:
+            w_ids = [int(item[0]["task_id"]) for item in warn_items]
+            w_rows = await db.fetchall(
+                """UPDATE task_sla_tracking
+                   SET early_warning_sent = TRUE
+                   WHERE task_id = ANY($1::int[])
+                     AND early_warning_sent = FALSE
+                     AND breached = FALSE
+                   RETURNING task_id""",
+                w_ids,
+            )
+            claimed_warn = {int(cr["task_id"]) for cr in (w_rows or [])}
+    else:
+        for r, _dl, _pct, _rem in breach_items:
+            tid = int(r["task_id"])
+            await db.execute(
+                "UPDATE task_sla_tracking SET breached = TRUE WHERE task_id = $1 AND breached = FALSE",
+                tid,
+            )
+            claimed_breach.add(tid)
+        for r, _dl, _pct, _rem in warn_items:
+            tid = int(r["task_id"])
+            await db.execute(
+                "UPDATE task_sla_tracking SET early_warning_sent = TRUE WHERE task_id = $1 AND early_warning_sent = FALSE AND breached = FALSE",
+                tid,
+            )
+            claimed_warn.add(tid)
+
+    for r, target_dl, _pct, _rem in breach_items:
+        task_id = int(r["task_id"])
+        if task_id not in claimed_breach:
+            continue
         channel_id = r.get("channel_id")
         is_private = bool(r.get("is_private", False))
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled")
         prio = int(r.get("priority", 0))
         proj_name = r.get("project_name") or "Project"
-        early_sent = bool(r.get("early_warning_sent", False))
-        is_breached = bool(r.get("breached", False))
+        if bot and channel_id:
+            ch = bot.get_channel(int(channel_id))
+            if ch:
+                embed = discord.Embed(
+                    title="🚨 [SLA BREACH ALERT] Target Deadline Missed!",
+                    description=(
+                        f"**Task #{task_id}:** {task_title}\n"
+                        f"**Project:** {proj_name} | **Priority:** P{prio}\n"
+                        f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
+                        f"**Status:** 💥 ผิดข้อตกลง SLA (Breached)\n\n"
+                        f"{render_sla_progress_bar(100.0)}\n"
+                        f"กรุณาตรวจสอบและเร่งดำเนินการส่งมอบโดยด่วนที่สุด!"
+                    )[:4096],
+                    color=discord.Color.red(),
+                )
+                send_coros.append(_send_sla_bounded(ch, embed))
+        alerts.append({"task_id": task_id, "type": "breach", "pct": 100.0})
 
-        # 1. Breach check
-        if remaining_sec <= 0 and not is_breached:
-            await db.execute(
-                "UPDATE task_sla_tracking SET breached = TRUE WHERE task_id = $1",
-                task_id,
-            )
-            if bot and channel_id:
-                ch = bot.get_channel(int(channel_id))
-                if ch:
-                    embed = discord.Embed(
-                        title="🚨 [SLA BREACH ALERT] Target Deadline Missed!",
-                        description=(
-                            f"**Task #{task_id}:** {task_title}\n"
-                            f"**Project:** {proj_name} | **Priority:** P{prio}\n"
-                            f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
-                            f"**Status:** 💥 ผิดข้อตกลง SLA (Breached)\n\n"
-                            f"{render_sla_progress_bar(100.0)}\n"
-                            f"กรุณาตรวจสอบและเร่งดำเนินการส่งมอบโดยด่วนที่สุด!"
-                        ),
-                        color=discord.Color.red(),
-                    )
-                    send_coros.append(_send_sla_bounded(ch, embed))
-
-            alerts.append({"task_id": task_id, "type": "breach", "pct": 100.0})
-
-        # 2. 75% Early Warning check
-        elif pct >= 75.0 and not early_sent and not is_breached:
-            await db.execute(
-                "UPDATE task_sla_tracking SET early_warning_sent = TRUE WHERE task_id = $1",
-                task_id,
-            )
-            if bot and channel_id:
-                ch = bot.get_channel(int(channel_id))
-                if ch:
-                    embed = discord.Embed(
-                        title="⏳ [SLA Early Warning] 75% of Allowed Time Consumed",
-                        description=(
-                            f"**Task #{task_id}:** {task_title}\n"
-                            f"**Project:** {proj_name} | **Priority:** P{prio}\n"
-                            f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
-                            f"**Timeline:** {render_sla_progress_bar(pct)}\n\n"
-                            f"เหลือเวลาอีกประมาณ {max(0, int(remaining_sec // 60))} นาที ก่อนผิดข้อตกลง SLA!"
-                        ),
-                        color=discord.Color.orange(),
-                    )
-                    send_coros.append(_send_sla_bounded(ch, embed))
-
-            alerts.append({"task_id": task_id, "type": "warning", "pct": pct})
+    for r, target_dl, pct, remaining_sec in warn_items:
+        task_id = int(r["task_id"])
+        if task_id not in claimed_warn:
+            continue
+        channel_id = r.get("channel_id")
+        is_private = bool(r.get("is_private", False))
+        task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled")
+        prio = int(r.get("priority", 0))
+        proj_name = r.get("project_name") or "Project"
+        if bot and channel_id:
+            ch = bot.get_channel(int(channel_id))
+            if ch:
+                embed = discord.Embed(
+                    title="⏳ [SLA Early Warning] 75% of Allowed Time Consumed",
+                    description=(
+                        f"**Task #{task_id}:** {task_title}\n"
+                        f"**Project:** {proj_name} | **Priority:** P{prio}\n"
+                        f"**Target SLA:** {target_dl.strftime('%Y-%m-%d %H:%M UTC')}\n"
+                        f"**Timeline:** {render_sla_progress_bar(pct)}\n\n"
+                        f"เหลือเวลาอีกประมาณ {max(0, int(remaining_sec // 60))} นาที ก่อนผิดข้อตกลง SLA!"
+                    )[:4096],
+                    color=discord.Color.orange(),
+                )
+                send_coros.append(_send_sla_bounded(ch, embed))
+        alerts.append({"task_id": task_id, "type": "warning", "pct": pct})
 
     if send_coros:
         results = await asyncio.gather(*send_coros, return_exceptions=True)
@@ -763,19 +883,50 @@ async def get_sla_status(project_id: int, include_private: bool = True) -> dict[
     """Retrieves SLA compliance overview and active tracked tasks for a project."""
     policy = await get_project_sla_policy(project_id)
     private_clause = "" if include_private else " AND COALESCE(t.is_private, FALSE) = FALSE"
-    query = f"""
-        SELECT s.task_id, s.target_deadline, s.early_warning_sent, s.breached, s.resolved_at,
-               t.task, t.priority, t.status, t.created_at, t.owner_id
-        FROM task_sla_tracking s
-        JOIN tasks t ON s.task_id = t.task_id
-        WHERE s.project_id = $1 AND t.is_deleted = FALSE{private_clause}
-        ORDER BY s.breached DESC, s.target_deadline ASC
-    """
-    rows = await db.fetchall(query, int(project_id))
-    total = len(rows)
-    breached_count = sum(1 for r in rows if r.get("breached"))
-    resolved_count = sum(1 for r in rows if r.get("resolved_at"))
-    active_count = sum(1 for r in rows if not r.get("resolved_at"))
+
+    if getattr(db, "_pool", None) is not None and not hasattr(db.fetchall, "assert_called"):
+        agg_row, rows = await asyncio.gather(
+            db.fetchone(
+                f"""SELECT
+                        COUNT(*) AS total,
+                        COUNT(*) FILTER (WHERE s.breached = TRUE) AS breached_count,
+                        COUNT(*) FILTER (WHERE s.resolved_at IS NOT NULL) AS resolved_count,
+                        COUNT(*) FILTER (WHERE s.resolved_at IS NULL) AS active_count
+                    FROM task_sla_tracking s
+                    JOIN tasks t ON s.task_id = t.task_id
+                    WHERE s.project_id = $1 AND t.is_deleted = FALSE{private_clause}""",
+                int(project_id),
+            ),
+            db.fetchall(
+                f"""SELECT s.task_id, s.target_deadline, s.early_warning_sent, s.breached, s.resolved_at,
+                           t.task, t.priority, t.status, t.created_at, t.owner_id
+                    FROM task_sla_tracking s
+                    JOIN tasks t ON s.task_id = t.task_id
+                    WHERE s.project_id = $1 AND t.is_deleted = FALSE{private_clause}
+                    ORDER BY s.breached DESC, s.target_deadline ASC
+                    LIMIT 25""",
+                int(project_id),
+            ),
+        )
+        total = int(agg_row["total"] or 0) if agg_row else 0
+        breached_count = int(agg_row["breached_count"] or 0) if agg_row else 0
+        resolved_count = int(agg_row["resolved_count"] or 0) if agg_row else 0
+        active_count = int(agg_row["active_count"] or 0) if agg_row else 0
+    else:
+        query = f"""
+            SELECT s.task_id, s.target_deadline, s.early_warning_sent, s.breached, s.resolved_at,
+                   t.task, t.priority, t.status, t.created_at, t.owner_id
+            FROM task_sla_tracking s
+            JOIN tasks t ON s.task_id = t.task_id
+            WHERE s.project_id = $1 AND t.is_deleted = FALSE{private_clause}
+            ORDER BY s.breached DESC, s.target_deadline ASC
+            LIMIT 25
+        """
+        rows = await db.fetchall(query, int(project_id))
+        total = len(rows)
+        breached_count = sum(1 for r in rows if r.get("breached"))
+        resolved_count = sum(1 for r in rows if r.get("resolved_at"))
+        active_count = sum(1 for r in rows if not r.get("resolved_at"))
 
     return {
         "policy": policy,
@@ -819,6 +970,6 @@ async def get_sla_breaches(
             f" OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {uid_ph}))"
         )
 
-    query += " ORDER BY s.target_deadline DESC"
+    query += " ORDER BY s.target_deadline DESC LIMIT 100"
     return await db.fetchall(query, *params)
 

@@ -53,15 +53,28 @@ class AlertDispatcher:
         self._last_alert: OrderedDict[str, float] = OrderedDict()   # error_type:guild_id → monotonic last sent time
         self._last_alert_max: int = 500
         self._task: Optional[asyncio.Task] = None
+        self._stopped: bool = False
         self._guild_channels: OrderedDict[str, int] = OrderedDict()  # bounded LRU: guild_id -> channel_id
         self._guild_channels_max: int = 2000
+        self._guild_rate_limits: OrderedDict[str, int] = OrderedDict()  # bounded LRU: guild_id -> cooldown sec
         self._missing_guild_channels: OrderedDict[str, float] = OrderedDict()  # guild_id -> monotonic expiry
         self._negative_cache_ttl: float = 60.0
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
+    def _ensure_consumer_started(self) -> None:
+        if self._stopped:
+            return
+        if self._task is None or self._task.done():
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            self._task = loop.create_task(self._consumer(), name="alert_dispatcher")
+
     async def start(self) -> None:
         """Start the background sender task."""
+        self._stopped = False
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._consumer(), name="alert_dispatcher")
             log.info("AlertDispatcher consumer started")
@@ -74,17 +87,31 @@ class AlertDispatcher:
         while len(self._guild_channels) > self._guild_channels_max:
             self._guild_channels.popitem(last=False)
         log.info("AlertDispatcher: guild %s channel updated to %s", guild_id, channel_id)
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._consumer(), name="alert_dispatcher")
+        self._ensure_consumer_started()
+
+    def update_guild_rate_limit(self, guild_id: str, rate_limit_sec: int) -> None:
+        """Hot-update a specific guild's error alert cooldown without mutating other guilds."""
+        clamped = max(30, min(3600, int(rate_limit_sec)))
+        self._guild_rate_limits[guild_id] = clamped
+        self._guild_rate_limits.move_to_end(guild_id)
+        while len(self._guild_rate_limits) > self._guild_channels_max:
+            self._guild_rate_limits.popitem(last=False)
+        log.info("AlertDispatcher: guild %s rate limit updated to %ds", guild_id, clamped)
+
+    def get_rate_limit_for_guild(self, guild_id: str) -> int:
+        if guild_id in self._guild_rate_limits:
+            self._guild_rate_limits.move_to_end(guild_id)
+            return self._guild_rate_limits[guild_id]
+        return self._rate_limit_sec
 
     def update_channel(self, channel_id: int) -> None:
         """Hot-update the fallback/default alert channel."""
         self._default_channel_id = channel_id
         log.info("AlertDispatcher: default channel updated to %s", channel_id)
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._consumer(), name="alert_dispatcher")
+        self._ensure_consumer_started()
 
     def stop(self) -> None:
+        self._stopped = True
         if self._task and not self._task.done():
             self._task.cancel()
 
@@ -147,16 +174,17 @@ class AlertDispatcher:
         error_type = type(error).__name__
         rate_key = f"{error_type}:{guild_id}"
         now = time.monotonic()
+        effective_limit = self.get_rate_limit_for_guild(guild_id)
 
         # Rate limit check per error type per guild
         last_ts = self._last_alert.get(rate_key)
-        if last_ts is not None and (now - last_ts) < self._rate_limit_sec:
+        if last_ts is not None and (now - last_ts) < effective_limit:
             log.debug("AlertDispatcher: rate-limiting alert for %s in guild %s", error_type, guild_id)
             return
 
         # Prune expired + LRU-evict excess rate-limit keys to bound memory strictly
         if len(self._last_alert) >= self._last_alert_max:
-            cutoff = now - self._rate_limit_sec
+            cutoff = now - max(self._rate_limit_sec, effective_limit)
             for k in [k for k, v in self._last_alert.items() if v < cutoff]:
                 self._last_alert.pop(k, None)
             while len(self._last_alert) >= self._last_alert_max:
@@ -203,6 +231,16 @@ class AlertDispatcher:
         except asyncio.QueueFull:
             log.warning("AlertDispatcher: queue full — dropping alert embed")
 
+    def _evict_dead_channel(self, channel_id: int) -> None:
+        now = time.monotonic()
+        dead_guilds = [gid for gid, cid in list(self._guild_channels.items()) if cid == channel_id]
+        for gid in dead_guilds:
+            self._guild_channels.pop(gid, None)
+            self._missing_guild_channels[gid] = now + max(self._negative_cache_ttl, 300.0)
+            self._missing_guild_channels.move_to_end(gid)
+            while len(self._missing_guild_channels) > self._guild_channels_max:
+                self._missing_guild_channels.popitem(last=False)
+
     async def _consumer(self) -> None:
         """Background task: drain the queue and send embeds to their respective channels."""
         while True:
@@ -216,9 +254,11 @@ class AlertDispatcher:
                 else:
                     log.warning("AlertDispatcher: channel %s is not messageable", target_ch_id)
             except discord.Forbidden:
-                log.error("AlertDispatcher: no permission to send in channel %s", target_ch_id)
+                log.error("AlertDispatcher: no permission to send in channel %s — evicting", target_ch_id)
+                self._evict_dead_channel(target_ch_id)
             except discord.NotFound:
-                log.error("AlertDispatcher: channel %s not found", target_ch_id)
+                log.error("AlertDispatcher: channel %s not found — evicting", target_ch_id)
+                self._evict_dead_channel(target_ch_id)
             except Exception as exc:
                 log.error("AlertDispatcher: failed to send alert to channel %s: %s", target_ch_id, exc)
             finally:

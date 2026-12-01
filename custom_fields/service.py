@@ -160,22 +160,26 @@ async def create_field_definition(
         raise CustomFieldValidationError("field_duplicate_key")
 
     await ensure_user(actor_id)
-    row = await db.afetchone(
-        """INSERT INTO project_custom_fields
-               (project_id, guild_id, field_key, field_label, field_type, options_json, is_required, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-           RETURNING *""",
-        (
-            project_id,
-            guild_id,
-            key,
-            clean_label,
-            norm_type,
-            json.dumps(options),
-            bool(is_required),
-            actor_id,
-        ),
-    )
+    import asyncpg
+    try:
+        row = await db.afetchone(
+            """INSERT INTO project_custom_fields
+                   (project_id, guild_id, field_key, field_label, field_type, options_json, is_required, created_by)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+               RETURNING *""",
+            (
+                project_id,
+                guild_id,
+                key,
+                clean_label,
+                norm_type,
+                json.dumps(options),
+                bool(is_required),
+                actor_id,
+            ),
+        )
+    except asyncpg.UniqueViolationError:
+        raise CustomFieldValidationError("field_duplicate_key")
     db.query_cache.invalidate_table("project_custom_fields")
     await collab_service.log_activity(
         project_id, guild_id, actor_id, "field_created", f"{key} ({norm_type})"
@@ -273,13 +277,14 @@ async def _fetch_task_for_field_write(
     if not row.get("project_id") or str(row.get("guild_id") or "") != guild_id:
         raise CustomFieldValidationError("field_project_task_required")
 
-    if not is_guild_admin and str(row["owner_id"]) != actor_id:
-        from collaboration import service as collab_service
-        proj_id = int(row["project_id"])
-        try:
-            proj = await collab_service.get_project(proj_id, guild_id)
-        except collab_service.ProjectNotFound:
-            raise CustomFieldAccessDenied("proj_no_permission")
+    from collaboration import service as collab_service
+    proj_id = int(row["project_id"])
+    try:
+        proj = await collab_service.get_project(proj_id, guild_id)
+    except collab_service.ProjectNotFound:
+        raise CustomFieldAccessDenied("proj_no_permission")
+    is_home_admin = is_guild_admin and str(proj.guild_id) == str(guild_id)
+    if not is_home_admin and str(row["owner_id"]) != actor_id:
         if row.get("is_private"):
             role = await collab_service.get_member_role(proj_id, actor_id)
             if proj.owner_id != actor_id and role != "lead":
@@ -374,13 +379,14 @@ async def filter_tasks_by_custom_field(
     from collaboration import service as collab_service
 
     project = await collab_service.get_project(project_id, guild_id)
+    is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
     role: Optional[str] = None
-    if not is_guild_admin and project.owner_id != actor_id:
+    if not is_home_admin and project.owner_id != actor_id:
         role = await collab_service.get_member_role(project_id, actor_id)
         if not role:
             raise CustomFieldAccessDenied("proj_no_permission")
 
-    can_see_private = bool(is_guild_admin or project.owner_id == actor_id or role == "lead")
+    can_see_private = bool(is_home_admin or project.owner_id == actor_id or role == "lead")
 
     defs = await list_field_definitions(project_id, guild_id)
     def_map = {d.field_key: d for d in defs}

@@ -231,7 +231,7 @@ class FederationCog(commands.Cog, name="Federation"):
             for lk in links:
                 ch = f"<#{lk.sync_channel_id}>" if lk.sync_channel_id else "—"
                 lines.append(f"• **Guild `{lk.guild_id}`** (`{lk.role_scope}`) · 📢 {ch}")
-            embed.description = "\n".join(lines)
+            embed.description = "\n".join(lines)[:4096]
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @federation_group.command(

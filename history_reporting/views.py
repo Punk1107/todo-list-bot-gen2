@@ -70,21 +70,21 @@ class TaskHistoryView(ui.View):
 
         status_emoji = "✅" if status.lower() == "completed" else "⏳"
         embed = discord.Embed(
-            title=f"📜 {t('history_title', self.lang, task_id=task_id)}",
+            title=f"📜 {t('history_title', self.lang, task_id=task_id)}"[:256],
             description=(
-                f"**#{task_id} {tname}**\n"
-                f"{status_emoji} Status: `{status.capitalize()}`  ·  ⚡ Priority: `P{prio}`  ·  🏷️ `{cat}`\n"
+                f"**#{task_id} {str(tname)[:300]}**\n"
+                f"{status_emoji} Status: `{status.capitalize()}`  ·  ⚡ Priority: `P{prio}`  ·  🏷️ `{str(cat)[:60]}`\n"
                 f"👤 {t('history_creator', self.lang)}: <@{self.history.creator_id}>\n"
                 f"⏰ {t('history_snooze_count', self.lang)}: **{snooze_cnt}**"
-            ),
+            )[:4096],
             color=0x6366f1,
         )
 
         events = self.history.events
         if not events:
             embed.add_field(
-                name="📜 " + t("history_timeline", self.lang),
-                value=f"*{t('history_empty', self.lang)}*",
+                name=("📜 " + t("history_timeline", self.lang))[:256],
+                value=f"*{t('history_empty', self.lang)}*"[:1024],
                 inline=False,
             )
         else:
@@ -98,13 +98,13 @@ class TaskHistoryView(ui.View):
                     else str(ev.created_at)[:16]
                 )
                 embed.add_field(
-                    name=f"{ev.icon} {created_str} • <@{ev.user_id}>",
-                    value=f"╰ {ev.format_description()}",
+                    name=f"{ev.icon} {created_str} • <@{ev.user_id}>"[:256],
+                    value=f"╰ {ev.format_description()}"[:1024],
                     inline=False,
                 )
 
         footer_text = f"📄 {self.page + 1}/{self.total_pages}  ·  {t('footer_text', self.lang)}"
-        embed.set_footer(text=footer_text)
+        embed.set_footer(text=footer_text[:2048])
         return embed
 
     @ui.button(label="◀", style=discord.ButtonStyle.secondary, row=0)
@@ -116,6 +116,8 @@ class TaskHistoryView(ui.View):
             self.page -= 1
             self._update_button_states()
             await interaction.response.edit_message(embed=self.make_embed(), view=self)
+        else:
+            await interaction.response.defer()
 
     @ui.button(label="▶", style=discord.ButtonStyle.secondary, row=0)
     async def next_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -126,6 +128,8 @@ class TaskHistoryView(ui.View):
             self.page += 1
             self._update_button_states()
             await interaction.response.edit_message(embed=self.make_embed(), view=self)
+        else:
+            await interaction.response.defer()
 
     @ui.button(label="🔄 Refresh", style=discord.ButtonStyle.primary, row=0)
     async def refresh_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:

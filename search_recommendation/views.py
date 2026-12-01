@@ -69,7 +69,7 @@ def build_search_embed(
     # Color based on results
     color = 0x5865F2 if result_page.total > 0 else 0x747F8D
 
-    embed = discord.Embed(title=title, color=color)
+    embed = discord.Embed(title=title[:256], color=color)
 
     # Description: filter chips + stats
     desc_parts: list[str] = []
@@ -80,7 +80,7 @@ def build_search_embed(
     else:
         desc_parts.append(f"> {t('search_fts_total', lang, total=result_page.total)}")
 
-    embed.description = "\n".join(desc_parts)
+    embed.description = "\n".join(desc_parts)[:4096]
 
     # Result items
     if result_page.items:
@@ -131,13 +131,23 @@ def build_search_embed(
         if current_chunk:
             chunks.append("\n\n".join(current_chunk))
 
+        page_str = t("search_page_indicator", lang,
+                     page=result_page.page, total=result_page.total_pages)
+        footer_text = f"{page_str}  ·  {t('search_fts_powered', lang)}"[:2048]
+        total_budget = 5700 - len(embed.title or "") - len(embed.description or "") - len(footer_text)
         for chunk in chunks[:25]:
-            embed.add_field(name="\u200b", value=chunk[:1024], inline=False)
+            val = chunk[:1024]
+            if len(val) + 1 > total_budget:
+                if total_budget > 60:
+                    embed.add_field(name="\u200b", value=val[:total_budget - 4] + "…", inline=False)
+                break
+            embed.add_field(name="\u200b", value=val, inline=False)
+            total_budget -= len(val) + 1
 
     # Footer: page indicator + FTS note
     page_str = t("search_page_indicator", lang,
                  page=result_page.page, total=result_page.total_pages)
-    embed.set_footer(text=f"{page_str}  ·  {t('search_fts_powered', lang)}")
+    embed.set_footer(text=f"{page_str}  ·  {t('search_fts_powered', lang)}"[:2048])
 
     return embed
 
@@ -324,6 +334,7 @@ class TaskSelectFromSearch(ui.Select):
             return
         task_id_str = self.values[0]
         if task_id_str == "0":
+            await interaction.response.defer()
             return
         task_id = int(task_id_str)
         from core.database import db
@@ -367,6 +378,7 @@ class TaskSelectFromSearch(ui.Select):
             categories=list(categories),
             current_cat_id=row["category_id"],
             current_priority=row["priority"] if "priority" in row.keys() else 0,
+            timeout=900.0,
         )
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
@@ -554,6 +566,7 @@ class TaskQuickActionFromRecommend(ui.Select):
             return
         task_id_str = self.values[0]
         if task_id_str == "0":
+            await interaction.response.defer()
             return
         task_id = int(task_id_str)
         from core.database import db
@@ -597,5 +610,6 @@ class TaskQuickActionFromRecommend(ui.Select):
             categories=list(categories),
             current_cat_id=row["category_id"],
             current_priority=row["priority"] if "priority" in row.keys() else 0,
+            timeout=900.0,
         )
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)

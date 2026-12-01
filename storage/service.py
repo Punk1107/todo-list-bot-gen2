@@ -11,8 +11,10 @@ Object path convention inside the bucket:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import secrets
 import time
 from typing import Optional, TYPE_CHECKING
 
@@ -31,6 +33,14 @@ log = logging.getLogger(__name__)
 # Module-level singleton REST client & aiohttp session (created on first use)
 _storage_client: Optional[SupabaseStorageClient] = None
 _http_session: Optional[aiohttp.ClientSession] = None
+_upload_sem: Optional[asyncio.Semaphore] = None
+
+
+def _get_upload_sem() -> asyncio.Semaphore:
+    global _upload_sem
+    if _upload_sem is None:
+        _upload_sem = asyncio.Semaphore(4)
+    return _upload_sem
 
 
 def _get_client() -> SupabaseStorageClient:
@@ -104,10 +114,11 @@ def _sanitise_filename(name: str) -> str:
 
 def _build_object_path(task_id: int, file_name: str, project_id: Optional[int] = None) -> str:
     ts = int(time.time())
+    nonce = secrets.token_hex(4)
     safe = _sanitise_filename(file_name)
     if project_id:
-        return f"projects/{project_id}/tasks/{task_id}/{ts}_{safe}"
-    return f"tasks/{task_id}/{ts}_{safe}"
+        return f"projects/{project_id}/tasks/{task_id}/{ts}_{nonce}_{safe}"
+    return f"tasks/{task_id}/{ts}_{nonce}_{safe}"
 
 
 def _guess_content_type(file_name: str) -> str:
@@ -165,59 +176,67 @@ async def upload_attachment(
     if ext not in cfg.allowed_extensions:
         raise InvalidFileTypeError(ext, cfg.allowed_extensions)
 
-    # ── Stream bytes from Discord (reusing shared ClientSession) ───────────────
-    session = _get_http_session()
-    async with session.get(discord_attachment.url) as resp:
-        if resp.status != 200:
-            raise RuntimeError(
-                f"Could not download attachment from Discord CDN: HTTP {resp.status}"
-            )
-        content_stream = getattr(resp, "content", None)
-        if content_stream is not None and hasattr(content_stream, "iter_chunked"):
-            chunks: list[bytes] = []
-            total_read = 0
-            async for chunk in content_stream.iter_chunked(65536):
-                total_read += len(chunk)
-                if total_read > max_bytes:
+    # ── Stream bytes from Discord (bounded concurrency + bytearray) ────────────
+    async with _get_upload_sem():
+        session = _get_http_session()
+        async with session.get(discord_attachment.url) as resp:
+            if resp.status != 200:
+                raise RuntimeError(
+                    f"Could not download attachment from Discord CDN: HTTP {resp.status}"
+                )
+            content_stream = getattr(resp, "content", None)
+            if content_stream is not None and hasattr(content_stream, "iter_chunked"):
+                buf = bytearray()
+                async for chunk in content_stream.iter_chunked(65536):
+                    if len(buf) + len(chunk) > max_bytes:
+                        raise FileTooLargeError(
+                            size_mb=(len(buf) + len(chunk)) / (1024 * 1024),
+                            max_mb=cfg.max_file_size_mb,
+                        )
+                    buf.extend(chunk)
+                data = bytes(buf)
+            else:
+                data = await resp.read()
+                if len(data) > max_bytes:
                     raise FileTooLargeError(
-                        size_mb=total_read / (1024 * 1024),
+                        size_mb=len(data) / (1024 * 1024),
                         max_mb=cfg.max_file_size_mb,
                     )
-                chunks.append(chunk)
-            data = b"".join(chunks)
-        else:
-            data = await resp.read()
-            if len(data) > max_bytes:
-                raise FileTooLargeError(
-                    size_mb=len(data) / (1024 * 1024),
-                    max_mb=cfg.max_file_size_mb,
-                )
 
-    content_type = _guess_content_type(file_name)
-    object_path  = _build_object_path(task_id, file_name, project_id)
+        content_type = _guess_content_type(file_name)
+        object_path  = _build_object_path(task_id, file_name, project_id)
 
-    # ── Upload to Supabase ─────────────────────────────────────────────────────
-    client = _get_client()
-    public_url = await client.upload_file(object_path, data, content_type)
-    log.info(
-        "Uploaded attachment: task=%d  file=%s  size=%d  path=%s",
-        task_id, file_name, len(data), object_path,
-    )
+        # ── Upload to Supabase ─────────────────────────────────────────────────
+        client = _get_client()
+        public_url = await client.upload_file(object_path, data, content_type)
+        log.info(
+            "Uploaded attachment: task=%d  file=%s  size=%d  path=%s",
+            task_id, file_name, len(data), object_path,
+        )
 
-    # ── Persist to DB ──────────────────────────────────────────────────────────
-    row = await db.fetchone(
-        """INSERT INTO task_attachments
-               (task_id, project_id, file_name, file_size, file_type,
-                storage_path, public_url, uploader_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-           RETURNING *""",
-        (
-            task_id, project_id, file_name, len(data),
-            content_type, object_path, public_url, uploader_id,
-        ),
-    )
-    db.query_cache.invalidate_table("task_attachments")
-    return TaskAttachment.from_record(row)
+        # ── Persist to DB (rollback cloud object if DB insert fails) ───────────
+        try:
+            row = await db.fetchone(
+                """INSERT INTO task_attachments
+                       (task_id, project_id, file_name, file_size, file_type,
+                        storage_path, public_url, uploader_id)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                   RETURNING *""",
+                (
+                    task_id, project_id, file_name, len(data),
+                    content_type, object_path, public_url, uploader_id,
+                ),
+            )
+            if row is None:
+                raise RuntimeError("DB INSERT into task_attachments returned no row")
+        except Exception:
+            try:
+                await client.delete_file(object_path)
+            except Exception as del_exc:
+                log.warning("Storage rollback delete failed for %s: %s", object_path, del_exc)
+            raise
+        db.query_cache.invalidate_table("task_attachments")
+        return TaskAttachment.from_record(row)
 
 
 async def get_attachments(task_id: int) -> list[TaskAttachment]:

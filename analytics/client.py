@@ -57,7 +57,7 @@ class AnalyticsClient:
                     "Authorization": f"Bearer {self._key}",
                     "Content-Type":  "application/json",
                 },
-                timeout=aiohttp.ClientTimeout(total=60),
+                timeout=aiohttp.ClientTimeout(total=60, sock_connect=10, sock_read=30),
             )
         return self._session
 
@@ -95,13 +95,15 @@ class AnalyticsClient:
                     return None, f"Edge Function error: HTTP {resp.status}"
 
                 data = await resp.json()
+                if not isinstance(data, dict):
+                    return None, "Invalid response format from Edge Function"
                 if not data.get("success"):
                     err = data.get("error", "Unknown error")
                     log.error("[analytics] Edge Function returned success=false: %s", err)
                     return None, err
 
                 metrics_data = data.get("metrics")
-                if metrics_data is None:
+                if not isinstance(metrics_data, dict):
                     return None, "No metrics returned by Edge Function"
 
                 metrics = WeeklyMetrics.from_dict(metrics_data)
@@ -122,6 +124,8 @@ class AnalyticsClient:
         Triggers the cron batch mode on the Edge Function (processes all users).
         Returns (processed, failed) counts.
         """
+        if not self._url or not self._key:
+            raise RuntimeError("SUPABASE_URL or SUPABASE_KEY not configured — Analytics is disabled")
         session = self._get_session()
         try:
             async with session.get(
@@ -132,6 +136,8 @@ class AnalyticsClient:
                     text = await resp.text()
                     raise RuntimeError(f"Cron batch failed: HTTP {resp.status} — {text}")
                 data = await resp.json()
-                return data.get("processed", 0), data.get("failed", 0)
-        except aiohttp.ClientError as exc:
+                if not isinstance(data, dict):
+                    raise RuntimeError("Cron batch returned invalid JSON payload")
+                return int(data.get("processed", 0) or 0), int(data.get("failed", 0) or 0)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise RuntimeError(f"Network error triggering cron batch: {exc}") from exc

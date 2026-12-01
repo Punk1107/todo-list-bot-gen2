@@ -105,11 +105,27 @@ class ProjectMilestone:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "ProjectMilestone":
+        from datetime import timezone
+        raw_td = row["target_date"]
+        if isinstance(raw_td, str):
+            raw = raw_td.strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            try:
+                td = datetime.fromisoformat(raw)
+                if td.tzinfo is None:
+                    td = td.replace(tzinfo=timezone.utc)
+            except ValueError:
+                td = datetime.now(timezone.utc)
+        elif isinstance(raw_td, datetime):
+            td = raw_td.replace(tzinfo=timezone.utc) if raw_td.tzinfo is None else raw_td
+        else:
+            td = datetime.now(timezone.utc)
         return cls(
             milestone_id=int(row["milestone_id"]),
             project_id=int(row["project_id"]),
             title=str(row["title"]),
-            target_date=row["target_date"],
+            target_date=td,
             status=str(row.get("status", "active")),
             total_tasks=int(row.get("total_tasks") or 0),
             completed_tasks=int(row.get("completed_tasks") or 0),

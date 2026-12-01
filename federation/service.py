@@ -166,7 +166,9 @@ async def accept_federation_invite(
                 claim_res = await conn.execute(
                     """UPDATE federation_invites
                        SET accepted_at=NOW(), accepted_by=$2
-                       WHERE invite_code=$1 AND accepted_at IS NULL""",
+                       WHERE invite_code=$1
+                         AND accepted_at IS NULL
+                         AND (expires_at IS NULL OR expires_at >= NOW())""",
                     clean_code, str(actor_id),
                 )
                 if isinstance(claim_res, str) and claim_res.endswith(" 0"):
@@ -329,7 +331,8 @@ async def get_project_federation_links(project_id: int) -> list[FederatedGuildLi
     rows = await db.fetchall(
         """SELECT * FROM project_federation_guilds
            WHERE project_id=$1 AND status='active'
-           ORDER BY linked_at ASC""",
+           ORDER BY linked_at ASC
+           LIMIT 50""",
         (project_id,),
     )
     return [FederatedGuildLink.from_record(r) for r in (rows or [])]
@@ -340,7 +343,8 @@ async def get_federated_sync_channels(project_id: int) -> list[int]:
     rows = await db.fetchall(
         """SELECT sync_channel_id
            FROM project_federation_guilds
-           WHERE project_id=$1 AND status='active' AND sync_channel_id IS NOT NULL""",
+           WHERE project_id=$1 AND status='active' AND sync_channel_id IS NOT NULL
+           LIMIT 50""",
         (project_id,),
     )
     return [int(r["sync_channel_id"]) for r in (rows or []) if r.get("sync_channel_id")]

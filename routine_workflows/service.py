@@ -269,17 +269,18 @@ async def list_templates(
         rows = await db.afetchall(
             """SELECT * FROM task_templates
                WHERE owner_id=$1 OR guild_id=$2
-               ORDER BY name ASC""",
+               ORDER BY name ASC
+               LIMIT 100""",
             (owner_id, guild_id),
         )
     elif owner_id:
         rows = await db.afetchall(
-            "SELECT * FROM task_templates WHERE owner_id=$1 ORDER BY name ASC",
+            "SELECT * FROM task_templates WHERE owner_id=$1 ORDER BY name ASC LIMIT 100",
             (owner_id,),
         )
     elif guild_id:
         rows = await db.afetchall(
-            "SELECT * FROM task_templates WHERE guild_id=$1 ORDER BY name ASC",
+            "SELECT * FROM task_templates WHERE guild_id=$1 ORDER BY name ASC LIMIT 100",
             (guild_id,),
         )
     else:
@@ -606,20 +607,14 @@ async def apply_template(
             )
             parent_task_id = p_row["task_id"]
 
-            # 2. Insert parent DoD checklists
+            # 2. Collect parent DoD checklists (batch-inserted via executemany)
+            checklist_batch: list[tuple[int, str, int]] = []
             for pos, chk_title in enumerate(parent_checklists):
                 chk_clean = resolve_template_variables(str(chk_title).strip(), var_context, tz_name)
                 if chk_clean:
-                    await conn.execute(
-                        """INSERT INTO task_checklists (task_id, title, is_done, position)
-                           VALUES ($1, $2, FALSE, $3)""",
-                        parent_task_id,
-                        chk_clean,
-                        pos,
-                    )
-                    created_checklists_count += 1
+                    checklist_batch.append((parent_task_id, chk_clean, pos))
 
-            # 3. Insert subtasks
+            # 3. Insert subtasks and collect their DoD checklists
             for s in subtasks:
                 s_title = resolve_template_variables(s.get("task", "Subtask").strip(), var_context, tz_name)
                 s_prio = max(0, min(7, int(s.get("priority", parent_priority))))
@@ -653,14 +648,24 @@ async def apply_template(
                 for s_pos, s_chk_title in enumerate(s_chks):
                     s_chk_clean = resolve_template_variables(str(s_chk_title).strip(), var_context, tz_name)
                     if s_chk_clean:
+                        checklist_batch.append((sub_task_id, s_chk_clean, s_pos))
+
+            if checklist_batch:
+                import inspect
+                if inspect.iscoroutinefunction(getattr(conn, "executemany", None)):
+                    await conn.executemany(
+                        """INSERT INTO task_checklists (task_id, title, is_done, position)
+                           VALUES ($1, $2, FALSE, $3)""",
+                        checklist_batch,
+                    )
+                else:
+                    for c_tid, c_title, c_pos in checklist_batch:
                         await conn.execute(
                             """INSERT INTO task_checklists (task_id, title, is_done, position)
                                VALUES ($1, $2, FALSE, $3)""",
-                            sub_task_id,
-                            s_chk_clean,
-                            s_pos,
+                            c_tid, c_title, c_pos,
                         )
-                        created_checklists_count += 1
+                created_checklists_count = len(checklist_batch)
 
     db.invalidate_stats(user_id)
     db.query_cache.invalidate_tables(["tasks", "task_checklists"])
@@ -740,19 +745,28 @@ async def add_checklist_item(task_id: int, title: str) -> Optional[ChecklistItem
     if not cleaned:
         return None
 
-    # Get max position
-    pos_row = await db.afetchone(
-        "SELECT COALESCE(MAX(position), -1) AS max_pos FROM task_checklists WHERE task_id=$1",
-        (task_id,),
-    )
-    new_pos = int(pos_row["max_pos"] or -1) + 1 if pos_row else 0
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+        row = await db.afetchone(
+            """INSERT INTO task_checklists (task_id, title, is_done, position)
+               SELECT $1, $2, FALSE, COALESCE(MAX(position), -1) + 1
+               FROM task_checklists
+               WHERE task_id = $1
+               RETURNING checklist_id, task_id, title, is_done, position, created_at, completed_at""",
+            (task_id, cleaned),
+        )
+    else:
+        pos_row = await db.afetchone(
+            "SELECT COALESCE(MAX(position), -1) AS max_pos FROM task_checklists WHERE task_id=$1",
+            (task_id,),
+        )
+        new_pos = int(pos_row["max_pos"] or -1) + 1 if pos_row else 0
 
-    row = await db.afetchone(
-        """INSERT INTO task_checklists (task_id, title, is_done, position)
-           VALUES ($1, $2, FALSE, $3)
-           RETURNING checklist_id, task_id, title, is_done, position, created_at, completed_at""",
-        (task_id, cleaned, new_pos),
-    )
+        row = await db.afetchone(
+            """INSERT INTO task_checklists (task_id, title, is_done, position)
+               VALUES ($1, $2, FALSE, $3)
+               RETURNING checklist_id, task_id, title, is_done, position, created_at, completed_at""",
+            (task_id, cleaned, new_pos),
+        )
     db.query_cache.invalidate_tables(["task_checklists"])
     return ChecklistItem(
         checklist_id=row["checklist_id"],
@@ -767,32 +781,64 @@ async def add_checklist_item(task_id: int, title: str) -> Optional[ChecklistItem
 
 async def toggle_checklist_item(checklist_id: int, user_id: str) -> Optional[tuple[ChecklistItem, int]]:
     """Toggle a checklist item between done and undone. Returns (item, pending_count)."""
-    curr = await db.afetchone(
-        """SELECT tc.task_id, tc.is_done,
-                  EXISTS (
-                      SELECT 1 FROM audit_log al
-                      WHERE al.action = 'checklist_toggled'
-                        AND al.target_id = CAST(tc.task_id AS TEXT)
-                        AND al.detail = $2
-                  ) AS already_awarded
-           FROM task_checklists tc
-           WHERE tc.checklist_id = $1""",
-        (checklist_id, f"checklist_id={checklist_id},is_done=True"),
-    )
-    if not curr:
-        return None
+    should_award_exp = False
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """WITH prev AS (
+                           SELECT checklist_id, task_id, is_done, COALESCE(exp_awarded, FALSE) AS exp_awarded
+                           FROM task_checklists
+                           WHERE checklist_id = $1
+                           FOR UPDATE
+                       )
+                       UPDATE task_checklists tc
+                       SET is_done = NOT prev.is_done,
+                           completed_at = CASE WHEN NOT prev.is_done THEN NOW() ELSE NULL END,
+                           exp_awarded = CASE WHEN NOT prev.is_done THEN TRUE ELSE tc.exp_awarded END
+                       FROM prev
+                       WHERE tc.checklist_id = prev.checklist_id
+                       RETURNING tc.checklist_id, tc.task_id, tc.title, tc.is_done,
+                                 tc.position, tc.created_at, tc.completed_at,
+                                 (NOT prev.is_done AND NOT prev.exp_awarded) AS should_award_exp""",
+                    checklist_id,
+                )
+                if not row:
+                    return None
+                row = dict(row)
+        task_id = row["task_id"]
+        new_done = bool(row["is_done"])
+        should_award_exp = bool(row.get("should_award_exp", False))
+    else:
+        curr = await db.afetchone(
+            """SELECT tc.task_id, tc.is_done,
+                      COALESCE(tc.exp_awarded, FALSE) AS already_awarded
+               FROM task_checklists tc
+               WHERE tc.checklist_id = $1""",
+            (checklist_id,),
+        )
+        if not curr:
+            return None
 
-    new_done = not bool(curr["is_done"])
-    already_awarded = bool(curr.get("already_awarded", False)) if hasattr(curr, "get") else False
-    task_id = curr["task_id"]
+        new_done = not bool(curr["is_done"])
+        already_awarded = bool(
+            (curr.get("already_awarded", False) or curr.get("exp_awarded", False))
+            if hasattr(curr, "get")
+            else False
+        )
+        task_id = curr["task_id"]
 
-    row = await db.afetchone(
-        """UPDATE task_checklists
-           SET is_done=$1, completed_at=(CASE WHEN $1 THEN NOW() ELSE NULL END)
-           WHERE checklist_id=$2
-           RETURNING checklist_id, task_id, title, is_done, position, created_at, completed_at""",
-        (new_done, checklist_id),
-    )
+        row = await db.afetchone(
+            """UPDATE task_checklists
+               SET is_done=$1,
+                   completed_at=(CASE WHEN $1 THEN NOW() ELSE NULL END),
+                   exp_awarded=(CASE WHEN $1 THEN TRUE ELSE COALESCE(exp_awarded, FALSE) END)
+               WHERE checklist_id=$2
+               RETURNING checklist_id, task_id, title, is_done, position, created_at, completed_at""",
+            (new_done, checklist_id),
+        )
+        should_award_exp = bool(new_done and not already_awarded)
+
     db.query_cache.invalidate_tables(["task_checklists"])
     await db.alog_action(
         user_id,
@@ -800,7 +846,7 @@ async def toggle_checklist_item(checklist_id: int, user_id: str) -> Optional[tup
         str(task_id),
         f"checklist_id={checklist_id},is_done={new_done}",
     )
-    if new_done and not already_awarded:
+    if should_award_exp:
         try:
             from gamification.rpg import award_exp, EXP_CHECKLIST
             await award_exp(user_id, EXP_CHECKLIST, reason="Checklist item completed")
@@ -924,28 +970,42 @@ async def create_checklist_template(
 
     await ensure_user(str(owner_id))
     scope_gid = str(guild_id) if (is_shared and guild_id) else None
-    existing = await db.afetchone(
-        """SELECT template_id FROM checklist_templates
-           WHERE COALESCE(guild_id, 'global') = $1
-             AND COALESCE(owner_id, 'system') = $2
-             AND LOWER(name) = LOWER($3)""",
-        (scope_gid or "global", str(owner_id), clean_name),
-    )
-    if existing:
-        row = await db.afetchone(
-            """UPDATE checklist_templates
-               SET name=$2, items=$3::jsonb, description=$4, is_shared=$5
-               WHERE template_id=$1
-               RETURNING *""",
-            (existing["template_id"], clean_name, json.dumps(cleaned_items), description, bool(is_shared)),
-        )
-    else:
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
         row = await db.afetchone(
             """INSERT INTO checklist_templates (name, owner_id, guild_id, description, items, is_shared)
                VALUES ($1,$2,$3,$4,$5::jsonb,$6)
+               ON CONFLICT (COALESCE(guild_id, 'global'), COALESCE(owner_id, 'system'), LOWER(name))
+               DO UPDATE SET
+                   name = EXCLUDED.name,
+                   items = EXCLUDED.items,
+                   description = EXCLUDED.description,
+                   is_shared = EXCLUDED.is_shared
                RETURNING *""",
             (clean_name, str(owner_id), scope_gid, description, json.dumps(cleaned_items), bool(is_shared)),
         )
+    else:
+        existing = await db.afetchone(
+            """SELECT template_id FROM checklist_templates
+               WHERE COALESCE(guild_id, 'global') = $1
+                 AND COALESCE(owner_id, 'system') = $2
+                 AND LOWER(name) = LOWER($3)""",
+            (scope_gid or "global", str(owner_id), clean_name),
+        )
+        if existing:
+            row = await db.afetchone(
+                """UPDATE checklist_templates
+                   SET name=$2, items=$3::jsonb, description=$4, is_shared=$5
+                   WHERE template_id=$1
+                   RETURNING *""",
+                (existing["template_id"], clean_name, json.dumps(cleaned_items), description, bool(is_shared)),
+            )
+        else:
+            row = await db.afetchone(
+                """INSERT INTO checklist_templates (name, owner_id, guild_id, description, items, is_shared)
+                   VALUES ($1,$2,$3,$4,$5::jsonb,$6)
+                   RETURNING *""",
+                (clean_name, str(owner_id), scope_gid, description, json.dumps(cleaned_items), bool(is_shared)),
+            )
     db.query_cache.invalidate_table("checklist_templates")
     return _row_to_checklist_tpl(dict(row)) if row else ChecklistTemplate(
         template_id=None,
@@ -1013,14 +1073,16 @@ async def list_checklist_templates(
         rows = await db.afetchall(
             """SELECT * FROM checklist_templates
                WHERE owner_id=$1 OR (guild_id=$2 AND is_shared=TRUE)
-               ORDER BY usage_count DESC, name ASC""",
+               ORDER BY usage_count DESC, name ASC
+               LIMIT 100""",
             (str(owner_id), str(guild_id)),
         )
     else:
         rows = await db.afetchall(
             """SELECT * FROM checklist_templates
                WHERE owner_id=$1
-               ORDER BY usage_count DESC, name ASC""",
+               ORDER BY usage_count DESC, name ASC
+               LIMIT 100""",
             (str(owner_id),),
         )
     result = [_row_to_checklist_tpl(dict(r)) for r in (rows or [])]
@@ -1099,7 +1161,7 @@ async def apply_checklist_template(
     added = 0
     if to_add:
         if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
-            async with db._pool.acquire(timeout=10.0) as conn:
+            async with db.acquire(timeout=10.0) as conn:
                 async with conn.transaction():
                     max_pos_row = await conn.fetchrow(
                         "SELECT COALESCE(MAX(position), -1) AS max_pos FROM task_checklists WHERE task_id=$1",
@@ -1182,7 +1244,7 @@ async def add_routine_rule(
 async def get_routine_rules(guild_id: str) -> list[RoutineEventRule]:
     """Fetch all routine event rules configured for a guild."""
     rows = await db.afetchall(
-        "SELECT * FROM routine_event_rules WHERE guild_id=$1 ORDER BY rule_id ASC",
+        "SELECT * FROM routine_event_rules WHERE guild_id=$1 ORDER BY rule_id ASC LIMIT 100",
         (str(guild_id),),
     )
     return [

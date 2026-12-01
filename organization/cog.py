@@ -60,11 +60,14 @@ class OrganizationCog(commands.Cog):
             is_admin = bool(interaction.user.guild_permissions.administrator) # type: ignore
 
         scope_name = None
+        effective_admin = is_admin
         if project_id is not None and guild_id:
+            effective_admin = False
             try:
                 from collaboration import service as collab_service
                 proj = await collab_service.get_project(project_id, guild_id)
                 is_home_admin = is_admin and str(proj.guild_id) == guild_id
+                effective_admin = is_home_admin
                 role = await collab_service.get_member_role(project_id, uid)
                 if proj.owner_id == uid or role is not None or is_home_admin:
                     scope_name = f"{proj.emoji} {proj.name}"
@@ -77,7 +80,7 @@ class OrganizationCog(commands.Cog):
             user_id=uid,
             guild_id=guild_id,
             project_id=project_id,
-            is_guild_admin=is_admin,
+            is_guild_admin=effective_admin,
         )
 
         embed = build_matrix_embed(matrix, lang, theme_color, scope_name)
@@ -89,7 +92,7 @@ class OrganizationCog(commands.Cog):
             theme_color=theme_color,
             project_id=project_id,
             scope_name=scope_name,
-            is_guild_admin=is_admin,
+            is_guild_admin=effective_admin,
         )
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 

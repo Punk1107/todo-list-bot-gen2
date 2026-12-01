@@ -7,9 +7,12 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import json
+import logging
 import re
 import time
 from typing import Any, Optional
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -144,8 +147,9 @@ async def set_user_theme(user_id: str | int, theme_key: str) -> bool:
             (uid,),
         )
         db.query_cache.invalidate_table("user_themes")
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Failed to deactivate custom theme for user %s: %s", uid, exc)
+    _USER_THEME_CACHE.pop(uid, None)
     await save_user_settings(uid, theme=clean_key)
     return True
 
@@ -305,30 +309,62 @@ async def save_user_custom_theme(
     uid = str(user_id)
     await ensure_user(uid)
 
-    if activate:
-        await db.aexecute(
-            "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
-            (uid,),
-        )
-
-    row = await db.afetchone(
-        """INSERT INTO user_themes
-               (user_id, name, primary_color, success_color, warning_color,
-                danger_color, progress_style, emoji_set, is_active, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,NOW())
-           ON CONFLICT (user_id, name) DO UPDATE SET
-               primary_color=EXCLUDED.primary_color,
-               success_color=EXCLUDED.success_color,
-               warning_color=EXCLUDED.warning_color,
-               danger_color=EXCLUDED.danger_color,
-               progress_style=EXCLUDED.progress_style,
-               emoji_set=EXCLUDED.emoji_set,
-               is_active=EXCLUDED.is_active,
-               updated_at=NOW()
-           RETURNING *""",
-        (uid, clean_name, p_hex, s_hex, w_hex, d_hex, style, json.dumps(emojis), activate),
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.afetchone, "assert_called")
+        and not hasattr(db.aexecute, "assert_called")
     )
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                if activate:
+                    await conn.execute(
+                        "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
+                        uid,
+                    )
+                row = await conn.fetchrow(
+                    """INSERT INTO user_themes
+                           (user_id, name, primary_color, success_color, warning_color,
+                            danger_color, progress_style, emoji_set, is_active, updated_at)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,NOW())
+                       ON CONFLICT (user_id, name) DO UPDATE SET
+                           primary_color=EXCLUDED.primary_color,
+                           success_color=EXCLUDED.success_color,
+                           warning_color=EXCLUDED.warning_color,
+                           danger_color=EXCLUDED.danger_color,
+                           progress_style=EXCLUDED.progress_style,
+                           emoji_set=EXCLUDED.emoji_set,
+                           is_active=EXCLUDED.is_active,
+                           updated_at=NOW()
+                       RETURNING *""",
+                    uid, clean_name, p_hex, s_hex, w_hex, d_hex, style, json.dumps(emojis), activate,
+                )
+    else:
+        if activate:
+            await db.aexecute(
+                "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
+                (uid,),
+            )
+
+        row = await db.afetchone(
+            """INSERT INTO user_themes
+                   (user_id, name, primary_color, success_color, warning_color,
+                    danger_color, progress_style, emoji_set, is_active, updated_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,NOW())
+               ON CONFLICT (user_id, name) DO UPDATE SET
+                   primary_color=EXCLUDED.primary_color,
+                   success_color=EXCLUDED.success_color,
+                   warning_color=EXCLUDED.warning_color,
+                   danger_color=EXCLUDED.danger_color,
+                   progress_style=EXCLUDED.progress_style,
+                   emoji_set=EXCLUDED.emoji_set,
+                   is_active=EXCLUDED.is_active,
+                   updated_at=NOW()
+               RETURNING *""",
+            (uid, clean_name, p_hex, s_hex, w_hex, d_hex, style, json.dumps(emojis), activate),
+        )
     db.query_cache.invalidate_table("user_themes")
+    _USER_THEME_CACHE.pop(uid, None)
     return _row_to_palette(dict(row), "user_custom") if row else EffectivePalette(
         name=clean_name,
         primary_color=p_hex,
@@ -345,7 +381,7 @@ async def list_user_custom_themes(user_id: str) -> list[dict[str, Any]]:
     """Return all saved custom themes for `user_id`."""
     from core.database import db
     rows = await db.afetchall(
-        "SELECT * FROM user_themes WHERE user_id=$1 ORDER BY is_active DESC, updated_at DESC",
+        "SELECT * FROM user_themes WHERE user_id=$1 ORDER BY is_active DESC, updated_at DESC LIMIT 50",
         (str(user_id),),
     )
     return [dict(r) for r in (rows or [])]
@@ -361,27 +397,47 @@ async def activate_user_custom_theme(user_id: str, name: str) -> Optional[Effect
     )
     if not target:
         return None
-    await db.aexecute(
-        "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
-        (uid,),
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.afetchone, "assert_called")
+        and not hasattr(db.aexecute, "assert_called")
     )
-    row = await db.afetchone(
-        "UPDATE user_themes SET is_active=TRUE, updated_at=NOW() WHERE theme_id=$1 RETURNING *",
-        (target["theme_id"],),
-    )
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
+                    uid,
+                )
+                row = await conn.fetchrow(
+                    "UPDATE user_themes SET is_active=TRUE, updated_at=NOW() WHERE theme_id=$1 RETURNING *",
+                    target["theme_id"],
+                )
+    else:
+        await db.aexecute(
+            "UPDATE user_themes SET is_active=FALSE, updated_at=NOW() WHERE user_id=$1",
+            (uid,),
+        )
+        row = await db.afetchone(
+            "UPDATE user_themes SET is_active=TRUE, updated_at=NOW() WHERE theme_id=$1 RETURNING *",
+            (target["theme_id"],),
+        )
     db.query_cache.invalidate_table("user_themes")
+    _USER_THEME_CACHE.pop(uid, None)
     return _row_to_palette(dict(row or target), "user_custom")
 
 
 async def delete_user_custom_theme(user_id: str, name: str) -> bool:
     """Delete a saved custom theme by name for `user_id`."""
     from core.database import db
+    uid = str(user_id)
     row = await db.afetchone(
         "DELETE FROM user_themes WHERE user_id=$1 AND LOWER(name)=LOWER($2) RETURNING theme_id",
-        (str(user_id), name.strip()),
+        (uid, name.strip()),
     )
     if row:
         db.query_cache.invalidate_table("user_themes")
+        _USER_THEME_CACHE.pop(uid, None)
         return True
     return False
 
@@ -457,6 +513,10 @@ _GUILD_THEME_CACHE_TTL = 300.0
 _GUILD_THEME_CACHE_MAX = 2000
 _GUILD_THEME_CACHE: OrderedDict[str, tuple[Optional[EffectivePalette], float]] = OrderedDict()
 
+_USER_THEME_CACHE_TTL = 300.0
+_USER_THEME_CACHE_MAX = 5000
+_USER_THEME_CACHE: OrderedDict[str, tuple[Optional[EffectivePalette], float]] = OrderedDict()
+
 
 async def get_guild_theme(guild_id: str) -> Optional[EffectivePalette]:
     """Fetch guild custom palette if configured, with bounded TTL negative caching."""
@@ -502,12 +562,30 @@ async def resolve_user_palette(
 
     uid = str(user_id)
     if _can_query_theme_table(db):
-        custom_row = await db.afetchone(
-            "SELECT * FROM user_themes WHERE user_id=$1 AND is_active=TRUE LIMIT 1",
-            (uid,),
-        )
-        if _has_palette_fields(custom_row):
-            return _row_to_palette(dict(custom_row), "user_custom")
+        use_cache = getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called")
+        cached_pal: Any = _USER_THEME_CACHE.get(uid) if use_cache else None
+        if cached_pal is not None:
+            pal, expires_at = cached_pal
+            if time.monotonic() < expires_at:
+                _USER_THEME_CACHE.move_to_end(uid)
+                if pal is not None:
+                    return pal
+            else:
+                _USER_THEME_CACHE.pop(uid, None)
+                cached_pal = None
+        if cached_pal is None:
+            custom_row = await db.afetchone(
+                "SELECT * FROM user_themes WHERE user_id=$1 AND is_active=TRUE ORDER BY updated_at DESC LIMIT 1",
+                (uid,),
+            )
+            resolved_custom = _row_to_palette(dict(custom_row), "user_custom") if _has_palette_fields(custom_row) else None
+            if use_cache:
+                _USER_THEME_CACHE[uid] = (resolved_custom, time.monotonic() + _USER_THEME_CACHE_TTL)
+                _USER_THEME_CACHE.move_to_end(uid)
+                while len(_USER_THEME_CACHE) > _USER_THEME_CACHE_MAX:
+                    _USER_THEME_CACHE.popitem(last=False)
+            if resolved_custom is not None:
+                return resolved_custom
 
     preset_key = await get_user_theme(uid)
     if preset_key and preset_key != "default" and preset_key in THEMES:

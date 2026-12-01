@@ -89,14 +89,16 @@ async def ensure_forum_kanban_tags(
         else True
     )
 
+    current_tag_count = len(forum_channel.available_tags)
     for key, target_name in TAG_NAMES.items():
         matched = existing_by_name.get(target_name.lower())
         if matched:
             tag_map[key] = matched
-        elif can_manage_channels and len(forum_channel.available_tags) < 20:
+        elif can_manage_channels and current_tag_count < 20:
             try:
                 new_tag = await forum_channel.create_tag(name=target_name)
                 tag_map[key] = new_tag
+                current_tag_count += 1
             except Exception as exc:
                 log.warning("Could not create tag '%s' in forum %s: %s", target_name, forum_channel.id, exc)
 
@@ -117,7 +119,14 @@ async def sync_task_to_forum(
     if not forum_cfg:
         return None
 
-    forum_channel = bot.get_channel(int(forum_cfg["forum_channel_id"]))
+    forum_id = int(forum_cfg["forum_channel_id"])
+    forum_channel = bot.get_channel(forum_id)
+    if forum_channel is None and hasattr(bot, "fetch_channel"):
+        try:
+            forum_channel = await bot.fetch_channel(forum_id)
+        except Exception as exc:
+            log.debug("Could not fetch forum channel %s: %s", forum_id, exc)
+            return None
     if not isinstance(forum_channel, discord.ForumChannel):
         return None
 

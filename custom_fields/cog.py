@@ -385,7 +385,7 @@ class CustomFieldsCog(commands.Cog, name="CustomFields"):
             return
 
         embed = discord.Embed(
-            title=f"🔎 {field_def.type_emoji} {field_def.field_label} = `{value}`",
+            title=f"🔎 {field_def.type_emoji} {field_def.field_label} = `{value}`"[:256],
             color=0x8B5CF6,
         )
         if not rows:

@@ -95,7 +95,7 @@ def render_png_gantt(
 
     all_nodes = list(cpm_result.nodes.values())
     if len(all_nodes) > _MAX_GANTT_PNG_ROWS:
-        all_nodes.sort(key=lambda n: (not getattr(n, "is_critical", False), getattr(n, "es", 0.0)))
+        all_nodes.sort(key=lambda n: (not getattr(n, "is_critical", False), getattr(n, "early_start", 0.0)))
         nodes = all_nodes[:_MAX_GANTT_PNG_ROWS]
     else:
         nodes = all_nodes

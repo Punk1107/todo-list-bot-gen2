@@ -55,20 +55,21 @@ def build_sprint_embed(sprint: Sprint, lang: str = "th") -> discord.Embed:
     color = 0x5865F2 if sprint.is_active else (0x57F287 if sprint.is_closed else 0xFEE75C)
 
     embed = discord.Embed(
-        title=f"{status_emoji} Sprint: {sprint.name} (#{sprint.sprint_id})",
+        title=f"{status_emoji} Sprint: {sprint.name} (#{sprint.sprint_id})"[:256],
         color=color,
     )
     if sprint.goal:
-        embed.description = f"🎯 **Sprint Goal:** {sprint.goal}\n"
+        embed.description = f"🎯 **Sprint Goal:** {sprint.goal[:3500]}\n"
     else:
         embed.description = ""
 
-    embed.description += (
-        f"\n**Task Completion:** {_progress_bar(sprint.completion_pct)} "
+    embed.description = (
+        embed.description
+        + f"\n**Task Completion:** {_progress_bar(sprint.completion_pct)} "
         f"({sprint.completed_tasks}/{sprint.total_tasks} Tasks)\n"
         f"**Story Points Burnt:** {_progress_bar(sprint.points_completion_pct)} "
         f"({sprint.completed_points}/{sprint.total_points} Points)\n"
-    )
+    )[:4096]
 
     status_str = sprint.status.capitalize()
     embed.add_field(name="📊 Status", value=f"`{status_str}`", inline=True)
@@ -122,19 +123,23 @@ def build_velocity_embed(stats: VelocityStats, lang: str = "th") -> discord.Embe
 def build_poker_embed(session: PlanningPokerSession, lang: str = "th") -> discord.Embed:
     """Build the Planning Poker voting embed."""
     embed = discord.Embed(
-        title=f"🃏 Planning Poker: Task #{session.task_id}",
-        description=f"**Task Title:** {session.task_title}\n\n"
-                    f"*Click a Fibonacci card below to cast your secret vote!*",
+        title=f"🃏 Planning Poker: Task #{session.task_id}"[:256],
+        description=(
+            f"**Task Title:** {str(session.task_title)[:1500]}\n\n"
+            f"*Click a Fibonacci card below to cast your secret vote!*"
+        )[:4096],
         color=0x5865F2,
     )
 
     if not session.is_revealed:
         # Hide individual votes, show list of who has voted
         if session.votes:
-            voters = [f"• <@{uid}> `[Voted 🔒]`" for uid in session.votes]
+            voters = [f"• <@{uid}> `[Voted 🔒]`" for uid in list(session.votes)[:25]]
+            if len(session.votes) > 25:
+                voters.append(f"… +{len(session.votes) - 25} more")
             embed.add_field(
                 name=f"👥 Participants Voted ({session.voter_count})",
-                value="\n".join(voters),
+                value="\n".join(voters)[:1024],
                 inline=False,
             )
         else:
@@ -145,10 +150,13 @@ def build_poker_embed(session: PlanningPokerSession, lang: str = "th") -> discor
             )
     else:
         # Revealed! Show all individual votes and computed consensus metrics
-        vote_lines = [f"• <@{uid}>: **{pts} points**" for uid, pts in session.votes.items()]
+        vote_items = list(session.votes.items())
+        vote_lines = [f"• <@{uid}>: **{pts} points**" for uid, pts in vote_items[:25]]
+        if len(vote_items) > 25:
+            vote_lines.append(f"… +{len(vote_items) - 25} more")
         embed.add_field(
             name=f"🃏 Revealed Cards ({session.voter_count} Votes)",
-            value="\n".join(vote_lines) if vote_lines else "*No votes cast*",
+            value=("\n".join(vote_lines) if vote_lines else "*No votes cast*")[:1024],
             inline=False,
         )
         consensus = session.consensus
@@ -173,38 +181,48 @@ def build_epic_embed(epic: Epic, tasks: list[dict[str, Any]], lang: str = "th") 
     """Build Epic view with Hierarchical Tree View."""
     color = _safe_hex_color(epic.color, default=0x5865F2)
     embed = discord.Embed(
-        title=f"👑 Epic: {epic.name} (#{epic.epic_id})",
+        title=f"👑 Epic: {epic.name} (#{epic.epic_id})"[:256],
         color=color,
     )
     if epic.description:
-        embed.description = f"{epic.description}\n\n"
+        embed.description = f"{epic.description[:3500]}\n\n"
     else:
         embed.description = ""
 
-    embed.description += (
-        f"**Progress:** {_progress_bar(epic.progress_pct)} "
+    embed.description = (
+        embed.description
+        + f"**Progress:** {_progress_bar(epic.progress_pct)} "
         f"({epic.completed_tasks}/{epic.total_tasks} Tasks · {epic.completed_points}/{epic.total_points} Points)\n"
-    )
+    )[:4096]
 
     if not tasks:
         embed.add_field(name="📋 Tasks in Epic", value="*No tasks attached yet. Use `/epic attach` to add tasks.*", inline=False)
     else:
-        lines = []
+        lines: list[str] = []
+        total_len = 0
+        shown = 0
         for t_info in tasks[:12]:
             tid = t_info["task_id"]
-            name = t_info["task"][:40]
+            name = str(t_info["task"])[:40]
             pts = f"({t_info['story_points']} pts)" if t_info.get("story_points") else ""
             status_ico = "✅" if t_info["status"] == "Completed" else ("⚡" if t_info["status"] == "In_Progress" else "📋")
-            lines.append(f"{status_ico} `#{tid}` **{name}** {pts}")
+            block = [f"{status_ico} `#{tid}` **{name}** {pts}"]
 
             # Subtasks indentation
             for st in t_info.get("subtasks", [])[:3]:
                 st_ico = "✅" if st["status"] == "Completed" else "↳"
-                lines.append(f"  {st_ico} `#{st['task_id']}` *{st['task'][:30]}*")
+                block.append(f"  {st_ico} `#{st['task_id']}` *{str(st['task'])[:30]}*")
 
-        if len(tasks) > 12:
-            lines.append(f"... +{len(tasks) - 12} more tasks")
-        embed.add_field(name="🌳 Hierarchical Task Tree", value="\n".join(lines), inline=False)
+            block_str = "\n".join(block)
+            if total_len + len(block_str) + 40 > 1000:
+                break
+            lines.extend(block)
+            total_len += len(block_str) + 1
+            shown += 1
+
+        if len(tasks) > shown:
+            lines.append(f"... +{len(tasks) - shown} more tasks")
+        embed.add_field(name="🌳 Hierarchical Task Tree", value="\n".join(lines)[:1024], inline=False)
 
     embed.set_footer(text=f"Project #{epic.project_id} · Status: {epic.status.capitalize()}")
     return embed
@@ -296,14 +314,19 @@ class PlanningPokerView(ui.View):
             await interaction.response.send_message("❌ This poker session has already been revealed or ended.", ephemeral=True)
             return
 
+        # Acknowledge the voter's interaction immediately (<3s) before editing the shared message
+        await interaction.response.send_message(
+            t("poker_voted", self.lang, task_id=self.task_id, points=points),
+            ephemeral=True,
+        )
+
         session = service.get_poker_session(self.task_id)
-        if session:
+        if session and interaction.message is not None:
             new_embed = build_poker_embed(session, self.lang)
             try:
                 await interaction.message.edit(embed=new_embed, view=self)
             except Exception:
                 pass
-        await interaction.response.send_message(t("poker_voted", self.lang, task_id=self.task_id, points=points), ephemeral=True)
 
     @ui.button(label="1", style=discord.ButtonStyle.secondary, row=0)
     async def btn_1(self, interaction: discord.Interaction, button: ui.Button) -> None:

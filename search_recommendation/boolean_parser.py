@@ -180,9 +180,28 @@ class BooleanSearchParser:
       Primary  := '(' Expr ')' | Term
     """
 
+    MAX_DEPTH = 16
+    MAX_TERMS = 20
+    MAX_SUBQUERY_TERMS = 5
+    _MAX_INT32 = 2_147_483_647
+
     def __init__(self, tokens: list[Token]) -> None:
         self.tokens = tokens
         self.pos = 0
+        self._depth = 0
+        self._term_count = 0
+        self._subquery_count = 0
+
+    def _bump_term(self, *, subquery: bool = False) -> None:
+        self._term_count += 1
+        if self._term_count > self.MAX_TERMS:
+            raise ValueError(f"Search query exceeds maximum of {self.MAX_TERMS} terms")
+        if subquery:
+            self._subquery_count += 1
+            if self._subquery_count > self.MAX_SUBQUERY_TERMS:
+                raise ValueError(
+                    f"Search query exceeds maximum of {self.MAX_SUBQUERY_TERMS} relational filters"
+                )
 
     def current(self) -> Token:
         return self.tokens[self.pos] if self.pos < len(self.tokens) else Token(TokenType.EOF, "")
@@ -199,7 +218,13 @@ class BooleanSearchParser:
         return self.parse_expr()
 
     def parse_expr(self) -> ASTNode:
-        return self.parse_or()
+        self._depth += 1
+        if self._depth > self.MAX_DEPTH:
+            raise ValueError(f"Search query nesting exceeds maximum depth of {self.MAX_DEPTH}")
+        try:
+            return self.parse_or()
+        finally:
+            self._depth -= 1
 
     def parse_or(self) -> ASTNode:
         node = self.parse_and()
@@ -219,11 +244,16 @@ class BooleanSearchParser:
         return node
 
     def parse_not(self) -> ASTNode:
-        if self.current().type == TokenType.NOT:
-            self.advance()  # consume NOT
-            child = self.parse_not()
-            return NotNode(child)
-        return self.parse_primary()
+        negated = False
+        not_count = 0
+        while self.current().type == TokenType.NOT:
+            self.advance()  # consume NOT iteratively
+            not_count += 1
+            if not_count > self.MAX_DEPTH:
+                raise ValueError(f"Excessive NOT nesting (max {self.MAX_DEPTH})")
+            negated = not negated
+        child = self.parse_primary()
+        return NotNode(child) if negated else child
 
     def parse_primary(self) -> ASTNode:
         tok = self.current()
@@ -241,6 +271,7 @@ class BooleanSearchParser:
 
         if tok.type == TokenType.WORD:
             self.advance()
+            self._bump_term()
             val = f"%{tok.value}%"
             # Matches against title or description
             return TermNode("(t.task ILIKE ? OR (t.description IS NOT NULL AND t.description ILIKE ?))", val)
@@ -256,10 +287,12 @@ class BooleanSearchParser:
 
         # 1. Tag / Tags
         if key in ("tag", "tags"):
+            self._bump_term()
             return TermNode("t.tags ILIKE ?", f"%{val}%")
 
         # 2. Priority
         if key == "priority":
+            self._bump_term()
             p_val = _parse_priority_val(val)
             op = "="
             if val.startswith((">=", "<=", ">", "<")):
@@ -268,6 +301,7 @@ class BooleanSearchParser:
 
         # 3. Status
         if key == "status":
+            self._bump_term()
             s_map = {
                 "pending": "Pending",
                 "in_progress": "In_Progress",
@@ -282,9 +316,11 @@ class BooleanSearchParser:
 
         # 4. Assignee / Owner
         if key == "owner":
+            self._bump_term()
             cleaned_id = re.sub(r"[<@!>]", "", val)
             return TermNode("t.owner_id = ?", cleaned_id)
         if key == "assignee":
+            self._bump_term(subquery=True)
             cleaned_id = re.sub(r"[<@!>]", "", val)
             return OrNode(
                 TermNode("t.owner_id = ?", cleaned_id),
@@ -296,26 +332,36 @@ class BooleanSearchParser:
 
         # 5. Due (Deadline)
         if key in ("due", "deadline"):
+            self._bump_term()
             return _parse_due_term(val)
 
         # 6. Has (attachment, checklist, subtasks)
         if key == "has":
             h_val = val.lower()
             if h_val in ("attachment", "attachments", "file"):
+                self._bump_term(subquery=True)
                 return RawConditionNode("EXISTS (SELECT 1 FROM task_attachments a WHERE a.task_id = t.task_id)")
             elif h_val in ("checklist", "checklists", "dod"):
+                self._bump_term(subquery=True)
                 return RawConditionNode("EXISTS (SELECT 1 FROM task_checklists c WHERE c.task_id = t.task_id)")
             elif h_val in ("subtask", "subtasks"):
+                self._bump_term(subquery=True)
                 return RawConditionNode("EXISTS (SELECT 1 FROM tasks st WHERE st.parent_task_id = t.task_id AND st.is_deleted = FALSE)")
 
         # 7. Project
         if key == "project":
-            if val.isdigit():
-                return TermNode("t.project_id = ?", int(val))
+            if val.isascii() and val.isdigit():
+                pid = int(val)
+                if 0 < pid <= self._MAX_INT32:
+                    self._bump_term()
+                    return TermNode("t.project_id = ?", pid)
+                raise ValueError("Invalid project ID range")
             else:
+                self._bump_term(subquery=True)
                 return TermNode("EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.name ILIKE ?)", f"%{val}%")
 
         # Fallback: treat as free text
+        self._bump_term()
         return TermNode("(t.task ILIKE ? OR (t.description IS NOT NULL AND t.description ILIKE ?))", f"%{raw}%")
 
 

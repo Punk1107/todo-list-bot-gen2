@@ -210,10 +210,12 @@ async def test_deadline_dm_loop_not_found_handling():
         batch_args = mock_batch.call_args[0][0]
         assert len(batch_args) == 1
         sql, params = batch_args[0]
-        assert "dm_reminded=$1" in sql
-        new_mask, tid = params
-        assert (new_mask & 1) == 1  # 24H bit marked
+        assert "COALESCE(dm_reminded, 0) | $1" in sql
+        assert "deadline=$3" in sql
+        bit_val, tid, dl_val = params
+        assert (bit_val & 1) == 1  # 24H bit marked
         assert tid == 201
+        assert dl_val == rows[0]["deadline"]
 
 
 # ── Pillar 3 & 4: Schema v27 & UserCache Warming ──────────────────────────────

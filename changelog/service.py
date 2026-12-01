@@ -130,7 +130,8 @@ async def generate_changelog(
     from collaboration import service as collab_service
 
     proj = await collab_service.get_project(project_id, guild_id)
-    if actor_id is not None and not is_guild_admin and proj.owner_id != actor_id:
+    is_home_admin = is_guild_admin and str(proj.guild_id) == str(guild_id)
+    if actor_id is not None and not is_home_admin and proj.owner_id != actor_id:
         role = await collab_service.get_member_role(project_id, actor_id)
         if not role:
             raise ChangelogError("proj_no_permission")
@@ -150,14 +151,18 @@ async def generate_changelog(
             """SELECT task_id, task, tags, COALESCE(story_points, 0) AS story_points,
                       COALESCE(completed_at, updated_at) AS done_at
                FROM tasks
-               WHERE project_id = $1 AND guild_id = $2
+               WHERE project_id = $1
+                 AND (guild_id = $2 OR guild_id = $4 OR EXISTS (
+                     SELECT 1 FROM project_federation_guilds f
+                     WHERE f.project_id = $1 AND f.guild_id = tasks.guild_id AND f.status = 'active'
+                 ))
                  AND sprint_id = $3
                  AND status = 'Completed'
                  AND is_deleted = FALSE
                  AND COALESCE(is_private, FALSE) = FALSE
                ORDER BY done_at DESC, task_id DESC
                LIMIT 500""",
-            (project_id, guild_id, sprint_id),
+            (project_id, guild_id, sprint_id, proj.guild_id),
         )
     else:
         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -181,7 +186,11 @@ async def generate_changelog(
             """SELECT task_id, task, tags, COALESCE(story_points, 0) AS story_points,
                       COALESCE(completed_at, updated_at) AS done_at
                FROM tasks
-               WHERE project_id = $1 AND guild_id = $2
+               WHERE project_id = $1
+                 AND (guild_id = $2 OR guild_id = $5 OR EXISTS (
+                     SELECT 1 FROM project_federation_guilds f
+                     WHERE f.project_id = $1 AND f.guild_id = tasks.guild_id AND f.status = 'active'
+                 ))
                  AND status = 'Completed'
                  AND is_deleted = FALSE
                  AND COALESCE(is_private, FALSE) = FALSE
@@ -189,7 +198,7 @@ async def generate_changelog(
                  AND COALESCE(completed_at, updated_at) <= $4
                ORDER BY done_at DESC, task_id DESC
                LIMIT 500""",
-            (project_id, guild_id, dt_start, dt_end),
+            (project_id, guild_id, dt_start, dt_end, proj.guild_id),
         )
 
     grouped: dict[ReleaseCategory, list[ChangelogEntry]] = {cat: [] for cat in ORDERED_CATEGORIES}
@@ -232,24 +241,25 @@ async def generate_changelog(
 def render_release_embed(changelog: GeneratedChangelog, lang: str = "th") -> discord.Embed:
     """Render a Discord Embed preview/announcement for ``GeneratedChangelog``."""
     embed = discord.Embed(
-        title=f"📦 {changelog.project_name} — {changelog.version_label}",
+        title=f"📦 {changelog.project_name} — {changelog.version_label}"[:256],
         description=(
             f"🗓️ **{changelog.period_label}**\n"
             f"✅ **{changelog.total_tasks}** {t('changelog_completed_count', lang)}"
             + (f" · ⭐ **{changelog.total_points} pts**" if changelog.total_points > 0 else "")
-        ),
+        )[:4096],
         color=0x10B981 if changelog.total_tasks > 0 else 0x9CA3AF,
         timestamp=changelog.generated_at,
     )
     if changelog.total_tasks == 0:
         embed.add_field(
-            name=t("changelog_empty_header", lang),
-            value=f"> {t('changelog_empty_body', lang)}",
+            name=t("changelog_empty_header", lang)[:256],
+            value=f"> {t('changelog_empty_body', lang)}"[:1024],
             inline=False,
         )
-        embed.set_footer(text=t("footer_text", lang))
+        embed.set_footer(text=t("footer_text", lang)[:2048])
         return embed
 
+    budget = 5600 - len(embed.title or "") - len(embed.description or "")
     for cat in ORDERED_CATEGORIES:
         entries = changelog.grouped.get(cat, [])
         if not entries:
@@ -266,13 +276,14 @@ def render_release_embed(changelog: GeneratedChangelog, lang: str = "th") -> dis
             char_count += len(bullet) + 1
         if omitted > 0:
             lines.append(f"*... +{omitted} more in CHANGELOG.md*")
-        embed.add_field(
-            name=f"{CATEGORY_HEADINGS[cat]} ({len(entries)})",
-            value="\n".join(lines),
-            inline=False,
-        )
+        fname = f"{CATEGORY_HEADINGS[cat]} ({len(entries)})"[:256]
+        fval = "\n".join(lines)[:1024]
+        if len(fname) + len(fval) > budget:
+            break
+        embed.add_field(name=fname, value=fval, inline=False)
+        budget -= len(fname) + len(fval)
 
-    embed.set_footer(text=t("footer_text", lang))
+    embed.set_footer(text=t("footer_text", lang)[:2048])
     return embed
 
 

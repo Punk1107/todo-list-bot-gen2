@@ -15,6 +15,7 @@ v5 additions (Conflict Resolution & Defensive Programming):
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import logging
 from datetime import datetime
 from typing import Optional
@@ -1127,6 +1128,9 @@ class TaskActionView(ui.View):
     Row 4: Progress | Comments
     """
 
+    _ACTIVE_VIEWS: "OrderedDict[int, TaskActionView]" = OrderedDict()
+    _MAX_ACTIVE_VIEWS: int = 1000
+
     def __init__(
         self,
         task_id: int,
@@ -1136,12 +1140,31 @@ class TaskActionView(ui.View):
         categories: Optional[list] = None,
         current_cat_id: Optional[int] = None,
         current_priority: int = 0,
+        timeout: Optional[float] = None,
     ) -> None:
-        super().__init__(timeout=None)  # Persistent — buttons never expire
+        super().__init__(timeout=timeout)  # Persistent by default; callers may pass finite timeout for ephemeral previews
         self.task_id   = task_id
         self.uid       = uid
         self.lang      = lang
         self.is_pinned = is_pinned
+
+        # Track live persistent views per task_id to prevent unbounded ViewStore leaks
+        if timeout is None:
+            prev = self._ACTIVE_VIEWS.get(task_id)
+            if prev is not None and prev is not self:
+                try:
+                    prev.stop()
+                except Exception:
+                    pass
+            self._ACTIVE_VIEWS[task_id] = self
+            self._ACTIVE_VIEWS.move_to_end(task_id)
+            while len(self._ACTIVE_VIEWS) > self._MAX_ACTIVE_VIEWS:
+                _, evicted = self._ACTIVE_VIEWS.popitem(last=False)
+                if evicted is not self:
+                    try:
+                        evicted.stop()
+                    except Exception:
+                        pass
 
         # Priority edit dropdown — always shown on row 3
         # Must be add_item()-ed BEFORE the prefix loop so it receives the task_id prefix.
@@ -1286,9 +1309,17 @@ class TaskActionView(ui.View):
         button.style    = discord.ButtonStyle.secondary
         if interaction.message:
             try:
-                await interaction.message.edit(view=self)
+                is_ephemeral = bool(getattr(getattr(interaction.message, "flags", None), "ephemeral", False))
+                if is_ephemeral:
+                    await interaction.followup.edit_message(interaction.message.id, view=self)
+                else:
+                    await interaction.message.edit(view=self)
             except Exception:
-                pass
+                try:
+                    await interaction.edit_original_response(view=self)
+                except Exception:
+                    pass
+        self._ACTIVE_VIEWS.pop(self.task_id, None)
         self.stop()
         await interaction.followup.send(t("task_done_with_name", lang, task_id=self.task_id, task_name=row["task"]), ephemeral=True)
         if interaction.guild is not None:
@@ -1384,6 +1415,10 @@ class TaskActionView(ui.View):
         await interaction.response.send_message(
             embed=confirm_embed, view=confirm, ephemeral=True,
         )
+        try:
+            confirm._message = await interaction.original_response()
+        except Exception:
+            pass
 
     # ── Snooze — Preset Selector ──────────────────────────────────────────────
 
@@ -1951,8 +1986,7 @@ class TaskListView(ui.View):
             await _safe_respond(interaction, t("permission_denied", self.lang))
             return
         await interaction.response.defer()
-        _, _, total_pages = await self._fetch_page()
-        self.page = total_pages
+        self.page = 999_999
         await self.update_message(interaction)
 
 
@@ -2105,10 +2139,14 @@ class _SnoozePresetSelect(ui.Select):
         preset = self.values[0]
         new_dl = self._presets[preset]
         try:
-            await db.aexecute(
-                "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3",
+            res = await db.aexecute(
+                "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() "
+                "WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE AND status NOT IN ('Completed', 'Cancelled')",
                 (new_dl.isoformat(), self.task_id, self.uid),
             )
+            if isinstance(res, str) and res.endswith(" 0"):
+                await interaction.followup.send(t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True)
+                return
             await db.alog_action(self.uid, "task_snoozed", str(self.task_id), f"preset={preset}")
             db.invalidate_stats(self.uid)
         except Exception as exc:
@@ -2400,6 +2438,7 @@ class TodayView(ui.View):
             return
         await interaction.response.defer()
         embed, new_view = await _build_today_embed_and_view(self.uid, self.lang, self.tz_name)
+        self.stop()
         await interaction.edit_original_response(embed=embed, view=new_view)
 
     @ui.button(label="📋 View All", style=discord.ButtonStyle.blurple, row=1)
@@ -2520,6 +2559,7 @@ class OverdueView(ui.View):
             return
         await interaction.response.defer()
         embed, new_view = await _build_overdue_embed_and_view(self.uid, self.lang, self.tz_name)
+        self.stop()
         await interaction.edit_original_response(embed=embed, view=new_view)
 
     @ui.button(label="📋 View All", style=discord.ButtonStyle.blurple, row=1)

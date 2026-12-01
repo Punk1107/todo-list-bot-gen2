@@ -133,7 +133,7 @@ class HealthMonitor:
             if db._pool is not None:
                 t0 = time.perf_counter()
                 async with db._pool.acquire(timeout=3.0) as conn:
-                    await conn.fetchval("SELECT 1")
+                    await conn.fetchval("SELECT 1", timeout=3.0)
                 snap.db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
                 snap.db_pool_size  = db._pool.get_size()
                 snap.is_db_healthy = snap.db_latency_ms < 1000   # >1s = unhealthy

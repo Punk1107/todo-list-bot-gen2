@@ -372,7 +372,7 @@ class DocListView(ui.View):
             if self.query
             else t("doc_list_title", self.lang)
         )
-        embed = discord.Embed(title=f"📚 {title}", color=0x3B82F6)
+        embed = discord.Embed(title=f"📚 {title}"[:256], color=0x3B82F6)
         if not self.docs:
             embed.description = f"> {t('doc_list_empty', self.lang)}"
             embed.set_footer(text=t("footer_text", self.lang))

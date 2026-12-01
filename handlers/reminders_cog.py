@@ -51,7 +51,6 @@ async def _build_digest_embed(
     When ``public_guild_id`` is provided (posting to a guild channel), private
     tasks and tasks from other guilds are excluded to avoid leaking sensitive info.
     """
-    local_tz     = pytz.timezone(tz_name)
     day_start    = local_now.replace(hour=0, minute=0, second=0).astimezone(UTC).isoformat()
     day_end      = local_now.replace(hour=23, minute=59, second=59).astimezone(UTC).isoformat()
     upcoming_end = (local_now + timedelta(days=3)).replace(
@@ -267,6 +266,7 @@ class DailyDigestView(discord.ui.View):
             local_tz  = pytz.timezone(tz_name)
             local_now = now.astimezone(local_tz)
         except Exception:
+            tz_name   = "UTC"
             local_now = now
 
         await interaction.response.defer(thinking=True, ephemeral=True)
@@ -352,8 +352,19 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 (soon_threshold, (now - timedelta(days=30)).isoformat(), remind_cutoff),
             )
 
-            # Batch-update last_reminder timestamps to reduce individual execute() calls
+            # Batch-update last_reminder timestamps incrementally (every 15 sends) + per-run fetch_user cache
             reminder_updates: list[tuple[str, tuple]] = []
+            fetched_users: dict[int, Optional[discord.User]] = {}
+
+            async def _flush_reminder_updates() -> None:
+                if not reminder_updates:
+                    return
+                batch = reminder_updates[:]
+                reminder_updates.clear()
+                try:
+                    await db.aexecute_batch(batch)
+                except Exception as exc:
+                    log.error("Batch reminder update failed: %s", exc)
 
             for row in rows:
                 tid     = row["task_id"]
@@ -436,18 +447,27 @@ class RemindersCog(commands.Cog, name="Reminders"):
                                 (tid,),
                             ))
                             continue
-                        dm_user = self.bot.get_user(int(uid_str))
+                        uid_int = int(uid_str)
+                        if uid_int in fetched_users:
+                            dm_user = fetched_users[uid_int]
+                        else:
+                            dm_user = self.bot.get_user(uid_int)
+                            if dm_user is None:
+                                dm_user = await self.bot.fetch_user(uid_int)
+                            fetched_users[uid_int] = dm_user
                         if dm_user is None:
-                            dm_user = await self.bot.fetch_user(int(uid_str))
+                            continue
                         await dm_user.send(embed=embed)
                     else:
                         await channel.send(f"<@{row['user_id']}>", embed=embed)
 
-                    # Queue last_reminder update into BulkWriter instead of individual execute()
+                    # Queue last_reminder update and flush every 15 sends
                     reminder_updates.append((
                         "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
                         (tid,),
                     ))
+                    if len(reminder_updates) >= 15:
+                        await _flush_reminder_updates()
                     log.debug("Reminder sent: task_id=%d user=%s", tid, row["user_id"])
                     # Throttle: avoid Discord rate-limit when many reminders fire at once
                     await asyncio.sleep(0.3)
@@ -470,12 +490,8 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 except Exception as exc:
                     log.error("Reminder error task_id=%d: %s", tid, exc)
 
-            # Flush all last_reminder updates as a batch
-            if reminder_updates:
-                try:
-                    await db.aexecute_batch(reminder_updates)
-                except Exception as exc:
-                    log.error("Batch reminder update failed: %s", exc)
+            # Flush remaining last_reminder updates as a batch
+            await _flush_reminder_updates()
         except Exception as loop_exc:
             log.error("Unexpected error in reminder_loop: %s", loop_exc, exc_info=True)
 
@@ -485,10 +501,24 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
     # ── Recurring loop ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _parse_utc_dt(iso_str: str) -> Optional[datetime]:
+        try:
+            raw = str(iso_str).strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            dt = datetime.fromisoformat(raw)
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC)
+        except Exception:
+            return None
+
     @tasks.loop(minutes=60)
     async def recurring_loop(self) -> None:
         """Renew due recurring tasks under row locks to prevent duplicate copies."""
-        now     = datetime.now(UTC).isoformat()
+        now_dt = datetime.now(UTC)
+        now    = now_dt.isoformat()
         changed_owners: set[str] = set()
         try:
             async with db.acquire() as conn:
@@ -517,14 +547,36 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             log.error("Could not calculate next deadline for recurring task_id=%d", row["task_id"])
                             continue
 
-                        # Advance until nxt is in the future to prevent duplicate task cascade
-                        iterations = 0
-                        while nxt <= now and iterations < 100:
-                            nxt_after = next_deadline(nxt, row["recurring"], rule)
-                            if not nxt_after or nxt_after == nxt:
-                                break
-                            nxt = nxt_after
-                            iterations += 1
+                        # Compare UTC-aware datetimes (not ISO strings) and fast-forward fixed intervals in O(1)
+                        nxt_dt = self._parse_utc_dt(nxt)
+                        if nxt_dt is not None and nxt_dt <= now_dt:
+                            step_days: Optional[int] = None
+                            if isinstance(rule, dict):
+                                kind = rule.get("kind")
+                                interval = int(rule.get("interval") or 1)
+                                if kind == "every_n_days" and interval > 0:
+                                    step_days = interval
+                                elif kind == "every_n_weeks" and interval > 0:
+                                    step_days = interval * 7
+                            elif row["recurring"] == "daily":
+                                step_days = 1
+                            elif row["recurring"] == "weekly":
+                                step_days = 7
+
+                            if step_days and step_days > 0:
+                                delta_days = (now_dt - nxt_dt).days
+                                jumps = (delta_days // step_days) + 1
+                                nxt_dt = nxt_dt + timedelta(days=jumps * step_days)
+                                nxt = nxt_dt.isoformat()
+                            else:
+                                iterations = 0
+                                while nxt_dt is not None and nxt_dt <= now_dt and iterations < 100:
+                                    nxt_after = next_deadline(nxt, row["recurring"], rule)
+                                    if not nxt_after or nxt_after == nxt:
+                                        break
+                                    nxt = nxt_after
+                                    nxt_dt = self._parse_utc_dt(nxt)
+                                    iterations += 1
 
                         encoded_rule = json.dumps(rule) if rule is not None else None
                         row_dict = dict(row)
@@ -610,11 +662,26 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 }
                 self._digest_day = today_key
 
+            # Pre-filter matching IANA timezones whose current minute is :00 so we never
+            # scan the entire users table every 60 seconds.
+            matching_tzs: list[str] = []
+            for tz_candidate in pytz.common_timezones:
+                try:
+                    if now.astimezone(pytz.timezone(tz_candidate)).minute == 0:
+                        matching_tzs.append(tz_candidate)
+                except Exception:
+                    continue
+            if not matching_tzs:
+                return
+
             users = await db.afetchall(
                 """SELECT user_id, channel_id, timezone, lang, last_digest_date,
                           COALESCE(digest_hour, 8) AS digest_hour
                    FROM users
-                   WHERE daily_digest=1 AND notify_enabled=1 AND channel_id IS NOT NULL""",
+                   WHERE daily_digest=1 AND notify_enabled=1 AND channel_id IS NOT NULL
+                     AND COALESCE(timezone, 'Asia/Bangkok') = ANY($1::text[])
+                   LIMIT 500""",
+                (matching_tzs,),
             )
 
             due_items: list[tuple[str, str, str, datetime, str, discord.abc.Messageable]] = []
@@ -716,12 +783,29 @@ class RemindersCog(commands.Cog, name="Reminders"):
             # Temporal guard: Sunday 20:00 local time anywhere on Earth can only occur
             # when UTC weekday is Saturday (5), Sunday (6), or Monday (0).
             # On Tue-Fri UTC, skip scanning the database entirely to save thousands of queries/week.
-            if datetime.now(UTC).weekday() not in (5, 6, 0):
+            now_utc = datetime.now(UTC)
+            if now_utc.weekday() not in (5, 6, 0):
+                return
+
+            # Pre-filter IANA timezones where it is currently Sunday 20:00
+            matching_tzs: list[str] = []
+            for tz_candidate in pytz.common_timezones:
+                try:
+                    l_now = now_utc.astimezone(pytz.timezone(tz_candidate))
+                    if l_now.weekday() == 6 and l_now.hour == 20 and l_now.minute == 0:
+                        matching_tzs.append(tz_candidate)
+                except Exception:
+                    continue
+            if not matching_tzs:
                 return
 
             users = await db.afetchall(
-                "SELECT user_id, timezone, lang, last_retrospective_date "
-                "FROM users WHERE weekly_retrospective = 1"
+                """SELECT user_id, timezone, lang, last_retrospective_date
+                   FROM users
+                   WHERE weekly_retrospective = 1
+                     AND COALESCE(timezone, 'UTC') = ANY($1::text[])
+                   LIMIT 500""",
+                (matching_tzs,),
             )
             if not users:
                 return
@@ -842,6 +926,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 (self._DM_BIT_1H,  "dm_reminder_1h",    45,       75,     0xED4245),  # red
             ]
 
+            fetched_users: dict[int, Optional[discord.User]] = {}
             for bit, label_key, lower_mins, upper_mins, color in thresholds:
                 lower_dt = (now + timedelta(minutes=lower_mins)).isoformat()
                 upper_dt = (now + timedelta(minutes=upper_mins)).isoformat()
@@ -865,11 +950,29 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
                 dm_updates: list[tuple[str, tuple]] = []
 
+                async def _flush_dm_updates() -> None:
+                    if not dm_updates:
+                        return
+                    batch = dm_updates[:]
+                    dm_updates.clear()
+                    try:
+                        await db.aexecute_batch(batch)
+                    except Exception as exc:
+                        log.error("deadline_dm_loop batch update failed: %s", exc)
+
+                def _queue_dm_bit(task_id_val: int, dl_val: str) -> None:
+                    # Atomic bitmask OR guarded by deadline equality so snoozed tasks are never clobbered
+                    dm_updates.append((
+                        "UPDATE tasks SET dm_reminded = COALESCE(dm_reminded, 0) | $1 WHERE task_id=$2 AND deadline=$3",
+                        (bit, task_id_val, dl_val),
+                    ))
+
                 for row in rows:
                     uid     = row["user_id"]
                     lang    = row["lang"] or config.bot.default_lang
                     tz_name = row["timezone"] or config.bot.default_timezone
                     tid     = row["task_id"]
+                    dl_raw  = row["deadline"]
 
                     uid_str = str(uid or "").strip()
                     if not uid_str.isdigit():
@@ -877,39 +980,36 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             "deadline_dm_loop: skipping non-numeric user_id %r for task_id=%d",
                             uid, tid,
                         )
-                        new_mask = row["dm_reminded"] | bit
-                        dm_updates.append((
-                            "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                            (new_mask, tid),
-                        ))
+                        _queue_dm_bit(tid, dl_raw)
                         continue
 
-                    # Fetch the Discord user object — try cache first, then API
+                    # Fetch the Discord user object — per-run cache, bot cache, then API
                     uid_int = int(uid_str)
-                    user = self.bot.get_user(uid_int)
-                    if user is None:
-                        try:
-                            user = await self.bot.fetch_user(uid_int)
-                        except (discord.NotFound, discord.HTTPException) as user_exc:
-                            log.debug("deadline_dm_loop: could not fetch user %s: %s; setting bitmask to prevent retry hammer", uid, user_exc)
-                            new_mask = row["dm_reminded"] | bit
-                            dm_updates.append((
-                                "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                                (new_mask, tid),
-                            ))
+                    if uid_int in fetched_users:
+                        user = fetched_users[uid_int]
+                        if user is None:
+                            _queue_dm_bit(tid, dl_raw)
                             continue
-                        except Exception as exc:
-                            log.debug("deadline_dm_loop: unexpected error fetching user %s: %s", uid, exc)
-                            new_mask = row["dm_reminded"] | bit
-                            dm_updates.append((
-                                "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                                (new_mask, tid),
-                            ))
-                            continue
+                    else:
+                        user = self.bot.get_user(uid_int)
+                        if user is None:
+                            try:
+                                user = await self.bot.fetch_user(uid_int)
+                            except (discord.NotFound, discord.HTTPException) as user_exc:
+                                log.debug("deadline_dm_loop: could not fetch user %s: %s; setting bitmask to prevent retry hammer", uid, user_exc)
+                                fetched_users[uid_int] = None
+                                _queue_dm_bit(tid, dl_raw)
+                                continue
+                            except Exception as exc:
+                                log.debug("deadline_dm_loop: unexpected error fetching user %s: %s", uid, exc)
+                                fetched_users[uid_int] = None
+                                _queue_dm_bit(tid, dl_raw)
+                                continue
+                        fetched_users[uid_int] = user
 
                     try:
-                        tl = time_left_str(row["deadline"])
-                        dl_fmt = format_deadline(row["deadline"], tz_name)
+                        tl = time_left_str(dl_raw)
+                        dl_fmt = format_deadline(dl_raw, tz_name)
 
                         body = t(label_key, lang, task=row["task"][:80], time_left=tl)
                         footer = t("dm_reminder_footer", lang, task_id=tid)
@@ -943,39 +1043,25 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         # Rate-limit pacing: avoid hitting Discord HTTP 429 when many DMs fire
                         await asyncio.sleep(0.2)
 
-                        # Mark this bit as sent
-                        new_mask = row["dm_reminded"] | bit
-                        dm_updates.append((
-                            "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                            (new_mask, tid),
-                        ))
+                        # Mark this bit as sent and flush every 15 sends
+                        _queue_dm_bit(tid, dl_raw)
+                        if len(dm_updates) >= 15:
+                            await _flush_dm_updates()
 
                     except (discord.Forbidden, discord.NotFound):
                         log.debug("DM blocked/not found for user %s", uid)
                         # Permanent failure: mark as sent so we don't keep retrying closed DMs
-                        new_mask = row["dm_reminded"] | bit
-                        dm_updates.append((
-                            "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                            (new_mask, tid),
-                        ))
+                        _queue_dm_bit(tid, dl_raw)
                     except discord.HTTPException as http_exc:
                         if http_exc.status in (429, 500, 502, 503, 504):
                             log.warning("Transient Discord HTTP %s in deadline_dm_loop task_id=%d; will retry", http_exc.status, tid)
                         else:
                             log.error("deadline_dm_loop HTTP %s task_id=%d: %s", http_exc.status, tid, http_exc)
-                            new_mask = row["dm_reminded"] | bit
-                            dm_updates.append((
-                                "UPDATE tasks SET dm_reminded=$1 WHERE task_id=$2",
-                                (new_mask, tid),
-                            ))
+                            _queue_dm_bit(tid, dl_raw)
                     except Exception as exc:
                         log.error("deadline_dm_loop error task_id=%d: %s", tid, exc)
 
-                if dm_updates:
-                    try:
-                        await db.aexecute_batch(dm_updates)
-                    except Exception as exc:
-                        log.error("deadline_dm_loop batch update failed: %s", exc)
+                await _flush_dm_updates()
 
                 # Brief sleep between threshold iterations to avoid Discord rate-limit
                 # bursts when many tasks fire across multiple thresholds simultaneously.

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 45   # bump when adding migrations below
+SCHEMA_VERSION = 46   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -299,39 +299,39 @@ class QueryCache:
                         self._table_map.pop(tbl, None)
 
     @staticmethod
-    def _key(sql: str, params: Any) -> Any:
+    def _key(sql: str, params: Any, mode: str = "") -> Any:
         try:
             if not params:
-                return (sql, ())
+                return (mode, sql, ()) if mode else (sql, ())
             if isinstance(params, (tuple, list)):
                 p_tuple = tuple(params)
             else:
                 p_tuple = (params,)
             hash(p_tuple)
-            return (sql, p_tuple)
+            return (mode, sql, p_tuple) if mode else (sql, p_tuple)
         except Exception:
             try:
                 p_list = list(params) if isinstance(params, (tuple, list)) else [params]
                 raw = json.dumps([sql, p_list], sort_keys=True, default=str)
-                return (sql, raw)
+                return (mode, sql, raw) if mode else (sql, raw)
             except Exception:
-                return (sql, str(params))
+                return (mode, sql, str(params)) if mode else (sql, str(params))
 
-    def get(self, sql: str, params: Any) -> Any:
-        k = self._key(sql, params)
+    def get(self, sql: str, params: Any, mode: str = "") -> Any:
+        k = self._key(sql, params, mode=mode)
         with self._lock:
             entry = self._store.get(k)
             if entry and not entry.expired:
                 self._hits += 1
                 self._store.move_to_end(k)
-                return entry.result
+                return list(entry.result) if isinstance(entry.result, list) else entry.result
             if entry:
                 self._remove_key_locked(k)
             self._misses += 1
             return _MISS
 
-    def set(self, sql: str, params: Any, result: Any) -> None:
-        k = self._key(sql, params)
+    def set(self, sql: str, params: Any, result: Any, mode: str = "") -> None:
+        k = self._key(sql, params, mode=mode)
         expires = time.monotonic() + self._ttl
         tables = _detect_tables(sql)
         with self._lock:
@@ -458,11 +458,23 @@ class BulkWriter:
             batch = list(self._queue)
             self._queue.clear()
 
+        def _requeue_bounded_locked(items: Sequence[tuple[str, tuple, int]]) -> None:
+            if not items:
+                return
+            room = max(0, self._max_queue_size - len(self._queue))
+            if room <= 0:
+                self._dropped_count += len(items)
+                return
+            if len(items) > room:
+                self._dropped_count += len(items) - room
+                items = items[:room]
+            self._queue.extendleft(reversed(items))
+
         pool = self._pool_getter()
         if pool is None:
             log.warning("BulkWriter flush: pool not ready, re-queuing %d items", len(batch))
             with self._lock:
-                self._queue.extendleft(reversed(batch))
+                _requeue_bounded_locked(batch)
             return 0
 
         chunk_size = 50
@@ -491,18 +503,6 @@ class BulkWriter:
                 self._query_cache.invalidate_all()
             elif flushed_tables:
                 self._query_cache.invalidate_tables(list(flushed_tables))
-
-        def _requeue_bounded_locked(items: Sequence[tuple[str, tuple, int]]) -> None:
-            if not items:
-                return
-            room = max(0, self._max_queue_size - len(self._queue))
-            if room <= 0:
-                self._dropped_count += len(items)
-                return
-            if len(items) > room:
-                self._dropped_count += len(items) - room
-                items = items[:room]
-            self._queue.extendleft(reversed(items))
 
         try:
             for chunk in chunks:
@@ -1856,6 +1856,43 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (45) ON CONFLICT (version) DO UPDATE SET version=45;
     """),
+
+    # ── v46: Performance & Stability Phase 4 — Integrity Constraints & Atomic State ──
+    (46, """
+    -- 1. Deduplicate stale project_scheduled_events rows (keep latest synced_at) and enforce uniqueness
+    DELETE FROM project_scheduled_events a
+    USING project_scheduled_events b
+    WHERE a.ctid < b.ctid
+      AND a.project_id = b.project_id
+      AND a.entity_type = b.entity_type
+      AND a.entity_id = b.entity_id;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_project_scheduled_events_entity
+        ON project_scheduled_events(project_id, entity_type, entity_id);
+
+    -- 2. Atomic EXP-awarded guard on checklist items (prevents TOCTOU double-award & audit_log scan)
+    ALTER TABLE task_checklists
+        ADD COLUMN IF NOT EXISTS exp_awarded BOOLEAN NOT NULL DEFAULT FALSE;
+
+    -- 3. Persistent last_sent_date on standup_configs (prevents restart duplicates & missed-minute drift)
+    ALTER TABLE standup_configs
+        ADD COLUMN IF NOT EXISTS last_sent_date DATE;
+
+    -- 4. Deduplicate multiple active custom themes per user and enforce at-most-one active theme
+    UPDATE user_themes ut
+       SET is_active = FALSE
+     WHERE ut.is_active = TRUE
+       AND ut.theme_id NOT IN (
+           SELECT DISTINCT ON (user_id) theme_id
+             FROM user_themes
+            WHERE is_active = TRUE
+            ORDER BY user_id, updated_at DESC, theme_id DESC
+       );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_user_themes_one_active
+        ON user_themes(user_id)
+        WHERE is_active = TRUE;
+
+    INSERT INTO schema_version VALUES (46) ON CONFLICT (version) DO UPDATE SET version=46;
+    """),
 ]
 
 
@@ -2019,7 +2056,7 @@ class DatabaseManager:
         self.bulk_writer.start()
 
     @asynccontextmanager
-    async def acquire(self, timeout: Optional[float] = None) -> AsyncIterator[asyncpg.Connection]:
+    async def acquire(self, timeout: Optional[float] = 10.0) -> AsyncIterator[asyncpg.Connection]:
         """Acquire a connection from the asyncpg pool with retry on transient pooler errors.
 
         Usage::
@@ -2028,17 +2065,33 @@ class DatabaseManager:
 
         Raises RuntimeError if the pool has not been initialised yet.
         """
-        if self._pool is None:
+        pool = self._pool
+        if pool is None:
             raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
 
+        deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
         conn_proxy = None
         for attempt in range(1, self._MAX_RETRIES + 1):
+            remaining = timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError("Timed out waiting to acquire DB connection")
             try:
-                conn_proxy = await self._pool.acquire(timeout=timeout)
+                conn_proxy = await pool.acquire(timeout=remaining)
                 break
             except Exception as exc:
+                is_timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+                if is_timeout:
+                    # Do not amplify explicit caller timeout with 5x retries
+                    raise
                 if self._is_transient_error(exc) and attempt < self._MAX_RETRIES:
                     delay = self._retry_delay(attempt)
+                    if deadline is not None:
+                        rem_after = deadline - time.monotonic()
+                        if rem_after <= 0.05:
+                            raise
+                        delay = min(delay, max(0.01, rem_after * 0.5))
                     log.warning("DB acquire transient pool error (attempt %d/%d), retry in %.3fs: %s",
                                 attempt, self._MAX_RETRIES, delay, exc)
                     await asyncio.sleep(delay)
@@ -2050,7 +2103,7 @@ class DatabaseManager:
         finally:
             if conn_proxy is not None:
                 try:
-                    await self._pool.release(conn_proxy)
+                    await pool.release(conn_proxy)
                 except Exception as exc:
                     log.warning("Failed releasing connection back to pool: %s", exc)
 
@@ -2270,7 +2323,7 @@ class DatabaseManager:
         p = self._normalize_args(args, params)
         is_write = _is_write_sql(sql)
         if not is_write:
-            cached = self.query_cache.get(sql, p)
+            cached = self.query_cache.get(sql, p, mode="one")
             if not isinstance(cached, _MissType):
                 return cached
 
@@ -2289,7 +2342,7 @@ class DatabaseManager:
                         else:
                             self.query_cache.invalidate_all()
                 else:
-                    self.query_cache.set(sql, p, result)
+                    self.query_cache.set(sql, p, result, mode="one")
                 return result
             except Exception as exc:
                 if self._is_transient_error(exc):
@@ -2312,9 +2365,9 @@ class DatabaseManager:
         p = self._normalize_args(args, params)
         is_write = _is_write_sql(sql)
         if not is_write:
-            cached = self.query_cache.get(sql, p)
+            cached = self.query_cache.get(sql, p, mode="all")
             if not isinstance(cached, _MissType):
-                return cached
+                return list(cached) if isinstance(cached, list) else cached
 
         if self._pool is None:
             raise RuntimeError("Database pool has not been initialized. Call db.initialize() first.")
@@ -2331,8 +2384,9 @@ class DatabaseManager:
                         else:
                             self.query_cache.invalidate_all()
                 else:
-                    self.query_cache.set(sql, p, result)
-                return result
+                    stored = list(result) if isinstance(result, list) else result
+                    self.query_cache.set(sql, p, stored, mode="all")
+                return list(result) if isinstance(result, list) else result
             except Exception as exc:
                 if self._is_transient_error(exc):
                     last_exc = exc
@@ -2385,7 +2439,24 @@ class DatabaseManager:
             self.bulk_writer.enqueue(sql, params)
         except Exception as exc:
             log.warning("Audit log enqueue failed, scheduling direct write: %s", exc)
-            asyncio.ensure_future(self.execute(sql, params))
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                log.warning("No running event loop to schedule fallback audit log write")
+                return
+            task = loop.create_task(self.execute(sql, params), name="audit-log-fallback")
+            if not hasattr(self, "_bg_audit_tasks"):
+                self._bg_audit_tasks: set[asyncio.Task] = set()
+            self._bg_audit_tasks.add(task)
+
+            def _on_done(t: asyncio.Task) -> None:
+                self._bg_audit_tasks.discard(t)
+                if not t.cancelled():
+                    t_exc = t.exception()
+                    if t_exc is not None:
+                        log.warning("Fallback audit log write failed: %s", t_exc)
+
+            task.add_done_callback(_on_done)
 
     async def alog_action(self, user_id: str, action: str,
                           target_id: Optional[str] = None, detail: Optional[str] = None) -> None:
@@ -2393,6 +2464,12 @@ class DatabaseManager:
                "VALUES ($1, $2, $3, $4)")
         await self.execute(sql, (str(user_id), action,
                                  str(target_id) if target_id else None, detail))
+
+    # Strict ISO-8601 date/timestamp regex to guard ::TIMESTAMPTZ casts against malformed legacy rows
+    _ISO_DEADLINE_REGEX = (
+        r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])"
+        r"([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?([Zz]|[+-]([01]\d|2[0-3]):?[0-5]\d)?)?$"
+    )
 
     # ── Stats helper (single query, with 60s cache) ───────────────────────────
 
@@ -2402,15 +2479,17 @@ class DatabaseManager:
         if cached is not None:
             return cached
 
+        iso_re = self._ISO_DEADLINE_REGEX
         row = await self.afetchone(
-            """SELECT
+            f"""SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
                 SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                 SUM(CASE WHEN status IN ('Pending', 'In_Progress')
-                         AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                         AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < NOW()
+                         AND CASE WHEN TRIM(COALESCE(deadline, '')) ~ '{iso_re}'
+                                  THEN TRIM(deadline)::TIMESTAMPTZ < NOW()
+                                  ELSE FALSE END
                          THEN 1 ELSE 0 END) AS overdue,
                 SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned
                FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE""",
@@ -2451,16 +2530,28 @@ class DatabaseManager:
 
         # ── 1+2+3+4+5+6: Combined CTE query (replaces 6 separate round-trips) ──
         # All count/aggregate computations happen server-side in one query.
+        iso_re = self._ISO_DEADLINE_REGEX
         combined_row = await self.afetchone(
-            """WITH base AS (
+            f"""WITH parsed AS (
+                SELECT
+                    status,
+                    is_pinned,
+                    created_at,
+                    completed_at,
+                    CASE WHEN TRIM(COALESCE(deadline, '')) ~ '{iso_re}'
+                         THEN TRIM(deadline)::TIMESTAMPTZ
+                         ELSE NULL END AS dl_ts
+                FROM tasks
+                WHERE owner_id=$1 AND is_deleted=FALSE
+            ),
+            base AS (
                 SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
                     SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                     SUM(CASE WHEN status IN ('Pending', 'In_Progress')
-                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '')::TIMESTAMPTZ < NOW()
+                             AND dl_ts IS NOT NULL AND dl_ts < NOW()
                              THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned,
                     -- Velocity
@@ -2472,12 +2563,10 @@ class DatabaseManager:
                              THEN 1 ELSE 0 END) AS done_30d,
                     -- Timeliness
                     SUM(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND completed_at <= NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
+                             AND dl_ts IS NOT NULL AND completed_at <= dl_ts
                              THEN 1 ELSE 0 END) AS on_time,
                     SUM(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND completed_at > NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
+                             AND dl_ts IS NOT NULL AND completed_at > dl_ts
                              THEN 1 ELSE 0 END) AS late,
                     -- Turnaround
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
@@ -2486,17 +2575,15 @@ class DatabaseManager:
                              ELSE NULL END) AS avg_turnaround_h,
                     -- Lead margin (hours early for on-time tasks)
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND completed_at <= NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
-                             THEN EXTRACT(EPOCH FROM (NULLIF(TRIM(deadline), '')::TIMESTAMPTZ - completed_at)) / 3600.0
+                             AND dl_ts IS NOT NULL AND completed_at <= dl_ts
+                             THEN EXTRACT(EPOCH FROM (dl_ts - completed_at)) / 3600.0
                              ELSE NULL END) AS avg_lead_h,
                     -- Lag margin (hours late for overdue-completed tasks)
                     AVG(CASE WHEN status='Completed' AND completed_at IS NOT NULL
-                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
-                             AND completed_at > NULLIF(TRIM(deadline), '')::TIMESTAMPTZ
-                             THEN EXTRACT(EPOCH FROM (completed_at - NULLIF(TRIM(deadline), '')::TIMESTAMPTZ)) / 3600.0
+                             AND dl_ts IS NOT NULL AND completed_at > dl_ts
+                             THEN EXTRACT(EPOCH FROM (completed_at - dl_ts)) / 3600.0
                              ELSE NULL END) AS avg_lag_h
-                FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE
+                FROM parsed
             )
             SELECT * FROM base""",
             (uid,),

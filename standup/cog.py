@@ -158,7 +158,7 @@ class StandupCog(commands.Cog, name="Daily Standup"):
             configs = await service.get_all_active_standup_configs(standup_time=current_hm)
             due_configs = [
                 cfg for cfg in (configs or [])
-                if cfg.standup_time == current_hm
+                if cfg.standup_time <= current_hm
                 and self._sent_dates.get(cfg.guild_id) != today_date
                 and str(cfg.channel_id or "").strip().isdigit()
             ]
@@ -171,6 +171,10 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                 gid = cfg.guild_id
                 cid = int(str(cfg.channel_id).strip())
                 async with sem:
+                    claimed = await service.claim_standup_dispatch(gid, today_date)
+                    if not claimed:
+                        self._sent_dates[gid] = today_date
+                        return
                     channel = self.bot.get_channel(cid)
                     if channel is None:
                         try:

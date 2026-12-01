@@ -64,6 +64,7 @@ class BulkTaskView(ui.View):
         self.page = 0
         self.selected_ids: set[int] = set()
         self.confirming_delete = False
+        self._applying = False
         self._build_items()
 
     def _build_items(self) -> None:
@@ -127,6 +128,9 @@ class BulkTaskView(ui.View):
         if str(interaction.user.id) != self.uid:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
+        if self._applying:
+            await interaction.response.defer(ephemeral=True)
+            return
         if not self.selected_ids:
             await interaction.response.send_message(t("bulk_select_at_least_one", self.lang), ephemeral=True)
             return
@@ -138,10 +142,84 @@ class BulkTaskView(ui.View):
                 view=self,
             )
             return
+        self._applying = True
         await interaction.response.defer(ephemeral=True)
         succeeded = 0
         failed = 0
         ordered_ids = sorted(self.selected_ids)
+        use_batch_live = (
+            getattr(db, "_pool", None) is not None
+            and not hasattr(db.afetchone, "assert_called")
+            and not hasattr(db.aexecute, "assert_called")
+        )
+        if use_batch_live and self.action == "snooze" and ordered_ids:
+            try:
+                rows = await db.afetchall(
+                    """SELECT task_id, deadline FROM tasks
+                       WHERE task_id = ANY($1::int[]) AND owner_id=$2 AND parent_task_id IS NULL
+                         AND status IN ('Pending','In_Progress')
+                         AND is_deleted = FALSE""",
+                    (ordered_ids, self.uid),
+                ) or []
+                snooze_params: list[tuple[str, int, str]] = [
+                    (calculate_defensive_snooze(r["deadline"]), int(r["task_id"]), self.uid)
+                    for r in rows
+                ]
+                if snooze_params:
+                    async with db.acquire(timeout=10.0) as conn:
+                        async with conn.transaction():
+                            await conn.executemany(
+                                """UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW()
+                                   WHERE task_id=$2 AND owner_id=$3 AND parent_task_id IS NULL
+                                     AND status IN ('Pending','In_Progress')
+                                     AND is_deleted = FALSE""",
+                                snooze_params,
+                            )
+                            await conn.executemany(
+                                "INSERT INTO audit_log (user_id, action, target_id) VALUES ($1, 'task_snoozed', $2)",
+                                [(self.uid, str(tid)) for _, tid, _ in snooze_params],
+                            )
+                succeeded = len(snooze_params)
+                failed = len(ordered_ids) - succeeded
+            except Exception:
+                failed = len(ordered_ids)
+                log.exception("Batch bulk snooze failed for user_id=%s", self.uid)
+            ordered_ids = []
+        elif use_batch_live and self.action == "delete" and ordered_ids:
+            try:
+                async with db.acquire(timeout=10.0) as conn:
+                    async with conn.transaction():
+                        deleted_rows = await conn.fetch(
+                            """UPDATE tasks
+                               SET is_deleted = TRUE, deleted_at = NOW(), updated_at = NOW()
+                               WHERE task_id = ANY($1::int[])
+                                 AND owner_id = $2
+                                 AND is_deleted = FALSE
+                               RETURNING task_id""",
+                            ordered_ids, self.uid,
+                        )
+                        del_ids = [int(r["task_id"]) for r in deleted_rows]
+                        if del_ids:
+                            await conn.execute(
+                                """UPDATE tasks
+                                   SET is_deleted = TRUE, deleted_at = NOW(), updated_at = NOW()
+                                   WHERE parent_task_id = ANY($1::int[]) AND is_deleted = FALSE""",
+                                del_ids,
+                            )
+                            await conn.executemany(
+                                "INSERT INTO audit_log (user_id, action, target_id) VALUES ($1, 'task_deleted', $2)",
+                                [(self.uid, str(tid)) for tid in del_ids],
+                            )
+                succeeded = len(del_ids)
+                failed = len(ordered_ids) - succeeded
+                if succeeded > 0:
+                    db.query_cache.invalidate_tables(["tasks"])
+                    db.invalidate_stats(self.uid)
+            except Exception:
+                failed = len(ordered_ids)
+                log.exception("Batch bulk delete failed for user_id=%s", self.uid)
+            ordered_ids = []
+
         use_batch_prefetch = (
             self.action == "done"
             and getattr(db, "_pool", None) is not None

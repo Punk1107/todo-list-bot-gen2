@@ -128,7 +128,7 @@ async def update_progress(task_id: int, user_id: str, progress_pct: int) -> Any:
     update_result = await db.aexecute(
         """UPDATE tasks
            SET progress_pct=$1, updated_at=NOW()
-           WHERE task_id=$2""",
+           WHERE task_id=$2 AND is_deleted=FALSE""",
         (progress_pct, task_id),
     )
     if update_result != "UPDATE 1":

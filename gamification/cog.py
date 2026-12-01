@@ -1,9 +1,10 @@
 """Slash commands and local-time streak reminders."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -36,6 +37,7 @@ class GamificationCog(commands.Cog, name="Gamification"):
     )
     @app_commands.describe(heatmap="สร้างและส่งภาพกราฟิก 365-Day Contribution Heatmap / Generate 365-day heatmap image")
     async def streak(self, interaction: discord.Interaction, heatmap: bool = False) -> None:
+        await interaction.response.defer(ephemeral=True)
         user_id = str(interaction.user.id)
         lang = await get_user_lang(user_id)
         summary = await service.get_habit_summary(user_id)
@@ -55,11 +57,9 @@ class GamificationCog(commands.Cog, name="Gamification"):
                 ),
                 color=0xF1C40F,
             )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            await interaction.followup.send(embed=embed, ephemeral=True)
             return
 
-        import asyncio
-        await interaction.response.defer(ephemeral=True)
         counts = await viz_service.get_user_365_day_completions(user_id)
         buf = await asyncio.to_thread(
             render_streak_heatmap,
@@ -344,12 +344,14 @@ class GamificationCog(commands.Cog, name="Gamification"):
     async def streak_reminder_loop(self) -> None:
         try:
             rows = await db.afetchall(
-                """SELECT user_id, timezone, lang, streak_days, streak_last_completion, vacation_until
+                """SELECT user_id, timezone, lang, streak_days, streak_last_completion,
+                          vacation_until, streak_reminder_date
                    FROM users
                    WHERE notify_enabled=1 AND streak_days > 0
                      AND streak_last_completion IS NOT NULL
-                     AND (vacation_until IS NULL OR vacation_until < CURRENT_DATE - INTERVAL '1 day')
-                     AND (streak_reminder_date IS NULL OR streak_reminder_date < CURRENT_DATE - INTERVAL '1 day')"""
+                     AND (vacation_until IS NULL OR vacation_until < CURRENT_DATE + INTERVAL '1 day')
+                     AND (streak_reminder_date IS NULL OR streak_reminder_date <= CURRENT_DATE)
+                   LIMIT 1000"""
             )
             now = datetime.now(timezone.utc)
             candidates: list[tuple[str, Any, Optional[str], int]] = []
@@ -366,6 +368,9 @@ class GamificationCog(commands.Cog, name="Gamification"):
                 if local_now.hour != 20:
                     continue
                 local_day = local_now.date()
+                rem_date = row.get("streak_reminder_date") if hasattr(row, "get") else None
+                if rem_date is not None and rem_date >= local_day:
+                    continue
                 vac_until = row.get("vacation_until") if hasattr(row, "get") else None
                 if vac_until is not None and vac_until >= local_day:
                     continue

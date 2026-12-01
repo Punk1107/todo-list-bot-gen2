@@ -50,6 +50,9 @@ async def setup_realtime(bot: "discord.Client") -> None:
         log.info("Supabase Realtime disabled (SUPABASE_REALTIME_ENABLED=false or missing credentials).")
         return
 
+    if _client is not None or (_task is not None and not _task.done()):
+        await stop_realtime()
+
     log.info("Starting Supabase Realtime listener…")
 
     _client = PhoenixWSClient(
@@ -94,13 +97,16 @@ async def stop_realtime() -> None:
             log.warning("Realtime client stop error: %s", exc)
         _client = None
 
-    if _task and not _task.done():
-        _task.cancel()
-        try:
-            await _task
-        except asyncio.CancelledError:
-            pass
+    if _task is not None:
+        task_ref = _task
         _task = None
+        if not task_ref.done():
+            task_ref.cancel()
+            try:
+                await task_ref
+            except (asyncio.CancelledError, Exception) as exc:
+                if not isinstance(exc, asyncio.CancelledError):
+                    log.warning("Realtime task shutdown error: %s", exc)
 
     try:
         from realtime.dashboard_tracker import dashboard_tracker

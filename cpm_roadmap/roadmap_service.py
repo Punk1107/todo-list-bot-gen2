@@ -93,6 +93,7 @@ async def get_project_milestones(project_id: int) -> List[ProjectMilestone]:
         WHERE m.project_id = $1
         GROUP BY m.milestone_id, m.project_id, m.title, m.target_date, m.status
         ORDER BY m.target_date ASC
+        LIMIT 25
         """,
         (project_id,),
     )
@@ -120,6 +121,7 @@ async def get_milestone_tasks(milestone_id: int) -> List[dict[str, Any]]:
         FROM tasks
         WHERE milestone_id = $1 AND is_deleted = FALSE
         ORDER BY priority DESC, created_at ASC
+        LIMIT 200
         """,
         (milestone_id,),
     )
@@ -219,28 +221,43 @@ async def _identify_bottlenecks_batch(
     """Batch-fetch top bottleneck tasks for multiple milestones in a single query."""
     if not milestone_ids:
         return {}
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_utc = datetime.now(timezone.utc)
     rows = await db.afetchall(
         """
-        SELECT t.milestone_id, t.task_id, t.task, t.status, t.deadline,
-               COUNT(dep.task_id) AS blocked_dependents_count
-        FROM tasks t
-        LEFT JOIN project_task_dependencies d ON d.blocked_by_task_id = t.task_id
-        LEFT JOIN tasks dep
-          ON dep.task_id = d.task_id
-         AND dep.is_deleted = FALSE
-         AND dep.status NOT IN ('Completed', 'Cancelled')
-        WHERE t.project_id = $1
-          AND t.milestone_id = ANY($2::int[])
-          AND t.status NOT IN ('Completed', 'Cancelled')
-          AND COALESCE(t.is_private, FALSE) = FALSE
-          AND t.is_deleted = FALSE
-        GROUP BY t.milestone_id, t.task_id, t.task, t.status, t.deadline
-        HAVING COUNT(dep.task_id) > 0
-            OR (NULLIF(TRIM(t.deadline), '') IS NOT NULL AND t.deadline < $3)
-        ORDER BY t.milestone_id, COUNT(dep.task_id) DESC, t.deadline ASC NULLS LAST
+        WITH ranked AS (
+            SELECT t.milestone_id, t.task_id, t.task, t.status, t.deadline,
+                   COUNT(dep.task_id) AS blocked_dependents_count,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY t.milestone_id
+                       ORDER BY COUNT(dep.task_id) DESC, t.deadline ASC NULLS LAST
+                   ) AS rn
+            FROM tasks t
+            LEFT JOIN project_task_dependencies d ON d.blocked_by_task_id = t.task_id
+            LEFT JOIN tasks dep
+              ON dep.task_id = d.task_id
+             AND dep.is_deleted = FALSE
+             AND dep.status NOT IN ('Completed', 'Cancelled')
+            WHERE t.project_id = $1
+              AND t.milestone_id = ANY($2::int[])
+              AND t.status NOT IN ('Completed', 'Cancelled')
+              AND COALESCE(t.is_private, FALSE) = FALSE
+              AND t.is_deleted = FALSE
+            GROUP BY t.milestone_id, t.task_id, t.task, t.status, t.deadline
+            HAVING COUNT(dep.task_id) > 0
+                OR (
+                    CASE
+                        WHEN TRIM(COALESCE(t.deadline, '')) ~ '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])([T ]([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?([Zz]|[+-]([01]\\d|2[0-3]):?[0-5]\\d)?)?$'
+                        THEN TRIM(t.deadline)::timestamptz < $3
+                        ELSE FALSE
+                    END
+                )
+        )
+        SELECT milestone_id, task_id, task, status, deadline, blocked_dependents_count
+        FROM ranked
+        WHERE rn <= 5
+        ORDER BY milestone_id, rn ASC
         """,
-        (project_id, milestone_ids, now_iso),
+        (project_id, milestone_ids, now_utc),
     )
     grouped: dict[int, List[dict[str, Any]]] = {}
     for r in (rows or []):

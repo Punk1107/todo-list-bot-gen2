@@ -1,4 +1,4 @@
-﻿"""
+"""
 i18n -- Internationalisation Manager
 Handles TH / EN / ZH / JA / KO / ES / RU / FR / DE language switching per-user.
 Language is persisted in the database and cached in UserCache.
@@ -114,6 +114,8 @@ _CACHE: dict[str, dict] = {}
 
 
 def _load(lang: str) -> dict:
+    if not lang or lang not in SUPPORTED_LANGS:
+        lang = DEFAULT_LANG
     if lang not in _CACHE:
         if lang == "th":
             from locales.th import STRINGS
@@ -178,4 +180,5 @@ def get_flag(lang: str) -> str:
 
 
 def get_lang_name(lang: str) -> str:
-    return _load(lang).get("lang_name", lang.upper())
+    safe_lang = str(lang) if lang else DEFAULT_LANG
+    return _load(safe_lang).get("lang_name", safe_lang.upper())

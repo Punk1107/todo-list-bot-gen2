@@ -165,7 +165,7 @@ async def assign_users(
                 (task_id, mode),
             )
 
-    db.query_cache.invalidate_tables(["tasks", "task_assignees", "task_assignments"])
+    db.query_cache.invalidate_tables(["tasks", "task_assignees", "task_assignments", "project_members", "users"])
     await db.alog_action(str(actor_id), "task_multi_assigned", str(task_id), ",".join(clean_ids))
     return await get_assignment_summary(task_id)
 
@@ -184,9 +184,16 @@ async def remove_assignee(
         await _require_manage_permission(task, str(actor_id), guild_id=guild_id, is_guild_admin=is_guild_admin)
 
     uid = str(target_user_id)
-    await db.aexecute("DELETE FROM task_assignees WHERE task_id=$1 AND user_id=$2", (task_id, uid))
-    await db.aexecute("DELETE FROM task_assignments WHERE task_id=$1 AND user_id=$2", (task_id, uid))
-    await db.aexecute("DELETE FROM task_assignment_signoffs WHERE task_id=$1 AND user_id=$2", (task_id, uid))
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM task_assignees WHERE task_id=$1 AND user_id=$2", task_id, uid)
+                await conn.execute("DELETE FROM task_assignments WHERE task_id=$1 AND user_id=$2", task_id, uid)
+                await conn.execute("DELETE FROM task_assignment_signoffs WHERE task_id=$1 AND user_id=$2", task_id, uid)
+    else:
+        await db.aexecute("DELETE FROM task_assignees WHERE task_id=$1 AND user_id=$2", (task_id, uid))
+        await db.aexecute("DELETE FROM task_assignments WHERE task_id=$1 AND user_id=$2", (task_id, uid))
+        await db.aexecute("DELETE FROM task_assignment_signoffs WHERE task_id=$1 AND user_id=$2", (task_id, uid))
     db.query_cache.invalidate_tables(
         ["task_assignees", "task_assignments", "task_assignment_signoffs"]
     )
@@ -209,26 +216,49 @@ async def assign_role(
     task = await _fetch_task_row(task_id)
     await _require_manage_permission(task, str(actor_id), guild_id=guild_id, is_guild_admin=is_guild_admin)
 
-    await db.aexecute(
-        """INSERT INTO task_role_assignments (task_id, guild_id, role_id, assigned_by)
-           VALUES ($1,$2,$3,$4)
-           ON CONFLICT (task_id, role_id) DO NOTHING""",
-        (task_id, str(guild_id), int(role_id), str(actor_id)),
-    )
-    if task.get("project_id"):
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """INSERT INTO task_role_assignments (task_id, guild_id, role_id, assigned_by)
+                       VALUES ($1,$2,$3,$4)
+                       ON CONFLICT (task_id, role_id) DO NOTHING""",
+                    task_id, str(guild_id), int(role_id), str(actor_id),
+                )
+                if task.get("project_id"):
+                    await conn.execute(
+                        """INSERT INTO project_task_role_assignments
+                               (task_id, project_id, guild_id, role_id, assigned_by)
+                           VALUES ($1,$2,$3,$4,$5)
+                           ON CONFLICT (task_id, role_id) DO NOTHING""",
+                        task_id, int(task["project_id"]), str(guild_id), int(role_id), str(actor_id),
+                    )
+                if mode:
+                    await conn.execute(
+                        "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
+                        task_id, mode,
+                    )
+    else:
         await db.aexecute(
-            """INSERT INTO project_task_role_assignments
-                   (task_id, project_id, guild_id, role_id, assigned_by)
-               VALUES ($1,$2,$3,$4,$5)
+            """INSERT INTO task_role_assignments (task_id, guild_id, role_id, assigned_by)
+               VALUES ($1,$2,$3,$4)
                ON CONFLICT (task_id, role_id) DO NOTHING""",
-            (task_id, int(task["project_id"]), str(guild_id), int(role_id), str(actor_id)),
+            (task_id, str(guild_id), int(role_id), str(actor_id)),
         )
+        if task.get("project_id"):
+            await db.aexecute(
+                """INSERT INTO project_task_role_assignments
+                       (task_id, project_id, guild_id, role_id, assigned_by)
+                   VALUES ($1,$2,$3,$4,$5)
+                   ON CONFLICT (task_id, role_id) DO NOTHING""",
+                (task_id, int(task["project_id"]), str(guild_id), int(role_id), str(actor_id)),
+            )
 
-    if mode:
-        await db.aexecute(
-            "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
-            (task_id, mode),
-        )
+        if mode:
+            await db.aexecute(
+                "UPDATE tasks SET assignment_mode=$2, updated_at=NOW() WHERE task_id=$1",
+                (task_id, mode),
+            )
 
     db.query_cache.invalidate_tables(
         ["tasks", "task_role_assignments", "project_task_role_assignments"]

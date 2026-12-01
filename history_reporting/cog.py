@@ -229,44 +229,44 @@ class HistoryReportingCog(commands.Cog, name="HistoryReporting"):
         # Snooze Bottleneck Analysis
         if retro_data.top_snoozed_tasks:
             snooze_lines = [
-                f"• **{t_info['name']}** — {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
-                for t_info in retro_data.top_snoozed_tasks
+                f"• **{str(t_info['name'])[:80]}** — {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
+                for t_info in retro_data.top_snoozed_tasks[:5]
             ]
             embed.add_field(
-                name=f"⏰ {t('retro_snooze_bottlenecks', lang)} ({retro_data.snooze_count_total} total)",
-                value="\n".join(snooze_lines),
+                name=f"⏰ {t('retro_snooze_bottlenecks', lang)} ({retro_data.snooze_count_total} total)"[:256],
+                value="\n".join(snooze_lines)[:1024],
                 inline=False,
             )
         else:
             embed.add_field(
-                name=f"⏰ {t('retro_snooze_bottlenecks', lang)}",
-                value=f"*{t('retro_no_snoozes', lang)}*",
+                name=f"⏰ {t('retro_snooze_bottlenecks', lang)}"[:256],
+                value=f"*{t('retro_no_snoozes', lang)}*"[:1024],
                 inline=False,
             )
 
         # Overdue Carryovers
         if retro_data.overdue_carryover_tasks:
             carry_lines = [
-                f"• [P{t_info['priority']}] **#{t_info['task_id']}** {t_info['task']} *(due {t_info['deadline']})*"
+                f"• [P{t_info['priority']}] **#{t_info['task_id']}** {str(t_info['task'])[:80]} *(due {t_info['deadline']})*"
                 for t_info in retro_data.overdue_carryover_tasks[:5]
             ]
             if len(retro_data.overdue_carryover_tasks) > 5:
                 carry_lines.append(f"... +{len(retro_data.overdue_carryover_tasks) - 5} more")
             embed.add_field(
-                name=f"⚠️ {t('retro_overdue_carryovers', lang)} ({len(retro_data.overdue_carryover_tasks)})",
-                value="\n".join(carry_lines),
+                name=f"⚠️ {t('retro_overdue_carryovers', lang)} ({len(retro_data.overdue_carryover_tasks)})"[:256],
+                value="\n".join(carry_lines)[:1024],
                 inline=False,
             )
 
         # Category Distribution
         if retro_data.category_distribution:
             cat_lines = [
-                f"`{cname}`: {cnt}"
+                f"`{str(cname)[:40]}`: {cnt}"
                 for cname, cnt in sorted(retro_data.category_distribution.items(), key=lambda x: -x[1])[:5]
             ]
             embed.add_field(
-                name=f"🏷️ {t('retro_category_breakdown', lang)}",
-                value=" • ".join(cat_lines),
+                name=f"🏷️ {t('retro_category_breakdown', lang)}"[:256],
+                value=" • ".join(cat_lines)[:1024],
                 inline=False,
             )
 

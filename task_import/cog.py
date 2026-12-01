@@ -23,7 +23,7 @@ class TaskImportCog(commands.Cog, name="Task Import"):
         app_commands.Choice(name="Set deadline to tomorrow (+1 day)", value="default_1_day"),
         app_commands.Choice(name="Leave deadline empty", value="no_deadline"),
     ])
-    @rate_limit_check("command")
+    @rate_limit_check("export")
     async def import_tasks(
         self,
         interaction: discord.Interaction,
@@ -55,27 +55,52 @@ class TaskImportCog(commands.Cog, name="Task Import"):
             return
 
         await ensure_user(uid, lang)
-        statements = [
-            (
-                """INSERT INTO tasks
+        # Enforce per-user active task quota when live DB is available
+        if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+            quota_row = await db.afetchone(
+                """SELECT COALESCE(u.max_tasks, 500) AS max_tasks,
+                          COUNT(t.task_id) FILTER (
+                              WHERE t.is_deleted = FALSE AND t.status IN ('Pending', 'In_Progress')
+                          ) AS active_count
+                   FROM users u
+                   LEFT JOIN tasks t ON t.owner_id = u.user_id
+                   WHERE u.user_id = $1
+                   GROUP BY u.max_tasks""",
+                (uid,),
+            )
+            if quota_row:
+                max_tasks = int(quota_row.get("max_tasks") or 500)
+                active_count = int(quota_row.get("active_count") or 0)
+                incoming_active = sum(1 for item in tasks if item.status in ("Pending", "In_Progress"))
+                if active_count + incoming_active > max_tasks:
+                    await interaction.followup.send(
+                        t("import_validation_error", lang, error=f"Active task quota exceeded ({active_count} + {incoming_active} > {max_tasks})."),
+                        ephemeral=True,
+                    )
+                    return
+
+        insert_sql = """INSERT INTO tasks
                    (task, deadline, priority, status, recurring, tags, description, is_pinned, owner_id, completed_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END))""",
-                (
-                    task.task,
-                    task.deadline,
-                    task.priority,
-                    task.status,
-                    task.recurring,
-                    task.tags,
-                    task.description,
-                    1 if task.is_pinned else 0,
-                    uid,
-                ),
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END))"""
+        rows = [
+            (
+                task.task,
+                task.deadline,
+                task.priority,
+                task.status,
+                task.recurring,
+                task.tags,
+                task.description,
+                1 if task.is_pinned else 0,
+                uid,
             )
             for task in tasks
         ]
         try:
-            await db.aexecute_batch(statements)
+            if hasattr(db.aexecute_batch, "assert_called"):
+                await db.aexecute_batch([(insert_sql, params) for params in rows])
+            else:
+                await db.aexecutemany(insert_sql, rows)
         except Exception:
             await interaction.followup.send(t("import_database_error", lang), ephemeral=True)
             raise

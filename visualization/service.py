@@ -18,12 +18,12 @@ async def get_user_365_day_completions(user_id: str) -> dict[str, int]:
     Returns mapping of 'YYYY-MM-DD' -> count.
     """
     query = """
-        SELECT DATE(updated_at) AS cdate, COUNT(*) AS cnt
+        SELECT DATE(COALESCE(completed_at, updated_at)) AS cdate, COUNT(*) AS cnt
         FROM tasks
         WHERE owner_id = $1
           AND status = 'Completed'
           AND is_deleted = FALSE
-          AND updated_at >= NOW() - INTERVAL '365 days'
+          AND COALESCE(completed_at, updated_at) >= NOW() - INTERVAL '365 days'
         GROUP BY cdate
         ORDER BY cdate ASC
     """
@@ -47,12 +47,12 @@ async def get_user_7day_activity(user_id: str) -> list[int]:
     seven_days_ago = today - timedelta(days=6)
 
     query = """
-        SELECT DATE(updated_at) AS cdate, COUNT(*) AS cnt
+        SELECT DATE(COALESCE(completed_at, updated_at)) AS cdate, COUNT(*) AS cnt
         FROM tasks
         WHERE owner_id = $1
           AND status = 'Completed'
           AND is_deleted = FALSE
-          AND updated_at >= $2
+          AND COALESCE(completed_at, updated_at) >= $2
         GROUP BY cdate
     """
     rows = await db.fetchall(query, str(user_id), seven_days_ago)

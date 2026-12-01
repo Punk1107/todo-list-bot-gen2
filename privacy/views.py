@@ -49,6 +49,15 @@ class ConfirmGdprModal(ui.Modal):
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        import logging
+        logging.getLogger(__name__).error("ConfirmGdprModal error: %s", error, exc_info=True)
+        msg = t("err_generic", self.lang)
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+
 
 class PrivacyDeleteView(ui.View):
     """Interactive impact confirmation view with Delete & Cancel buttons."""
@@ -88,4 +97,5 @@ class PrivacyDeleteView(ui.View):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
+        self.stop()
         await interaction.response.edit_message(content=t("privacy_cancelled", self.lang), embed=None, view=None)

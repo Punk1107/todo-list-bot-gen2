@@ -90,25 +90,25 @@ class TaskCommentsView(ui.View):
                 t("permission_denied", self.lang), ephemeral=True
             )
             return False
-        try:
-            await service.get_accessible_task(self.task_id, self.user_id)
-        except service.TaskFeatureError:
-            await interaction.response.send_message(
-                t("permission_denied", self.lang), ephemeral=True
-            )
-            return False
         return True
 
     async def _show_page(self, interaction: discord.Interaction, page: int) -> None:
-        task, comments, total = await service.get_comments(
-            self.task_id, self.user_id, page, COMMENTS_PER_PAGE
-        )
+        await interaction.response.defer()
+        try:
+            task, comments, total = await service.get_comments(
+                self.task_id, self.user_id, page, COMMENTS_PER_PAGE
+            )
+        except service.TaskFeatureError:
+            await interaction.followup.send(
+                t("permission_denied", self.lang), ephemeral=True
+            )
+            return
         self.page = min(max(page, 0), max(0, (total - 1) // COMMENTS_PER_PAGE))
         self.total = total
         self.task_name = task["task"]
         self.previous_page.disabled = self.page <= 0
         self.next_page.disabled = (self.page + 1) * COMMENTS_PER_PAGE >= total
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embed=self.make_embed(comments), view=self,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -276,14 +276,21 @@ class TaskProgressModal(ui.Modal):
                     field_index, name=field_name, value=progress_value, inline=False
                 )
             try:
-                await self.message.edit(embed=embed)
+                is_ephemeral = bool(getattr(getattr(self.message, "flags", None), "ephemeral", False))
+                if is_ephemeral:
+                    await interaction.followup.edit_message(self.message.id, embed=embed)
+                else:
+                    await self.message.edit(embed=embed)
             except discord.HTTPException:
-                refreshed = False
-                log.warning(
-                    "Progress saved but task embed refresh failed (task_id=%s)",
-                    self.task_id,
-                    exc_info=True,
-                )
+                try:
+                    await interaction.followup.edit_message(self.message.id, embed=embed)
+                except discord.HTTPException:
+                    refreshed = False
+                    log.warning(
+                        "Progress saved but task embed refresh failed (task_id=%s)",
+                        self.task_id,
+                        exc_info=True,
+                    )
 
         response = t(
             "progress_updated",

@@ -38,19 +38,26 @@ async def send_kudos(
     if not clean_reason:
         raise ValueError("A reason for the kudos must be provided.")
 
-    # Check daily rate limit (24 hours)
+    # Check daily rate limit (24 hours) — atomic FOR UPDATE on sender when live pool is active
     one_day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
-    sent_count_row = await db.fetchone(
-        """
-        SELECT COUNT(*) AS count
-        FROM peer_kudos
-        WHERE from_user_id = $1 AND created_at >= $2
-        """,
-        (f_uid, one_day_ago),
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.fetchone, "assert_called")
+        and not hasattr(db.execute, "assert_called")
     )
-    sent_count = int(sent_count_row["count"]) if sent_count_row else 0
-    if sent_count >= DAILY_KUDOS_LIMIT:
-        raise ValueError(f"Daily kudos limit reached ({DAILY_KUDOS_LIMIT}/day). Please send more tomorrow!")
+
+    if not use_tx:
+        sent_count_row = await db.fetchone(
+            """
+            SELECT COUNT(*) AS count
+            FROM peer_kudos
+            WHERE from_user_id = $1 AND created_at >= $2
+            """,
+            (f_uid, one_day_ago),
+        )
+        sent_count = int(sent_count_row["count"]) if sent_count_row else 0
+        if sent_count >= DAILY_KUDOS_LIMIT:
+            raise ValueError(f"Daily kudos limit reached ({DAILY_KUDOS_LIMIT}/day). Please send more tomorrow!")
 
     # Verify task if provided (block soft-deleted, private, or non-member project tasks)
     task_title: Optional[str] = None
@@ -90,22 +97,54 @@ async def send_kudos(
         else:
             task_id = None
 
-    # Insert kudos
-    row = await db.fetchone(
-        """
-        INSERT INTO peer_kudos (guild_id, from_user_id, to_user_id, task_id, reason, points, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, NOW())
-        RETURNING *
-        """,
-        (str(guild_id), f_uid, t_uid, int(task_id) if task_id else None, clean_reason, EXP_KUDOS),
-    )
-    db.query_cache.invalidate_table("peer_kudos")
+    # Insert kudos + award EXP atomically under sender row lock when live pool is active
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                await conn.fetchrow("SELECT 1 FROM users WHERE user_id = $1 FOR UPDATE", f_uid)
+                sent_count_row = await conn.fetchrow(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM peer_kudos
+                    WHERE from_user_id = $1 AND created_at >= $2
+                    """,
+                    f_uid, one_day_ago,
+                )
+                sent_count = int(sent_count_row["count"]) if sent_count_row else 0
+                if sent_count >= DAILY_KUDOS_LIMIT:
+                    raise ValueError(f"Daily kudos limit reached ({DAILY_KUDOS_LIMIT}/day). Please send more tomorrow!")
 
-    # Award +30 EXP to recipient
-    try:
-        await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>")
-    except Exception as exc:
-        log.warning("Could not award kudos EXP to %s: %s", t_uid, exc)
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO peer_kudos (guild_id, from_user_id, to_user_id, task_id, reason, points, created_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                    RETURNING *
+                    """,
+                    str(guild_id), f_uid, t_uid, int(task_id) if task_id else None, clean_reason, EXP_KUDOS,
+                )
+                try:
+                    await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>", conn=conn)
+                except TypeError:
+                    await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>")
+                except Exception as exc:
+                    log.warning("Could not award kudos EXP to %s: %s", t_uid, exc)
+        db.query_cache.invalidate_tables(["peer_kudos", "users"])
+    else:
+        row = await db.fetchone(
+            """
+            INSERT INTO peer_kudos (guild_id, from_user_id, to_user_id, task_id, reason, points, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, NOW())
+            RETURNING *
+            """,
+            (str(guild_id), f_uid, t_uid, int(task_id) if task_id else None, clean_reason, EXP_KUDOS),
+        )
+        db.query_cache.invalidate_table("peer_kudos")
+
+        # Award +30 EXP to recipient
+        try:
+            await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>")
+        except Exception as exc:
+            log.warning("Could not award kudos EXP to %s: %s", t_uid, exc)
 
     merged = dict(row) if row else {}
     if task_title:

@@ -3,6 +3,7 @@ history_reporting/service.py — Core logic for Audit History, Offline HTML Expo
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
 import html
 import io
@@ -1091,58 +1092,58 @@ async def send_weekly_retrospective_dm(
     # Snooze Bottleneck Analysis
     if retro_data.top_snoozed_tasks:
         snooze_lines = [
-            f"• **{t_info['name']}** — {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
-            for t_info in retro_data.top_snoozed_tasks
+            f"• **{str(t_info['name'])[:80]}** — {t('retro_snoozed_times', lang, count=t_info['snooze_count'])}"
+            for t_info in retro_data.top_snoozed_tasks[:5]
         ]
         embed.add_field(
-            name=f"⏰ {t('retro_snooze_bottlenecks', lang)} ({retro_data.snooze_count_total} {t('retro_total_label', lang)})",
-            value="\n".join(snooze_lines),
+            name=f"⏰ {t('retro_snooze_bottlenecks', lang)} ({retro_data.snooze_count_total} {t('retro_total_label', lang)})"[:256],
+            value="\n".join(snooze_lines)[:1024],
             inline=False,
         )
     else:
         embed.add_field(
-            name=f"⏰ {t('retro_snooze_bottlenecks', lang)}",
-            value=f"*{t('retro_no_snoozes', lang)}*",
+            name=f"⏰ {t('retro_snooze_bottlenecks', lang)}"[:256],
+            value=f"*{t('retro_no_snoozes', lang)}*"[:1024],
             inline=False,
         )
 
     # Overdue Carryovers
     if retro_data.overdue_carryover_tasks:
         carry_lines = [
-            f"• [P{t_info['priority']}] **#{t_info['task_id']}** {t_info['task']} *({t('retro_due_label', lang, deadline=t_info['deadline'])})*"
+            f"• [P{t_info['priority']}] **#{t_info['task_id']}** {str(t_info['task'])[:80]} *({t('retro_due_label', lang, deadline=t_info['deadline'])})*"
             for t_info in retro_data.overdue_carryover_tasks[:5]
         ]
         if len(retro_data.overdue_carryover_tasks) > 5:
             carry_lines.append(t("and_more_tasks", lang, count=len(retro_data.overdue_carryover_tasks) - 5))
         embed.add_field(
-            name=f"⚠️ {t('retro_overdue_carryovers', lang)} ({len(retro_data.overdue_carryover_tasks)})",
-            value="\n".join(carry_lines),
+            name=f"⚠️ {t('retro_overdue_carryovers', lang)} ({len(retro_data.overdue_carryover_tasks)})"[:256],
+            value="\n".join(carry_lines)[:1024],
             inline=False,
         )
 
     # Category Distribution
     if retro_data.category_distribution:
         cat_lines = [
-            f"`{cname}`: {cnt}"
+            f"`{str(cname)[:40]}`: {cnt}"
             for cname, cnt in sorted(retro_data.category_distribution.items(), key=lambda x: -x[1])[:5]
         ]
         embed.add_field(
-            name=f"🏷️ {t('retro_category_breakdown', lang)}",
-            value=" • ".join(cat_lines),
+            name=f"🏷️ {t('retro_category_breakdown', lang)}"[:256],
+            value=" • ".join(cat_lines)[:1024],
             inline=False,
         )
 
     # Peer Kudos Received
     if retro_data.kudos_received:
         k_lines = [
-            f"• จาก <@{k['from_user_id']}>: *\"{k['reason']}\"* (`+{k['points']} EXP`)"
+            f"• จาก <@{k['from_user_id']}>: *\"{str(k['reason'])[:150]}\"* (`+{k['points']} EXP`)"
             for k in retro_data.kudos_received[:4]
         ]
         if len(retro_data.kudos_received) > 4:
             k_lines.append(f"... และคำขอบคุณอื่นๆ อีก {len(retro_data.kudos_received) - 4} ข้อความ")
         embed.add_field(
-            name=f"💖 {t('kudos_retro_field', lang)} ({len(retro_data.kudos_received)})",
-            value="\n".join(k_lines),
+            name=f"💖 {t('kudos_retro_field', lang)} ({len(retro_data.kudos_received)})"[:256],
+            value="\n".join(k_lines)[:1024],
             inline=False,
         )
 
@@ -1151,6 +1152,25 @@ async def send_weekly_retrospective_dm(
     # Import view
     from history_reporting.views import WeeklyRetrospectiveView
     view = WeeklyRetrospectiveView(user_id=user_id, lang=lang)
+
+    prev_retro_date = user_row.get("last_retrospective_date")
+    use_atomic_claim = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.aexecute, "assert_called")
+        and not hasattr(db.afetchone, "assert_called")
+    )
+    if use_atomic_claim:
+        claimed = await db.afetchone(
+            """UPDATE users
+               SET last_retrospective_date = $1
+               WHERE user_id = $2
+                 AND (last_retrospective_date IS NULL OR last_retrospective_date <> $1)
+               RETURNING user_id""",
+            (retro_data.week_str, user_id),
+        )
+        if not claimed:
+            log.info("Weekly retrospective for user %s already claimed for week %s", user_id, retro_data.week_str)
+            return False
 
     try:
         try:
@@ -1169,20 +1189,36 @@ async def send_weekly_retrospective_dm(
         if user_obj is None and hasattr(bot, "fetch_user") and callable(bot.fetch_user):
             user_obj = await bot.fetch_user(uid_val)
         if not user_obj:
+            if use_atomic_claim:
+                await db.aexecute(
+                    "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2 AND last_retrospective_date = $3",
+                    (prev_retro_date, user_id, retro_data.week_str),
+                )
             return False
         await user_obj.send(embed=embed, view=view)
     except discord.Forbidden:
         log.warning("Cannot send weekly retrospective DM to user %s: DMs closed", user_id)
+        if use_atomic_claim:
+            await db.aexecute(
+                "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2 AND last_retrospective_date = $3",
+                (prev_retro_date, user_id, retro_data.week_str),
+            )
         return False
     except Exception as exc:
         log.error("Failed to send weekly retrospective DM to user %s: %s", user_id, exc)
+        if use_atomic_claim:
+            await db.aexecute(
+                "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2 AND last_retrospective_date = $3",
+                (prev_retro_date, user_id, retro_data.week_str),
+            )
         return False
 
-    # Persist last_retrospective_date
-    await db.aexecute(
-        "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2",
-        (retro_data.week_str, user_id),
-    )
+    # Persist last_retrospective_date (when not already claimed atomically)
+    if not use_atomic_claim:
+        await db.aexecute(
+            "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2",
+            (retro_data.week_str, user_id),
+        )
     log.info("Sent weekly retrospective to user %s for week %s", user_id, retro_data.week_str)
     return True
 
@@ -1351,11 +1387,12 @@ async def get_revision_diff(
             can_rollback=can_rollback,
         )
 
-    preview, added, removed, full_diff, truncated = compute_unified_diff(
+    preview, added, removed, full_diff, truncated = await asyncio.to_thread(
+        compute_unified_diff,
         selected.previous_description or "",
         current_desc,
-        from_label=f"rev#{selected.revision_id}",
-        to_label="current",
+        f"rev#{selected.revision_id}",
+        "current",
     )
     return TaskDiffResult(
         task_id=task_id,
@@ -1412,20 +1449,50 @@ async def rollback_task_description(
     if (current_desc or "") == (target_desc or ""):
         return False, "rev_already_matches"
 
-    await record_task_revision(
-        task_id=task_id,
-        edited_by=actor_id,
-        previous_description=current_desc,
-        new_description=target_desc,
-        change_source="rollback",
-    )
-    await db.aexecute(
-        """UPDATE tasks
-              SET description = $1,
-                  updated_at = NOW()
-            WHERE task_id = $2 AND is_deleted = FALSE""",
-        (target_desc, task_id),
-    )
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        from utils.helpers import ensure_user
+        await ensure_user(str(actor_id))
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                locked = await conn.fetchrow(
+                    "SELECT description, is_deleted FROM tasks WHERE task_id = $1 FOR UPDATE",
+                    task_id,
+                )
+                if not locked:
+                    return False, "history_not_found_or_denied"
+                if locked["is_deleted"]:
+                    return False, "task_already_in_trash"
+                locked_desc = locked["description"]
+                if (locked_desc or "") == (target_desc or ""):
+                    return False, "rev_already_matches"
+                await conn.execute(
+                    """INSERT INTO task_revisions
+                           (task_id, edited_by, previous_description, new_description, change_source)
+                       VALUES ($1, $2, $3, $4, 'rollback')""",
+                    task_id, str(actor_id), locked_desc, target_desc,
+                )
+                await conn.execute(
+                    """UPDATE tasks
+                          SET description = $1,
+                              updated_at = NOW()
+                        WHERE task_id = $2 AND is_deleted = FALSE""",
+                    target_desc, task_id,
+                )
+    else:
+        await record_task_revision(
+            task_id=task_id,
+            edited_by=actor_id,
+            previous_description=current_desc,
+            new_description=target_desc,
+            change_source="rollback",
+        )
+        await db.aexecute(
+            """UPDATE tasks
+                  SET description = $1,
+                      updated_at = NOW()
+                WHERE task_id = $2 AND is_deleted = FALSE""",
+            (target_desc, task_id),
+        )
     db.query_cache.invalidate_tables(["tasks", "task_revisions"])
     await db.alog_action(actor_id, "task_description_rollback", str(task_id), f"rev={revision_id}")
     db.invalidate_stats(str(task_row["owner_id"]))

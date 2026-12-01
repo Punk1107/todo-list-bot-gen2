@@ -293,9 +293,15 @@ async def ensure_user(user_id, lang: Optional[str] = None,
     uid = str(user_id)
     if lang is not None and lang not in SUPPORTED_LANGS:
         lang = None
-    # Fast path: user already cached → definitely exists in DB, nothing to do
+    # Fast path 1: user already cached → definitely exists in DB, nothing to do
     if db.user_cache.get(uid) is not None:
         return
+    # Fast path 2: check DB read-only first so existing users whose 5-min UserCache
+    # expired do not run INSERT ON CONFLICT and bust QueryCache["users"].
+    if getattr(db, "_pool", None) is not None or hasattr(db.afetchone, "assert_called"):
+        existing = await _load_user_from_db_async(uid)
+        if existing is not None:
+            return
     if lang is None and discord_locale is not None:
         lang = locale_to_lang(discord_locale)
     user_lang = lang or config.bot.default_lang

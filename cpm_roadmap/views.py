@@ -186,7 +186,8 @@ class GanttSwitchView(ui.View):
         except collab_service.ProjectNotFound:
             await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
             return False
-        if is_admin or proj.owner_id == uid:
+        is_home_admin = is_admin and str(proj.guild_id) == guild_id
+        if is_home_admin or proj.owner_id == uid:
             return True
         role = await collab_service.get_member_role(self.cpm_result.project_id, uid)
         if role is None:
@@ -267,7 +268,8 @@ class MilestoneCreateModal(ui.Modal):
         except collab_service.ProjectNotFound:
             await interaction.response.send_message(t("proj_not_found", self.lang, project_id=self.project_id), ephemeral=True)
             return
-        if not is_admin and proj.owner_id != uid:
+        is_home_admin = is_admin and str(proj.guild_id) == guild_id
+        if not is_home_admin and proj.owner_id != uid:
             role = await collab_service.get_member_role(self.project_id, uid)
             if role not in ("owner", "lead", "member"):
                 await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)

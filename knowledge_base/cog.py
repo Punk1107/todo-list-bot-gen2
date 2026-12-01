@@ -148,6 +148,10 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
         except (doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
             return
+        except Exception as exc:
+            log.error("doc_create error: %s", exc, exc_info=True)
+            await interaction.followup.send(t("err_db", lang), ephemeral=True)
+            return
 
         viewer = DocViewerView(doc=created, guild_id=gid, user_id=uid, lang=lang)
         await interaction.followup.send(
@@ -278,6 +282,10 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             )
         except (doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
+            return
+        except Exception as exc:
+            log.error("doc_create error: %s", exc, exc_info=True)
+            await interaction.followup.send(t("err_db", lang), ephemeral=True)
             return
 
         view = DocListView(docs=docs, guild_id=gid, lang=lang, query=query, project_id=project_id)

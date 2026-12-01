@@ -320,8 +320,10 @@ async def test_saved_filter_due_within_days_typed_comparison():
             limit=10,
         )
         sql = mock_afetchall.call_args[0][0]
-        assert "t.deadline ~ '^\\d{4}-\\d{2}-\\d{2}'" in sql
-        assert "t.deadline::timestamptz <= (NOW() + INTERVAL '7 days')" in sql
+        params = mock_afetchall.call_args[0][1]
+        assert "::timestamptz <=" in sql
+        assert "~ '^\\d{4}-" in sql
+        assert any(isinstance(p, datetime) for p in params)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

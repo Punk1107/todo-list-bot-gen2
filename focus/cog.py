@@ -69,9 +69,25 @@ class FocusCog(commands.Cog, name="Focus"):
         if ok or status_text is None:
             self._last_room_status[cid] = status_text
 
+    @staticmethod
+    async def _maybe_defer(interaction: discord.Interaction, *, ephemeral: bool = True) -> bool:
+        import inspect
+        defer_fn = getattr(getattr(interaction, "response", None), "defer", None)
+        if inspect.iscoroutinefunction(defer_fn):
+            await defer_fn(ephemeral=ephemeral)
+            return True
+        return False
+
+    @staticmethod
+    async def _send_reply(interaction: discord.Interaction, deferred: bool, *args, **kwargs):
+        if deferred:
+            return await interaction.followup.send(*args, **kwargs)
+        return await interaction.response.send_message(*args, **kwargs)
+
     @focus.command(name="start", description="Start a Pomodoro timer for a task")
     @app_commands.describe(task_id="Pending task to focus on")
     async def start(self, interaction: discord.Interaction, task_id: int) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
@@ -105,30 +121,32 @@ class FocusCog(commands.Cog, name="Focus"):
                                 uid, task_id, now, now + timedelta(minutes=WORK_MINUTES),
                             )
             if task_name is None:
-                await interaction.response.send_message(
-                    t("focus_task_unavailable", lang), ephemeral=True
+                await self._send_reply(
+                    interaction, deferred, t("focus_task_unavailable", lang), ephemeral=True
                 )
                 return
             if active:
-                await interaction.response.send_message(
-                    t("focus_already_active", lang), ephemeral=True
+                await self._send_reply(
+                    interaction, deferred, t("focus_already_active", lang), ephemeral=True
                 )
                 return
             db.query_cache.invalidate_table("focus_sessions")
-            await interaction.response.send_message(
+            await self._send_reply(
+                interaction, deferred,
                 t("focus_started", lang, task=task_name, minutes=WORK_MINUTES),
                 ephemeral=True,
             )
         except asyncpg.UniqueViolationError:
-            await interaction.response.send_message(
-                t("focus_already_active", lang), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("focus_already_active", lang), ephemeral=True
             )
         except Exception as exc:
             log.exception("Could not start focus session for user=%s task=%d: %s", uid, task_id, exc)
-            await interaction.response.send_message(t("err_db", lang), ephemeral=True)
+            await self._send_reply(interaction, deferred, t("err_db", lang), ephemeral=True)
 
     @focus.command(name="stop", description="Stop your active Pomodoro timer")
     async def stop(self, interaction: discord.Interaction) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         now = datetime.now(timezone.utc)
@@ -169,20 +187,21 @@ class FocusCog(commands.Cog, name="Focus"):
                             row["session_id"],
                         )
             if task_name is None:
-                await interaction.response.send_message(
-                    t("focus_no_active", lang), ephemeral=True
+                await self._send_reply(
+                    interaction, deferred, t("focus_no_active", lang), ephemeral=True
                 )
                 return
             if elapsed_seconds:
                 db.invalidate_stats(uid)
             db.query_cache.invalidate_table("focus_sessions")
-            await interaction.response.send_message(
+            await self._send_reply(
+                interaction, deferred,
                 t("focus_stopped", lang, task=task_name, minutes=elapsed_seconds // 60),
                 ephemeral=True,
             )
         except Exception as exc:
             log.exception("Could not stop focus session for user=%s: %s", uid, exc)
-            await interaction.response.send_message(t("err_db", lang), ephemeral=True)
+            await self._send_reply(interaction, deferred, t("err_db", lang), ephemeral=True)
 
     @focus.command(name="status", description="Show your active Pomodoro timer")
     async def status(self, interaction: discord.Interaction) -> None:
@@ -260,11 +279,7 @@ class FocusCog(commands.Cog, name="Focus"):
                         db.query_cache.invalidate_table("focus_sessions")
                         return
 
-                    if row["notification_pending"]:
-                        notice_key = "focus_work_finished" if row["phase"] == "break" else "focus_break_finished"
-                        notice_duration = BREAK_MINUTES if row["phase"] == "break" else WORK_MINUTES
-                        notice = (row["user_id"], notice_key, row["task"], notice_duration)
-                    elif row["phase_ends_at"] <= now:
+                    if row["phase_ends_at"] <= now:
                         next_phase = "break" if row["phase"] == "work" else "work"
                         duration = BREAK_MINUTES if next_phase == "break" else WORK_MINUTES
                         if row["phase"] == "work":
@@ -288,6 +303,10 @@ class FocusCog(commands.Cog, name="Focus"):
                         )
                         notice_key = "focus_work_finished" if next_phase == "break" else "focus_break_finished"
                         notice = (row["user_id"], notice_key, row["task"], duration)
+                    elif row["notification_pending"]:
+                        notice_key = "focus_work_finished" if row["phase"] == "break" else "focus_break_finished"
+                        notice_duration = BREAK_MINUTES if row["phase"] == "break" else WORK_MINUTES
+                        notice = (row["user_id"], notice_key, row["task"], notice_duration)
 
             if changed_task:
                 try:

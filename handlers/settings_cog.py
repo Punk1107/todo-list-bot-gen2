@@ -103,9 +103,12 @@ class AddCategoryModal(discord.ui.Modal):
             await interaction.response.send_message(t("err_db", lang), ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        log.error("AddCategoryModal error: %s", error)
+        log.error("AddCategoryModal error: %s", error, exc_info=True)
         lang = await get_user_lang(interaction.user.id)
-        await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
+        if interaction.response.is_done():
+            await interaction.followup.send(t("err_generic", lang), ephemeral=True)
+        else:
+            await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -211,6 +214,7 @@ class ThemeSelectView(discord.ui.View):
         embed = build_theme_preview_embed(self.selected_theme, self.lang)
         th_name = THEMES[self.selected_theme].name if self.selected_theme in THEMES else self.selected_theme
         success_msg = t("theme_updated_success", self.lang, theme=th_name)
+        self.stop()
         await interaction.response.edit_message(
             content=f"✅ {success_msg}",
             embed=embed,
@@ -340,6 +344,7 @@ class CustomThemeBuilderView(discord.ui.View):
                 emoji_set=emojis,
                 activate=True,
             )
+        self.stop()
         await interaction.response.edit_message(
             content=f"✅ {t('theme_custom_saved', self.lang, name=palette.name)}",
             embed=self.make_preview_embed(),
@@ -742,8 +747,8 @@ class SettingsCog(commands.Cog, name="Settings"):
             lines.append(t("theme_custom_empty", lang))
 
         embed = discord.Embed(
-            title=t("theme_list_title", lang),
-            description="\n".join(lines),
+            title=t("theme_list_title", lang)[:256],
+            description="\n".join(lines)[:4096],
             color=palette.primary_int,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -841,10 +846,11 @@ class SettingsCog(commands.Cog, name="Settings"):
                LEFT JOIN tasks t ON t.category_id = c.category_id AND t.owner_id = $1 AND t.status != 'Cancelled' AND t.is_deleted = FALSE
                WHERE c.owner_id = $1 OR c.owner_id = 'system'
                GROUP BY c.category_id, c.name, c.emoji, c.owner_id
-               ORDER BY c.owner_id DESC, c.name ASC""",
+               ORDER BY c.owner_id DESC, c.name ASC
+               LIMIT 50""",
             (uid,),
         )
-        embed = discord.Embed(title=t("cat_list_title", lang), color=0x5865F2)
+        embed = discord.Embed(title=t("cat_list_title", lang)[:256], color=0x5865F2)
         if not cats:
             embed.description = t("cat_empty", lang)
         else:
@@ -853,22 +859,33 @@ class SettingsCog(commands.Cog, name="Settings"):
             for row in cats:
                 tc = row["task_count"]
                 count_str = f"• *{t('cat_task_count', lang, count=tc)}*"
-                line = f"{row['emoji']} **{row['name']}**  `#{row['category_id']}`  {count_str}"
+                line = f"{row['emoji']} **{str(row['name'])[:60]}**  `#{row['category_id']}`  {count_str}"
                 if row["owner_id"] == "system":
                     default_lines.append(line)
                 else:
                     custom_lines.append(line)
 
+            def _join_clamped(items: list[str], cap: int = 1000) -> str:
+                out: list[str] = []
+                total = 0
+                for idx_i, ln in enumerate(items):
+                    if total + len(ln) + 25 > cap:
+                        out.append(f"… +{len(items) - idx_i} more")
+                        break
+                    out.append(ln)
+                    total += len(ln) + 1
+                return "\n".join(out)[:1024]
+
             if default_lines:
                 embed.add_field(
-                    name=t("cat_section_default", lang),
-                    value="\n".join(default_lines),
+                    name=t("cat_section_default", lang)[:256],
+                    value=_join_clamped(default_lines),
                     inline=False,
                 )
             if custom_lines:
                 embed.add_field(
-                    name=t("cat_section_custom", lang),
-                    value="\n".join(custom_lines),
+                    name=t("cat_section_custom", lang)[:256],
+                    value=_join_clamped(custom_lines),
                     inline=False,
                 )
             elif not default_lines:
