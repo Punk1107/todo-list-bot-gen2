@@ -67,7 +67,8 @@ async def archive_completed_tasks(
             if r.get("column_name")
             and str(r["column_name"]) not in ("search_vector", "archived_at", "archived_metadata")
         ]
-        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=safe_days)
+        # Task timestamps are PostgreSQL TIMESTAMP values stored as UTC.
+        cutoff_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=safe_days)
         async with db.acquire(timeout=10.0) as conn:
             async with conn.transaction():
                 # Lock candidates inside the transaction; archive leaf subtasks before parents so

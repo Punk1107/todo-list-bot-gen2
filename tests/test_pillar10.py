@@ -237,6 +237,40 @@ async def test_janitor_cycle_archives_purges_and_compacts():
         assert report.compacted_audit_logs == 15
 
 
+@pytest.mark.asyncio
+async def test_janitor_uses_naive_utc_cutoff_for_task_timestamps():
+    class _AsyncContext:
+        def __init__(self, value):
+            self.value = value
+
+        async def __aenter__(self):
+            return self.value
+
+        async def __aexit__(self, *_args):
+            return False
+
+    async def fake_fetchall(_sql):
+        return []
+
+    async def fake_execute(*_args):
+        return None
+
+    conn = SimpleNamespace(
+        transaction=lambda: _AsyncContext(None),
+        fetch=AsyncMock(return_value=[]),
+    )
+    with (
+        patch.object(db, "_pool", object()),
+        patch.object(db, "afetchall", new=fake_fetchall),
+        patch.object(db, "aexecute", new=fake_execute),
+        patch.object(db, "acquire", new=lambda **_kwargs: _AsyncContext(conn)),
+    ):
+        assert await janitor_mod.archive_completed_tasks(days=90) == 0
+
+    cutoff = conn.fetch.await_args.args[1]
+    assert cutoff.tzinfo is None
+
+
 # ── Feature 42: GDPR Right to be Forgotten ─────────────────────────────────────
 
 @pytest.mark.asyncio
