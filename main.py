@@ -107,6 +107,8 @@ class TodoBot(commands.Bot):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._webserver_runner = None  # hold reference for graceful shutdown
+        self._bg_tasks: set[asyncio.Task] = set()
+        self._close_event: Optional[asyncio.Event] = None
 
     async def setup_hook(self) -> None:  # noqa: D102
         # Load cogs here so they are registered before sync
@@ -205,78 +207,92 @@ class TodoBot(commands.Bot):
     async def close(self) -> None:
         """Graceful shutdown: stop Realtime/monitoring, close bot, close HTTP clients, flush DB."""
         if getattr(self, "_is_closing", False):
+            close_ev = getattr(self, "_close_event", None)
+            if close_ev is not None:
+                await close_ev.wait()
             return
         self._is_closing = True
+        close_ev = asyncio.Event()
+        self._close_event = close_ev
 
-        # 1. Closing the bot unloads cogs and cancels their loops before external clients and DB.
-        await super().close()
-
-        # 2. Stop Supabase Realtime WebSocket + pending dashboard tracker tasks
         try:
-            from realtime.service import stop_realtime
-            await stop_realtime()
-        except Exception as exc:
-            log.warning("Realtime shutdown error: %s", exc)
+            # 1. Closing the bot unloads cogs and cancels their loops before external clients and DB.
+            await super().close()
 
-        # 3. Stop & await monitoring background tasks
-        if config.monitoring.enabled:
+            # 2. Stop Supabase Realtime WebSocket + pending dashboard tracker tasks
             try:
-                from monitoring.error_tracker import error_tracker
-                from monitoring.health_monitor import health_monitor
-                bg_tasks = []
-                for svc in (error_tracker, health_monitor, self._alert_dispatcher):
-                    if svc is None:
-                        continue
-                    svc.stop()
-                    t_ref = getattr(svc, "_task", None)
-                    if t_ref and not t_ref.done():
-                        bg_tasks.append(t_ref)
-                if bg_tasks:
-                    await asyncio.gather(*bg_tasks, return_exceptions=True)
+                from realtime.service import stop_realtime
+                await stop_realtime()
             except Exception as exc:
-                log.warning("Monitoring shutdown error: %s", exc)
+                log.warning("Realtime shutdown error: %s", exc)
 
-        # Cancel any tracked fire-and-forget tasks on bot
-        pending_bg = list(getattr(self, "_bg_tasks", ()))
-        for t_ref in pending_bg:
-            if not t_ref.done():
+            # 3. Stop & await monitoring background tasks
+            if config.monitoring.enabled:
+                try:
+                    from monitoring.error_tracker import error_tracker
+                    from monitoring.health_monitor import health_monitor
+                    bg_tasks = []
+                    for svc in (error_tracker, health_monitor, self._alert_dispatcher):
+                        if svc is None:
+                            continue
+                        svc.stop()
+                        t_ref = getattr(svc, "_task", None)
+                        if t_ref and not t_ref.done():
+                            bg_tasks.append(t_ref)
+                    if bg_tasks:
+                        await asyncio.gather(*bg_tasks, return_exceptions=True)
+                except Exception as exc:
+                    log.warning("Monitoring shutdown error: %s", exc)
+
+            # Cancel any tracked fire-and-forget tasks on bot (excluding current task)
+            curr_task = asyncio.current_task()
+            pending_bg = [
+                t_ref for t_ref in list(getattr(self, "_bg_tasks", ()))
+                if t_ref is not curr_task and not t_ref.done()
+            ]
+            for t_ref in pending_bg:
                 t_ref.cancel()
-        if pending_bg:
-            await asyncio.gather(*pending_bg, return_exceptions=True)
+            if pending_bg:
+                await asyncio.gather(*pending_bg, return_exceptions=True)
 
-        # 4. Close Supabase Storage aiohttp session
-        try:
-            from storage import service as storage_svc
-            await storage_svc.close_client()
-        except Exception as exc:
-            log.warning("Storage shutdown error: %s", exc)
+            # 4. Close Supabase Storage aiohttp session
+            try:
+                from storage import service as storage_svc
+                await storage_svc.close_client()
+            except Exception as exc:
+                log.warning("Storage shutdown error: %s", exc)
 
-        # 5. Close AnalyticsClient aiohttp session
-        try:
-            from analytics import cog as analytics_cog
-            await analytics_cog.close_client()
-        except Exception as exc:
-            log.warning("Analytics shutdown error: %s", exc)
+            # 5. Close AnalyticsClient aiohttp session
+            try:
+                from analytics import cog as analytics_cog
+                await analytics_cog.close_client()
+            except Exception as exc:
+                log.warning("Analytics shutdown error: %s", exc)
 
-        if self._webserver_runner:
-            await self._webserver_runner.cleanup()
-            log.info("Webserver stopped")
+            if self._webserver_runner:
+                try:
+                    await self._webserver_runner.cleanup()
+                    log.info("Webserver stopped")
+                except Exception as exc:
+                    log.warning("Webserver shutdown error: %s", exc)
 
-        from core.database import db
-        log.info("Flushing BulkWriter before shutdown...")
-        await db.close()
+            from core.database import db
+            log.info("Flushing BulkWriter before shutdown...")
+            await db.close()
 
-        # Stop async log QueueListener cleanly after final log flush
-        try:
-            from monitoring.logger_setup import stop_logging
-            stop_logging()
-        except Exception:
-            pass
-        try:
-            from monitoring.commands_log import commands_logger
-            commands_logger.close()
-        except Exception:
-            pass
+            # Stop async log QueueListener cleanly after final log flush
+            try:
+                from monitoring.logger_setup import stop_logging
+                stop_logging()
+            except Exception:
+                pass
+            try:
+                from monitoring.commands_log import commands_logger
+                commands_logger.close()
+            except Exception:
+                pass
+        finally:
+            close_ev.set()
 
 
 bot = TodoBot(
@@ -308,22 +324,38 @@ async def on_ready() -> None:
     log.info("  uvloop   : %s", "✓ active" if _UVLOOP else "✗ not available")
     log.info("━" * 60)
 
-    # ── Load guild-specific monitoring settings from Supabase ─────────────────
-    # If any guild has set an admin_log_channel_id via /monitoring setup,
-    # apply it now so alerts work correctly after a restart.
+    # ── Load guild-specific monitoring settings from Supabase (batched) ───────
     if config.monitoring.enabled and bot._alert_dispatcher and bot.guilds:
-        for guild in bot.guilds:
-            try:
-                ch_id_str = await db.get_guild_setting(str(guild.id), "admin_log_channel_id")
-                if ch_id_str:
-                    ch_id = int(ch_id_str)
-                    bot._alert_dispatcher.update_guild_channel(str(guild.id), ch_id)
-                    log.info(
-                        "Monitoring: loaded admin_log_channel_id=%s for guild %s (%s)",
-                        ch_id, guild.id, guild.name,
-                    )
-            except Exception as exc:
-                log.warning("Monitoring: could not load guild settings for %s: %s", guild.id, exc)
+        try:
+            guild_ids = [str(g.id) for g in bot.guilds]
+            guild_names = {str(g.id): g.name for g in bot.guilds}
+            rows = await db.afetchall(
+                """SELECT guild_id, key, value FROM guild_settings
+                   WHERE key IN ('admin_log_channel_id', 'alert_rate_limit_sec')
+                     AND value IS NOT NULL
+                     AND guild_id = ANY($1::text[])""",
+                (guild_ids,),
+            )
+            for row in rows or []:
+                gid = str(row["guild_id"])
+                key = row["key"]
+                val = str(row["value"] or "").strip()
+                if not val:
+                    continue
+                try:
+                    if key == "admin_log_channel_id":
+                        ch_id = int(val)
+                        bot._alert_dispatcher.update_guild_channel(gid, ch_id)
+                        log.info(
+                            "Monitoring: loaded admin_log_channel_id=%s for guild %s (%s)",
+                            ch_id, gid, guild_names.get(gid, ""),
+                        )
+                    elif key == "alert_rate_limit_sec" and hasattr(bot._alert_dispatcher, "update_guild_rate_limit"):
+                        bot._alert_dispatcher.update_guild_rate_limit(gid, int(val))
+                except Exception as exc:
+                    log.warning("Monitoring: invalid %s for guild %s: %s", key, gid, exc)
+        except Exception as exc:
+            log.warning("Monitoring: could not batch-load guild settings: %s", exc)
 
     await bot.change_presence(
         activity=discord.Activity(

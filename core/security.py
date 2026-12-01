@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from functools import wraps
 from threading import Lock
 from typing import Callable, Optional, TypeVar
@@ -112,13 +112,15 @@ class RateLimiter:
     Tracks commands, task creations, searches, and exports per user.
     """
 
+    _MAX_BUCKETS: int = 10_000
+
     def __init__(self) -> None:
         rl = config.rate_limit
-        self._cmds:    dict[str, deque[float]] = defaultdict(deque)
-        self._tasks:   dict[str, deque[float]] = defaultdict(deque)
-        self._search:  dict[str, deque[float]] = defaultdict(deque)
-        self._exports: dict[str, deque[float]] = defaultdict(deque)
-        self._blocked: dict[str, float] = {}   # user_id → unblock_at
+        self._cmds:    OrderedDict[str, deque[float]] = OrderedDict()
+        self._tasks:   OrderedDict[str, deque[float]] = OrderedDict()
+        self._search:  OrderedDict[str, deque[float]] = OrderedDict()
+        self._exports: OrderedDict[str, deque[float]] = OrderedDict()
+        self._blocked: OrderedDict[str, float] = OrderedDict()   # user_id → unblock_at
 
         self._cmd_limit:    int = rl.commands_per_minute
         self._task_limit:   int = rl.tasks_per_hour
@@ -134,7 +136,7 @@ class RateLimiter:
     def _check(
         self,
         uid: str,
-        bucket: dict[str, deque[float]],
+        bucket: OrderedDict[str, deque[float]],
         window: int,
         limit: int,
         label: str,
@@ -143,14 +145,25 @@ class RateLimiter:
         with self._lock:
             if uid in self._blocked:
                 if now < self._blocked[uid]:
+                    self._blocked.move_to_end(uid)
                     self._stats["blocked"] += 1
                     return True
                 del self._blocked[uid]
-            q = bucket[uid]
+            q = bucket.get(uid)
+            if q is None:
+                if len(bucket) >= self._MAX_BUCKETS:
+                    bucket.popitem(last=False)
+                q = deque()
+                bucket[uid] = q
+            else:
+                bucket.move_to_end(uid)
             while q and q[0] < now - window:
                 q.popleft()
             if len(q) >= limit:
+                if len(self._blocked) >= self._MAX_BUCKETS and uid not in self._blocked:
+                    self._blocked.popitem(last=False)
                 self._blocked[uid] = now + self._block_dur
+                self._blocked.move_to_end(uid)
                 log.warning("Rate limit [%s] — user=%s count=%d", label, uid, len(q))
                 self._stats["blocked"] += 1
                 return True           # is limited
@@ -203,7 +216,7 @@ class RateLimiter:
                         q.popleft()
                     if not q:
                         del bucket[uid]
-            self._blocked = {u: t for u, t in self._blocked.items() if t > now}
+            self._blocked = OrderedDict((u, ts) for u, ts in self._blocked.items() if ts > now)
             self._stats["cleanups"] += 1
 
     @property
@@ -260,8 +273,14 @@ def rate_limit_check(check_type: str = "command"):
                 limited = rate_limiter.check_export(uid)
 
             if limited:
-                from utils.helpers import get_user_lang
-                lang = await get_user_lang(uid)
+                lang = config.default_lang
+                try:
+                    from core.database import db
+                    cached_user = db.user_cache.get(uid)
+                    if cached_user and getattr(cached_user, "lang", None):
+                        lang = cached_user.lang
+                except Exception:
+                    pass
                 secs = rate_limiter.remaining_block_seconds(uid)
 
                 if check_type == "task":
@@ -274,12 +293,11 @@ def rate_limit_check(check_type: str = "command"):
                     await interaction.followup.send(msg, ephemeral=True)
                 else:
                     await interaction.response.send_message(msg, ephemeral=True)
-                return
+                return None
 
             if isinstance(self_or_interaction, discord.Interaction):
-                await func(self_or_interaction, *remaining_args, **kwargs)
-            else:
-                await func(self_or_interaction, interaction, *remaining_args, **kwargs)
+                return await func(self_or_interaction, *remaining_args, **kwargs)
+            return await func(self_or_interaction, interaction, *remaining_args, **kwargs)
 
         return wrapper  # type: ignore[return-value]
     return decorator

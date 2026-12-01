@@ -79,7 +79,8 @@ async def _verify_scope_access(
             proj = await collab_service.get_project(resolved_project_id, guild_id)
         except collab_service.ProjectNotFound:
             raise DocumentValidationError("doc_project_not_found")
-        if not is_guild_admin and proj.owner_id != user_id:
+        is_home_admin = is_guild_admin and str(proj.guild_id) == str(guild_id)
+        if not is_home_admin and proj.owner_id != user_id:
             role = await collab_service.get_member_role(resolved_project_id, user_id)
             if role is None:
                 raise DocumentAccessDenied("proj_no_permission")
@@ -169,14 +170,24 @@ async def create_document(
     )
     norm_type = _normalize_doc_type(doc_type)
 
-    row = await db.afetchone(
-        """INSERT INTO project_documents
-               (guild_id, project_id, task_id, title, slug, doc_type, content_markdown, author_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           RETURNING doc_id, guild_id, project_id, task_id, title, slug, doc_type,
-                     content_markdown, author_id, created_at, updated_at""",
-        (guild_id, resolved_project_id, task_id, clean_title, unique_slug, norm_type, clean_body, author_id),
-    )
+    import asyncpg
+    import secrets
+    row = None
+    for attempt in range(3):
+        candidate_slug = unique_slug if attempt == 0 else f"{unique_slug[:50]}-{secrets.token_hex(3)}"
+        try:
+            row = await db.afetchone(
+                """INSERT INTO project_documents
+                       (guild_id, project_id, task_id, title, slug, doc_type, content_markdown, author_id)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                   RETURNING doc_id, guild_id, project_id, task_id, title, slug, doc_type,
+                             content_markdown, author_id, created_at, updated_at""",
+                (guild_id, resolved_project_id, task_id, clean_title, candidate_slug, norm_type, clean_body, author_id),
+            )
+            break
+        except asyncpg.UniqueViolationError:
+            if attempt == 2:
+                raise DocumentValidationError("doc_slug_conflict")
     db.query_cache.invalidate_table("project_documents")
     await db.alog_action(author_id, "doc_created", str(row["doc_id"]), clean_title)
     if resolved_project_id:
@@ -300,15 +311,18 @@ async def delete_document(
     """Delete a wiki document (author, project lead/owner, or guild admin only)."""
     doc = await get_document(guild_id, doc_id, actor_id, is_guild_admin=is_guild_admin)
 
-    can_delete = is_guild_admin or (doc.author_id == actor_id)
+    can_delete = (doc.author_id == actor_id)
     if not can_delete and doc.project_id is not None:
         from collaboration import service as collab_service
         proj = await collab_service.get_project(doc.project_id, guild_id)
-        if proj.owner_id == actor_id:
+        is_home_admin = is_guild_admin and str(proj.guild_id) == str(guild_id)
+        if is_home_admin or proj.owner_id == actor_id:
             can_delete = True
         else:
             role = await collab_service.get_member_role(doc.project_id, actor_id)
             can_delete = (role == "lead")
+    elif not can_delete:
+        can_delete = is_guild_admin
 
     if not can_delete:
         raise DocumentAccessDenied("permission_denied")

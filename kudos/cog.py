@@ -62,14 +62,16 @@ class KudosCog(commands.Cog, name="Kudos"):
         to_uid = str(to.id)
         guild_id = str(interaction.guild_id)
 
-        await ensure_user(from_uid)
-        await ensure_user(to_uid)
-        lang = await get_user_lang(from_uid)
-
         if from_uid == to_uid:
+            lang = await get_user_lang(from_uid)
             err = t("kudos_self_error", lang)
             await interaction.response.send_message(err, ephemeral=True)
             return
+
+        await interaction.response.defer()
+        await ensure_user(from_uid)
+        await ensure_user(to_uid)
+        lang = await get_user_lang(from_uid)
 
         try:
             kudos_entry = await service.send_kudos(
@@ -80,7 +82,7 @@ class KudosCog(commands.Cog, name="Kudos"):
                 task_id=task_id,
             )
         except ValueError as val_err:
-            await interaction.response.send_message(f"❌ {val_err}", ephemeral=True)
+            await interaction.followup.send(f"❌ {val_err}", ephemeral=True)
             return
 
         embed = build_kudos_sent_embed(
@@ -88,7 +90,7 @@ class KudosCog(commands.Cog, name="Kudos"):
             from_name=interaction.user.mention,
             to_name=to.mention,
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             content=f"🎉 {to.mention} ได้รับคำขอบคุณจาก {interaction.user.mention}!",
             embed=embed,
         )
@@ -114,13 +116,14 @@ class KudosCog(commands.Cog, name="Kudos"):
             )
             return
 
+        await interaction.response.defer()
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         guild_id = str(interaction.guild_id)
 
         leaders = await service.get_kudos_leaderboard(guild_id, period=period.value, limit=10)
         embed = build_kudos_leaderboard_embed(leaders, period=period.value, lang=lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @kudos.command(
         name="history",
@@ -132,6 +135,7 @@ class KudosCog(commands.Cog, name="Kudos"):
         interaction: discord.Interaction,
         member: Optional[discord.Member] = None,
     ) -> None:
+        await interaction.response.defer(ephemeral=True)
         target = member or interaction.user
         uid = str(target.id)
         await ensure_user(uid)
@@ -139,7 +143,7 @@ class KudosCog(commands.Cog, name="Kudos"):
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
         recent = await service.get_user_recent_kudos(uid, days=30, limit=10, guild_id=guild_id)
         if not recent:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"📭 ยังไม่มีประวัติคำขอบคุณสำหรับ {target.mention} ในช่วง 30 วันที่ผ่านมา",
                 ephemeral=True,
             )
@@ -158,7 +162,7 @@ class KudosCog(commands.Cog, name="Kudos"):
                 value=f"• *\"{reason_val}\"* (`+{k['points']} EXP`)"[:1024],
                 inline=False,
             )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

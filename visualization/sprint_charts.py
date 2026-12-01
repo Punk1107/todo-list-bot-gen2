@@ -300,7 +300,19 @@ def render_velocity_chart(
     draw.rectangle([(16, 12), (width - 16, 70)], fill=card_bg)
     draw.text((30, 20), f"⚡ AGILE VELOCITY COMPARISON — {project_name.upper()}", fill=text_primary, font=font)
 
-    avg_vel = (sum(completed_points) / len(completed_points)) if completed_points else 0.0
+    import math
+
+    def _safe_pt(val: float) -> float:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return 0.0
+        return f if math.isfinite(f) and f >= 0.0 else 0.0
+
+    safe_planned = [_safe_pt(v) for v in planned_points]
+    safe_completed = [_safe_pt(v) for v in completed_points]
+
+    avg_vel = (sum(safe_completed) / len(safe_completed)) if safe_completed else 0.0
     header_info = (
         f"Sprints Analyzed: {len(sprint_names)} · "
         f"Average Velocity: {avg_vel:.1f} pts/sprint · "
@@ -315,7 +327,7 @@ def render_velocity_chart(
     plot_width = plot_right - plot_left
     plot_height = plot_bottom - plot_top
 
-    all_vals = list(planned_points) + list(completed_points) + [avg_vel]
+    all_vals = safe_planned + safe_completed + [avg_vel]
     max_val = max(1.0, max(all_vals) if all_vals else 10.0)
     max_y = max_val * 1.2
 
@@ -333,8 +345,8 @@ def render_velocity_chart(
     # Draw grouped bars for each sprint
     for idx, name in enumerate(sprint_names):
         center_x = plot_left + (idx * slot_width) + (slot_width / 2.0)
-        p_pt = max(0.0, float(planned_points[idx])) if idx < len(planned_points) else 0.0
-        c_pt = max(0.0, float(completed_points[idx])) if idx < len(completed_points) else 0.0
+        p_pt = safe_planned[idx] if idx < len(safe_planned) else 0.0
+        c_pt = safe_completed[idx] if idx < len(safe_completed) else 0.0
 
         p_height = min(plot_height, (p_pt / max_y) * plot_height)
         c_height = min(plot_height, (c_pt / max_y) * plot_height)

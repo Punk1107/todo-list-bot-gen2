@@ -139,8 +139,10 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
                 else:
                     await db.set_guild_setting(guild_id, "alert_rate_limit_sec", str(ar))
                     saved.append(t("monitoring_alert_limit_saved", lang, value=ar))
-                    if hasattr(interaction.client, "_alert_dispatcher") and interaction.client._alert_dispatcher:
-                        interaction.client._alert_dispatcher._rate_limit_sec = ar
+                    dispatcher = getattr(interaction.client, "_alert_dispatcher", None)
+                    if dispatcher is not None:
+                        if hasattr(dispatcher, "update_guild_rate_limit"):
+                            dispatcher.update_guild_rate_limit(guild_id, ar)
             except ValueError:
                 errors.append(t("monitoring_alert_limit_numeric", lang))
 

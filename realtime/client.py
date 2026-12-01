@@ -60,7 +60,7 @@ class PhoenixWSClient:
             url = url.replace("http://", "ws://", 1)
         self._url = f"{url.rstrip('/')}/realtime/v1/websocket?vsn=1.0.0"
         self._api_key = api_key
-        self._heartbeat_sec = heartbeat_sec
+        self._heartbeat_sec = max(5, int(heartbeat_sec))
         self._reconnect_base = reconnect_base_sec
         self._max_reconnect = max_reconnect_attempts
 
@@ -299,9 +299,24 @@ class PhoenixWSClient:
 
         # phx_reply (join confirmation)
         if event == "phx_reply":
-            status = data.get("payload", {}).get("status", "")
+            payload = data.get("payload") or {}
+            status = payload.get("status", "") if isinstance(payload, dict) else ""
             if status != "ok":
-                log.warning("Realtime channel join failed: %s", data.get("payload"))
+                log.warning("Realtime channel join/reply failed (%s) — closing WS to reconnect", payload)
+                if self._ws and not self._ws.closed:
+                    try:
+                        await self._ws.close()
+                    except Exception:
+                        pass
+            return
+
+        if event in ("phx_error", "phx_close"):
+            log.warning("Realtime received '%s' on topic=%s — closing WS to reconnect", event, data.get("topic"))
+            if self._ws and not self._ws.closed:
+                try:
+                    await self._ws.close()
+                except Exception:
+                    pass
             return
 
         log.debug("Realtime: unhandled event '%s'", event)

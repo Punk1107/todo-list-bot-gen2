@@ -10,7 +10,10 @@ Changes over v1 (Flask):
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict, deque
+import hmac
 import logging
+import os
 import time
 from typing import Optional
 
@@ -23,6 +26,40 @@ from core.config import config
 log = logging.getLogger(__name__)
 
 _start_time = time.monotonic()
+
+# Per-IP sliding-window rate limiter + concurrency guard for /calendar/{token}.ics
+_CAL_RATE_WINDOW_SEC = 60.0
+_CAL_RATE_LIMIT_PER_IP = 30
+_CAL_RATE_MAX_IPS = 4096
+_cal_ip_hits: OrderedDict[str, deque[float]] = OrderedDict()
+_cal_sem: Optional[asyncio.Semaphore] = None
+
+
+def _get_cal_semaphore() -> asyncio.Semaphore:
+    global _cal_sem
+    if _cal_sem is None:
+        _cal_sem = asyncio.Semaphore(4)
+    return _cal_sem
+
+
+def _check_calendar_ip_rate_limit(ip: str) -> bool:
+    """Return True if the IP is allowed, False if rate-limited."""
+    now = time.monotonic()
+    cutoff = now - _CAL_RATE_WINDOW_SEC
+    q = _cal_ip_hits.get(ip)
+    if q is None:
+        if len(_cal_ip_hits) >= _CAL_RATE_MAX_IPS:
+            _cal_ip_hits.popitem(last=False)
+        q = deque()
+        _cal_ip_hits[ip] = q
+    else:
+        _cal_ip_hits.move_to_end(ip)
+    while q and q[0] < cutoff:
+        q.popleft()
+    if len(q) >= _CAL_RATE_LIMIT_PER_IP:
+        return False
+    q.append(now)
+    return True
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Route handlers
@@ -47,7 +84,7 @@ async def _ready(request: web.Request) -> web.Response:
         if db._pool is None:
             return web.json_response({"ready": False, "error": "Database pool not initialized"}, status=503)
         async with db.acquire(timeout=3.0) as conn:
-            await conn.fetchval("SELECT 1")
+            await conn.fetchval("SELECT 1", timeout=3.0)
         return web.json_response({"ready": True}, status=200)
     except Exception as exc:
         log.warning("Readiness probe failed: %s", exc)
@@ -56,6 +93,12 @@ async def _ready(request: web.Request) -> web.Response:
 
 async def _metrics(request: web.Request) -> web.Response:
     """Expose internal metrics: DB pool, caches, BulkWriter."""
+    expected_token = os.getenv("METRICS_AUTH_TOKEN", "").strip()
+    if expected_token:
+        auth_header = request.headers.get("Authorization", "")
+        provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+        if not provided or not hmac.compare_digest(provided, expected_token):
+            return web.json_response({"error": "Unauthorized"}, status=401)
     try:
         from core.database import db
         return web.json_response({
@@ -70,9 +113,16 @@ async def _metrics(request: web.Request) -> web.Response:
 async def _calendar_feed(request: web.Request) -> web.Response:
     from calendar_feed.service import build_calendar_feed
 
+    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    client_ip = xff or request.remote or "unknown"
+    if not _check_calendar_ip_rate_limit(client_ip):
+        raise web.HTTPTooManyRequests(headers={"Retry-After": "60"})
+
     token = request.match_info["token"]
+    sem = _get_cal_semaphore()
     try:
-        ical = await build_calendar_feed(token)
+        async with sem:
+            ical = await build_calendar_feed(token)
     except LookupError:
         raise web.HTTPNotFound()
     except Exception:

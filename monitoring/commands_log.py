@@ -39,36 +39,27 @@ ROOT    = Path(__file__).resolve().parent.parent
 LOG_DIR = ROOT / "logs"
 
 
+class _BoundedDropQueueHandler(logging.handlers.QueueHandler):
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except Exception:
+            pass
+
+
 class CommandsLogger:
     """
     Dual-purpose command logger:
-      1. Writes a JSON audit trail to logs/commands.log.
+      1. Writes a JSON audit trail to logs/commands.log (lazily initialized on first write).
       2. Keeps lightweight in-memory counters for fast /cmdstats responses.
     """
 
     def __init__(self) -> None:
-        LOG_DIR.mkdir(exist_ok=True)
-
-        # Set up a dedicated logger that only writes to commands.log
-        self._file_log = logging.getLogger("monitoring.commands")
-        self._file_log.setLevel(logging.DEBUG)
-        self._file_log.propagate = False   # don't leak into root logger
-
-        handler = logging.handlers.RotatingFileHandler(
-            LOG_DIR / "commands.log",
-            maxBytes=10_485_760,   # 10 MB
-            backupCount=7,
-            encoding="utf-8",
-        )
-        # Raw handler — we'll write pre-formatted JSON strings via background QueueListener
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        import queue
-        self._log_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._queue_handler = logging.handlers.QueueHandler(self._log_queue)
-        self._file_log.handlers.clear()
-        self._file_log.addHandler(self._queue_handler)
-        self._listener = logging.handlers.QueueListener(self._log_queue, handler)
-        self._listener.start()
+        self._file_log: Optional[logging.Logger] = None
+        self._file_handler: Optional[logging.Handler] = None
+        self._listener: Optional[logging.handlers.QueueListener] = None
+        self._log_queue = None
+        self._queue_handler = None
 
         # ── In-memory counters (bounded to prevent unbounded memory growth) ──
         self._max_tracked_users = 5000
@@ -78,10 +69,40 @@ class CommandsLogger:
         self._error_types:   Counter = Counter()       # error_type → count
         self._total_latency: defaultdict = defaultdict(float)  # cmd → total ms
 
+    def _ensure_file_logger(self) -> logging.Logger:
+        if self._file_log is not None and self._listener is not None:
+            return self._file_log
+        import queue
+
+        LOG_DIR.mkdir(exist_ok=True)
+        file_log = logging.getLogger("monitoring.commands")
+        file_log.setLevel(logging.DEBUG)
+        file_log.propagate = False   # don't leak into root logger
+
+        handler = logging.handlers.RotatingFileHandler(
+            LOG_DIR / "commands.log",
+            maxBytes=10_485_760,   # 10 MB
+            backupCount=7,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log_queue: queue.Queue = queue.Queue(maxsize=10_000)
+        q_handler = _BoundedDropQueueHandler(log_queue)
+        file_log.handlers.clear()
+        file_log.addHandler(q_handler)
+        listener = logging.handlers.QueueListener(log_queue, handler)
+        listener.start()
+
+        self._file_log = file_log
+        self._file_handler = handler
+        self._log_queue = log_queue
+        self._queue_handler = q_handler
+        self._listener = listener
         log.info("CommandsLogger initialised — writing to logs/commands.log")
+        return file_log
 
     def close(self) -> None:
-        """Stop background QueueListener cleanly during shutdown."""
+        """Stop background QueueListener and close file handler cleanly during shutdown."""
         listener = getattr(self, "_listener", None)
         if listener is not None:
             try:
@@ -89,6 +110,16 @@ class CommandsLogger:
             except Exception:
                 pass
             self._listener = None
+        fh = getattr(self, "_file_handler", None)
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            self._file_handler = None
+        if self._file_log is not None:
+            self._file_log.handlers.clear()
+            self._file_log = None
 
     # ── Public API ───────────────────────────────────────────────────────────
 
@@ -122,7 +153,7 @@ class CommandsLogger:
             "error_type": error_type,
             "latency_ms": round(latency_ms, 2),
         }
-        self._file_log.info(json.dumps(record, ensure_ascii=False))
+        self._ensure_file_logger().info(json.dumps(record, ensure_ascii=False))
 
         # Update in-memory counters (prune least-active users if above cap)
         self._cmd_counts[name]  += 1

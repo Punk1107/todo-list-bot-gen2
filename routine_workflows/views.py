@@ -40,7 +40,6 @@ class AddChecklistItemModal(ui.Modal):
         self.add_item(self.item_title)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
         title = self.item_title.value.strip()
         if title:
             await service.add_checklist_item(self.task_id, title)
@@ -178,6 +177,12 @@ class TaskChecklistView(ui.View):
         self._rebuild_items()
         embed = self.make_embed()
         if interaction.response.is_done():
+            try:
+                if interaction.message is not None:
+                    await interaction.followup.edit_message(interaction.message.id, embed=embed, view=self)
+                    return
+            except Exception:
+                pass
             await interaction.edit_original_response(embed=embed, view=self)
         else:
             await interaction.response.edit_message(embed=embed, view=self)

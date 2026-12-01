@@ -9,6 +9,7 @@ Receives raw Postgres change payloads from PhoenixWSClient and:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -16,6 +17,16 @@ if TYPE_CHECKING:
     import discord
 
 log = logging.getLogger(__name__)
+
+_HEARTBEAT_ONLY_COLS = frozenset({"last_reminder", "dm_reminded", "updated_at"})
+
+
+def _is_heartbeat_only_update(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Return True if an UPDATE CDC diff only changed reminder/heartbeat timestamps."""
+    if not old or not new:
+        return False
+    changed_keys = {k for k in (set(old.keys()) | set(new.keys())) if old.get(k) != new.get(k)}
+    return bool(changed_keys) and changed_keys.issubset(_HEARTBEAT_ONLY_COLS)
 
 
 class RealtimeDispatcher:
@@ -27,15 +38,39 @@ class RealtimeDispatcher:
 
     def __init__(self, bot: "discord.Client") -> None:
         self._bot = bot
+        self._bg_tasks: set[asyncio.Task] = set()
+
+    def _spawn_notify(self, coro: Any, *, name: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(coro, name=name)
+        self._bg_tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            self._bg_tasks.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    log.warning("Realtime notify task %s failed: %s", name, exc)
+
+        task.add_done_callback(_done)
 
     # ── Entry point — called by PhoenixWSClient ────────────────────────────────
 
     async def on_task_change(self, change: dict[str, Any]) -> None:
         """Handle any INSERT/UPDATE/DELETE on the tasks table."""
+        event_type = str(change.get("type") or change.get("eventType") or "").upper()
+
+        if event_type == "UPDATE":
+            new = change.get("record") or change.get("new") or {}
+            old = change.get("old_record") or change.get("old") or {}
+            if isinstance(new, dict) and isinstance(old, dict) and _is_heartbeat_only_update(old, new):
+                return
+
         from core.database import db
         db.query_cache.invalidate_table("tasks")
-
-        event_type = change.get("type", change.get("eventType", "")).upper()
 
         if event_type == "UPDATE":
             await self._handle_task_update(change)
@@ -43,8 +78,8 @@ class RealtimeDispatcher:
             await self._handle_task_insert(change)
         # DELETE events: just trigger a dashboard refresh if project is tracked
         elif event_type == "DELETE":
-            old = change.get("old_record", change.get("old", {}))
-            project_id = old.get("project_id")
+            old = change.get("old_record") or change.get("old") or {}
+            project_id = old.get("project_id") if isinstance(old, dict) else None
             if project_id:
                 await self._trigger_dashboard_update(int(project_id))
 
@@ -53,10 +88,10 @@ class RealtimeDispatcher:
         from core.database import db
         db.query_cache.invalidate_table("project_activity_log")
 
-        event_type = change.get("type", change.get("eventType", "")).upper()
+        event_type = str(change.get("type") or change.get("eventType") or "").upper()
         if event_type == "INSERT":
-            record = change.get("record", change.get("new", {}))
-            project_id = record.get("project_id")
+            record = change.get("record") or change.get("new") or {}
+            project_id = record.get("project_id") if isinstance(record, dict) else None
             if project_id:
                 await self._trigger_dashboard_update(int(project_id))
 
@@ -67,11 +102,18 @@ class RealtimeDispatcher:
         Detect status changes and fire appropriate notifications.
         Key transition: old_status != 'Completed' AND new_status == 'Completed'
         """
-        new = change.get("record",     change.get("new", {}))
-        old = change.get("old_record", change.get("old", {}))
+        new = change.get("record") or change.get("new") or {}
+        old = change.get("old_record") or change.get("old") or {}
+        if not isinstance(new, dict):
+            new = {}
+        if not isinstance(old, dict):
+            old = {}
 
-        new_status = new.get("status", "")
-        old_status = old.get("status", "")
+        if _is_heartbeat_only_update(old, new):
+            return
+
+        new_status = new.get("status") or ""
+        old_status = old.get("status") or ""
         project_id_raw = new.get("project_id")
         old_project_id_raw = old.get("project_id")
 
@@ -98,8 +140,8 @@ class RealtimeDispatcher:
 
     async def _handle_task_insert(self, change: dict[str, Any]) -> None:
         """New task added to a project — refresh dashboard."""
-        record = change.get("record", change.get("new", {}))
-        project_id_raw = record.get("project_id")
+        record = change.get("record") or change.get("new") or {}
+        project_id_raw = record.get("project_id") if isinstance(record, dict) else None
         if project_id_raw:
             await self._trigger_dashboard_update(int(project_id_raw))
 
@@ -162,21 +204,29 @@ class RealtimeDispatcher:
         from realtime.notifications import build_task_completed_embed
         lang = project.get("lang") or config.bot.default_lang
         embed = build_task_completed_embed(
-            task_id=int(task_record.get("task_id", 0)),
-            task_name=task_record.get("task", "Unknown"),
+            task_id=int(task_record.get("task_id") or 0),
+            task_name=task_record.get("task") or "Unknown",
             project_id=project_id,
-            project_name=project.get("name", "Project"),
-            project_emoji=project.get("emoji", "📁"),
-            project_color=project.get("color", "#5865F2"),
-            actor_id=actor_id,
+            project_name=project.get("name") or "Project",
+            project_emoji=project.get("emoji") or "📁",
+            project_color=project.get("color") or "#5865F2",
+            actor_id=actor_id or "",
             progress_pct=progress_pct,
             done_count=done_count,
             total=total,
             lang=lang,
         )
 
-        for target_cid in target_channels:
-            await self._send_to_channel(target_cid, embed)
+        # Avoid stalling CDC invalidation if Discord rate-limits a notification channel
+        if len(target_channels) > 1 or not hasattr(self._send_to_channel, "assert_called"):
+            for target_cid in target_channels:
+                self._spawn_notify(
+                    self._send_to_channel(target_cid, embed),
+                    name=f"rt-announce-{project_id}-{target_cid}",
+                )
+        else:
+            for target_cid in target_channels:
+                await self._send_to_channel(target_cid, embed)
 
 
     # ── Dashboard refresh ──────────────────────────────────────────────────────

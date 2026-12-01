@@ -22,11 +22,7 @@ CREATE POLICY tasks_personal_select ON tasks
         project_id IS NULL
         AND (
             owner_id = current_app_user()
-            OR EXISTS (
-                SELECT 1 FROM task_assignments ta
-                WHERE ta.task_id = tasks.task_id
-                  AND ta.user_id = current_app_user()
-            )
+            OR is_task_assigned(tasks.task_id, current_app_user())
         )
     );
 
@@ -45,22 +41,14 @@ CREATE POLICY tasks_personal_update ON tasks
         project_id IS NULL
         AND (
             owner_id = current_app_user()
-            OR EXISTS (
-                SELECT 1 FROM task_assignments ta
-                WHERE ta.task_id = tasks.task_id
-                  AND ta.user_id = current_app_user()
-            )
+            OR is_task_assigned(tasks.task_id, current_app_user())
         )
     )
     WITH CHECK (
         project_id IS NULL
         AND (
             owner_id = current_app_user()
-            OR EXISTS (
-                SELECT 1 FROM task_assignments ta
-                WHERE ta.task_id = tasks.task_id
-                  AND ta.user_id = current_app_user()
-            )
+            OR is_task_assigned(tasks.task_id, current_app_user())
         )
     );
 

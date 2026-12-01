@@ -162,8 +162,10 @@ class DayPlanActionView(ui.View):
             await interaction.response.edit_message(view=self)
             await interaction.followup.send(msg, ephemeral=True)
         except Exception as exc:
+            log.error("DayPlanActionView start_timer_callback error: %s", exc, exc_info=True)
+            err_msg = t("err_db", lang=self.lang)
             if interaction.response.is_done():
-                await interaction.followup.send(f"❌ Failed to start timer: {exc}", ephemeral=True)
+                await interaction.followup.send(err_msg, ephemeral=True)
             else:
-                await interaction.response.send_message(f"❌ Failed to start timer: {exc}", ephemeral=True)
+                await interaction.response.send_message(err_msg, ephemeral=True)
 

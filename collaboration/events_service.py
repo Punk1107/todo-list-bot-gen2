@@ -36,9 +36,9 @@ def _coerce_utc_datetime(val: Any) -> Optional[datetime]:
 
 
 async def get_project_synced_events(project_id: int) -> List[Dict[str, Any]]:
-    """Retrieve all synced event mappings for a project."""
+    """Retrieve all synced event mappings for a project ordered oldest-first so newest wins."""
     rows = await db.fetchall(
-        "SELECT * FROM project_scheduled_events WHERE project_id = $1",
+        "SELECT * FROM project_scheduled_events WHERE project_id = $1 ORDER BY synced_at ASC",
         (project_id,),
     )
     return [dict(r) for r in rows]
@@ -51,12 +51,14 @@ async def save_synced_event(
     entity_type: str,
     entity_id: int,
 ) -> None:
-    """Save or update event mapping in database."""
+    """Save or replace event mapping in database (keyed uniquely by entity)."""
     await db.execute(
         """
-        INSERT INTO project_scheduled_events (event_id, guild_id, project_id, entity_type, entity_id)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (event_id) DO UPDATE SET
+        INSERT INTO project_scheduled_events (event_id, guild_id, project_id, entity_type, entity_id, synced_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (project_id, entity_type, entity_id) DO UPDATE SET
+            event_id = EXCLUDED.event_id,
+            guild_id = EXCLUDED.guild_id,
             synced_at = NOW()
         """,
         (event_id, guild_id, project_id, entity_type, entity_id),
@@ -75,6 +77,8 @@ async def sync_project_events(
     now = datetime.now(timezone.utc)
     created_count = 0
     updated_count = 0
+    mutations = 0
+    max_mutations = 15
 
     # 1. Fetch project details
     proj_row = await db.fetchone(
@@ -126,6 +130,8 @@ async def sync_project_events(
         )
 
     for m in milestone_rows:
+        if mutations >= max_mutations:
+            break
         mid = m["milestone_id"]
         title = m["title"]
         target_dt = _coerce_utc_datetime(m.get("target_date"))
@@ -152,6 +158,7 @@ async def sync_project_events(
                     description=event_desc,
                 )
                 updated_count += 1
+                mutations += 1
             except Exception as exc:
                 log.warning("Could not update scheduled event %s: %s", existing_event.id, exc)
         elif not mapped_event_id or not existing_event:
@@ -167,7 +174,9 @@ async def sync_project_events(
                     reason=f"Auto-sync milestone #{mid} from project #{project_id}",
                 )
                 await save_synced_event(str(new_ev.id), str(guild.id), project_id, "milestone", mid)
+                mapping_by_entity[("milestone", mid)] = str(new_ev.id)
                 created_count += 1
+                mutations += 1
             except Exception as exc:
                 log.warning("Could not create scheduled event for milestone %s: %s", mid, exc)
 
@@ -187,6 +196,8 @@ async def sync_project_events(
     )
 
     for t_item in task_rows:
+        if mutations >= max_mutations:
+            break
         tid = t_item["task_id"]
         t_name = t_item["task"]
         prio = t_item["priority"]
@@ -213,6 +224,7 @@ async def sync_project_events(
                     description=event_desc,
                 )
                 updated_count += 1
+                mutations += 1
             except Exception as exc:
                 log.warning("Could not update scheduled event %s: %s", existing_event.id, exc)
         elif not mapped_event_id or not existing_event:
@@ -228,7 +240,9 @@ async def sync_project_events(
                     reason=f"Auto-sync critical task #{tid} from project #{project_id}",
                 )
                 await save_synced_event(str(new_ev.id), str(guild.id), project_id, "task", tid)
+                mapping_by_entity[("task", tid)] = str(new_ev.id)
                 created_count += 1
+                mutations += 1
             except Exception as exc:
                 log.warning("Could not create scheduled event for task %s: %s", tid, exc)
 

@@ -20,6 +20,7 @@ from discord.ext import commands
 from analytics.client import AnalyticsClient
 from core.config import config
 from core.database import db
+from core.security import rate_limit_check
 from locales.i18n import t
 from utils.helpers import get_user_lang
 from visualization import (
@@ -77,6 +78,7 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
 
     @analytics_group.command(name="snapshot", description="📊 Send your weekly productivity report to your DM now")
     @app_commands.describe()
+    @rate_limit_check("command")
     async def analytics_snapshot(self, interaction: discord.Interaction) -> None:
         """Triggers an on-demand weekly analytics snapshot."""
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -146,6 +148,7 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         description="🔔 Enable or disable your weekly productivity digest sent to your DM",
     )
     @app_commands.describe(enabled="Set to True to enable, False to disable")
+    @rate_limit_check("command")
     async def analytics_weekly(
         self, interaction: discord.Interaction, enabled: bool
     ) -> None:
@@ -189,6 +192,7 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         name="sparkline",
         description="📈 แสดงแนวโน้มผลผลิต 7 วันล่าสุดด้วย Unicode Sparklines และ Braille Waves",
     )
+    @rate_limit_check("command")
     async def analytics_sparkline(self, interaction: discord.Interaction) -> None:
         """Renders 7-day productivity sparklines and Braille focus wave."""
         await interaction.response.defer(ephemeral=True)

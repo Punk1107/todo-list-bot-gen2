@@ -49,6 +49,14 @@ async def scoped_user_context(
     if not user_id:
         raise ValueError("user_id cannot be empty when activating scoped_user_context")
 
+    import inspect
+    is_in_tx_fn = getattr(conn, "is_in_transaction", None)
+    is_sync_callable = callable(is_in_tx_fn) and not inspect.iscoroutinefunction(is_in_tx_fn)
+    tx_state = is_in_tx_fn() if is_sync_callable else None
+    in_tx = tx_state is True
+    if tx_state is False:
+        log.warning("scoped_user_context called outside an active transaction; SET LOCAL will not persist")
+
     token = _current_user_var.set(user_id)
     try:
         # SET LOCAL only lasts for the duration of the current transaction.
@@ -56,9 +64,10 @@ async def scoped_user_context(
         await conn.execute("SELECT set_config('app.current_user_id', $1, true)", str(user_id))
         yield user_id
     finally:
-        try:
-            # Clear explicitly if connection remains open outside transaction
-            await conn.execute("SELECT set_config('app.current_user_id', '', true)")
-        except Exception:
-            pass
+        if not in_tx:
+            try:
+                # Clear explicitly when connection may remain open outside an active transaction
+                await conn.execute("SELECT set_config('app.current_user_id', '', true)")
+            except Exception:
+                pass
         _current_user_var.reset(token)

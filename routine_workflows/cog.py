@@ -436,19 +436,24 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
             return
 
         embed = discord.Embed(
-            title=t("template_list_title", lang),
+            title=t("template_list_title", lang)[:256],
             color=0x5865F2,
         )
 
+        budget = 5600 - len(embed.title or "")
         for tmpl in templates[:25]:
             badge = "⭐ Built-in" if tmpl.is_built_in else ("🏛️ Server" if tmpl.guild_id else "👤 Personal")
-            desc = tmpl.description or t("template_no_desc", lang)
+            desc = str(tmpl.description or t("template_no_desc", lang))[:300]
             sub_count = len(tmpl.items.get("subtasks", [])) if tmpl.items else 0
             chk_count = len(tmpl.items.get("checklists", [])) if tmpl.items else 0
-            val = f"`{badge}` · **{sub_count}** subtasks · **{chk_count}** checklists\n{desc}"
-            embed.add_field(name=f"📋 {tmpl.name}", value=val, inline=False)
+            fname = f"📋 {tmpl.name}"[:256]
+            val = f"`{badge}` · **{sub_count}** subtasks · **{chk_count}** checklists\n{desc}"[:1024]
+            if len(fname) + len(val) > budget:
+                break
+            embed.add_field(name=fname, value=val, inline=False)
+            budget -= len(fname) + len(val)
 
-        embed.set_footer(text=t("template_list_footer", lang))
+        embed.set_footer(text=t("template_list_footer", lang)[:2048])
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @template_group.command(name="view", description="🔍 Inspect a template's workflow and checklist details")
@@ -468,8 +473,8 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
 
         items = tmpl.items or {}
         embed = discord.Embed(
-            title=f"📋 Template: {tmpl.name}",
-            description=tmpl.description or "",
+            title=f"📋 Template: {tmpl.name}"[:256],
+            description=str(tmpl.description or "")[:4096],
             color=0x5865F2,
         )
         badge = "⭐ Built-in" if tmpl.is_built_in else ("🏛️ Server" if tmpl.guild_id else "👤 Personal")
@@ -480,17 +485,17 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
         subtasks = items.get("subtasks") or []
         if subtasks:
             sub_lines = [
-                f"• `{'+' + str(s.get('relative_days', 1)) + 'd'}` **{s.get('task')}**"
+                f"• `{'+' + str(s.get('relative_days', 1)) + 'd'}` **{str(s.get('task', ''))[:80]}**"
                 for s in subtasks[:10]
             ]
-            embed.add_field(name="Subtasks", value="\n".join(sub_lines), inline=False)
+            embed.add_field(name="Subtasks", value="\n".join(sub_lines)[:1024], inline=False)
 
         checklists = items.get("checklists") or []
         if checklists:
-            chk_lines = [f"• ⬜ {c}" for c in checklists[:10]]
-            embed.add_field(name="Definition of Done (Checklist)", value="\n".join(chk_lines), inline=False)
+            chk_lines = [f"• ⬜ {str(c)[:80]}" for c in checklists[:10]]
+            embed.add_field(name="Definition of Done (Checklist)", value="\n".join(chk_lines)[:1024], inline=False)
 
-        embed.set_footer(text=t("template_view_footer", lang, name=tmpl.name))
+        embed.set_footer(text=t("template_view_footer", lang, name=tmpl.name)[:2048])
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @template_group.command(name="delete", description="🗑️ Delete a custom task template")

@@ -172,6 +172,13 @@ LIMIT {limit_ph} OFFSET {offset_ph}
         if total == 0:
             return await self._ilike_fallback(query, text)
 
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        if page > total_pages:
+            page = total_pages
+            data_sql, data_params = _builder.build_fts_query(
+                text, query.filter, query.sort_by, page, page_size
+            )
+
         # Compile snippet highlight regex ONCE per search (not per-row)
         snippet_re: Optional[re.Pattern] = None
         if text:
@@ -272,6 +279,10 @@ LIMIT {limit_ph} OFFSET {offset_ph}
             # Count uses params without limit/offset (before those were added)
             count_row = await db.fetchone(count_sql, count_params)
             total = int(count_row["total"]) if count_row else 0
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            if page > total_pages:
+                page = total_pages
+                params[-1] = (page - 1) * page_size
             rows = await db.fetchall(data_sql, params) if total > 0 else []
         except Exception as exc:
             log.error("ILIKE fallback query failed: %s", exc)
@@ -315,6 +326,12 @@ LIMIT {limit_ph} OFFSET {offset_ph}
         try:
             count_row = await db.fetchone(count_sql, count_params)
             total = int(count_row["total"]) if count_row else 0
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            if page > total_pages:
+                page = total_pages
+                data_sql, data_params = _builder.build_filter_query(
+                    query.filter, query.sort_by, page, page_size
+                )
             rows = await db.fetchall(data_sql, data_params) if total > 0 else []
         except Exception as exc:
             log.error("Filter search failed: %s", exc)

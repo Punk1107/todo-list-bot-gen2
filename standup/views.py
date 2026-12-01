@@ -117,6 +117,7 @@ class StandupSubmitModal(ui.Modal):
             await interaction.response.send_message("❌ Yesterday and Today fields cannot be empty.", ephemeral=True)
             return
 
+        await interaction.response.defer(ephemeral=True)
         try:
             await ensure_user(uid, self.lang)
             await service.submit_standup(
@@ -126,13 +127,13 @@ class StandupSubmitModal(ui.Modal):
                 today=t_text,
                 blockers=b_text or None,
             )
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("standup_submitted_success", self.lang),
                 ephemeral=True,
             )
         except Exception as exc:
-            log.error("StandupSubmitModal error: %s", exc)
-            await interaction.response.send_message(f"❌ Error: {exc}", ephemeral=True)
+            log.error("StandupSubmitModal error: %s", exc, exc_info=True)
+            await interaction.followup.send(t("err_db", self.lang), ephemeral=True)
 
 
 class StandupButtonView(ui.View):

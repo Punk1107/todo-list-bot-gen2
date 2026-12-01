@@ -447,13 +447,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             if uid not in target_uids:
                 target_uids.insert(0, uid)
 
-        cap_sem = asyncio.Semaphore(5)
-
-        async def _calc_one(u: str):
-            async with cap_sem:
-                return await service.calculate_member_workload_capacity(guild_id, u)
-
-        metrics_list = list(await asyncio.gather(*(_calc_one(u) for u in target_uids)))
+        metrics_list = await service.calculate_members_workload_capacity(guild_id, target_uids)
 
         scope_title = f"Project #{project_id}" if project_id else (f"Member: {member.display_name}" if member else interaction.guild.name)
         embed = build_capacity_embed(metrics_list, scope_title=scope_title, lang=lang)

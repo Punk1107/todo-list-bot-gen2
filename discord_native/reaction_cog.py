@@ -72,7 +72,7 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         """Extract message text and create private task with source jump URL."""
         from core.security import rate_limiter, validator
 
-        if rate_limiter.check_command(user_id):
+        if rate_limiter.check_command(user_id) or rate_limiter.check_task_creation(user_id):
             log.debug("Reaction capture rate-limited for user %s", user_id)
             return
 
@@ -157,6 +157,10 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
 
         message: discord.Message | None = self._get_cached_message(payload.message_id)
         if message is None:
+            from core.security import rate_limiter
+            if rate_limiter.check_command(user_id):
+                log.debug("Reaction quick-complete rate-limited for user %s", user_id)
+                return
             channel = self.bot.get_channel(payload.channel_id)
             if not channel or not hasattr(channel, "fetch_message"):
                 try:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
 from core.database import db
@@ -235,7 +235,7 @@ async def create_saved_filter(
     if len(clean_name) > 50:
         raise ValueError("Filter name cannot exceed 50 characters.")
 
-    # Validate criteria priorities
+    # Validate criteria priorities, due_within_days, and tags
     if criteria.min_priority is not None and not (0 <= criteria.min_priority <= 7):
         raise ValueError("min_priority must be between 0 and 7.")
     if criteria.max_priority is not None and not (0 <= criteria.max_priority <= 7):
@@ -243,6 +243,11 @@ async def create_saved_filter(
     if criteria.min_priority is not None and criteria.max_priority is not None:
         if criteria.min_priority > criteria.max_priority:
             raise ValueError("min_priority cannot be greater than max_priority.")
+    if criteria.due_within_days is not None and not (0 <= int(criteria.due_within_days) <= 3650):
+        raise ValueError("due_within_days must be between 0 and 3650.")
+    if criteria.tags:
+        clean_tags = [str(tg).strip()[:40] for tg in criteria.tags if str(tg).strip()][:10]
+        criteria.tags = clean_tags
 
     # Check if updating existing or creating new
     existing = await get_saved_filter_by_name(owner_id, clean_name, guild_id)
@@ -257,6 +262,7 @@ async def create_saved_filter(
     crit_json = json.dumps(criteria.to_dict())
 
     if existing:
+        eff_guild = guild_id if guild_id is not None else existing.guild_id
         row = await db.afetchone(
             """UPDATE saved_filters
                SET name = $1,
@@ -265,7 +271,7 @@ async def create_saved_filter(
                    updated_at = NOW()
                WHERE filter_id = $4 AND owner_id = $5
                RETURNING *""",
-            (clean_name, crit_json, guild_id, existing.filter_id, owner_id),
+            (clean_name, crit_json, eff_guild, existing.filter_id, owner_id),
         )
     else:
         row = await db.afetchone(
@@ -433,9 +439,15 @@ async def execute_saved_filter(
         where_clauses.append("t.deadline IS NULL")
 
     if crit.due_within_days is not None and crit.due_within_days >= 0:
+        days_clamped = max(0, min(3650, int(crit.due_within_days)))
+        cutoff_dt = datetime.now(timezone.utc) + timedelta(days=days_clamped)
         where_clauses.append(
-            f"(t.deadline IS NOT NULL AND CASE WHEN t.deadline ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}' THEN t.deadline::timestamptz <= (NOW() + INTERVAL '{int(crit.due_within_days)} days') ELSE FALSE END)"
+            f"(t.deadline IS NOT NULL AND CASE "
+            f"WHEN TRIM(t.deadline) ~ '^\\d{{4}}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])([T ]([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?([Zz]|[+-]([01]\\d|2[0-3]):?[0-5]\\d)?)?$' "
+            f"THEN TRIM(t.deadline)::timestamptz <= ${idx} ELSE FALSE END)"
         )
+        params.append(cutoff_dt)
+        idx += 1
 
     # Sort
     sort_sql = "t.priority DESC, t.deadline ASC NULLS LAST"

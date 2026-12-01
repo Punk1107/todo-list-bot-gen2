@@ -7,6 +7,7 @@ Components:
 """
 from __future__ import annotations
 
+from datetime import timezone
 import logging
 from typing import Optional
 
@@ -44,8 +45,11 @@ def build_attachments_embed(
         return embed
 
     for att in attachments[:_MAX_FILES_SHOWN]:
+        created_dt = att.created_at
+        if created_dt.tzinfo is None:
+            created_dt = created_dt.replace(tzinfo=timezone.utc)
         value_lines = [
-            f"📦 {att.size_human}  |  🗓️ <t:{int(att.created_at.timestamp())}:d>",
+            f"📦 {att.size_human}  |  🗓️ <t:{int(created_dt.timestamp())}:d>",
             f"👤 <@{att.uploader_id}>",
         ]
         if att.is_image:
@@ -279,4 +283,8 @@ class TaskAttachmentsView(ui.View):
                 content=t("cancel", self.lang), embed=None, view=None,
             )
         except Exception:
-            await interaction.response.defer()
+            if not interaction.response.is_done():
+                try:
+                    await interaction.response.defer()
+                except Exception:
+                    pass

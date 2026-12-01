@@ -621,10 +621,10 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             return
 
         active_tasks = board.pending + board.in_progress
+        from core.theme import hex_to_int
         embed = discord.Embed(
-            title=t("proj_workload_title", lang, project=board.project.name),
-            color=int(board.project.color.lstrip("#"), 16)
-            if board.project.color.startswith("#") else 0x5865F2,
+            title=t("proj_workload_title", lang, project=board.project.name)[:256],
+            color=hex_to_int(board.project.color, 0x5865F2),
         )
         if not active_tasks:
             embed.description = t("proj_workload_empty", lang)
@@ -773,10 +773,11 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             role=role_label,
             dm_status=dm_status,
         )
+        from core.theme import hex_to_int
         embed = discord.Embed(
-            title=f"🎉 {t('proj_member_added_title', lang)}",
+            title=f"🎉 {t('proj_member_added_title', lang)}"[:256],
             description=desc,
-            color=int(project.color.lstrip("#"), 16) if project.color.startswith("#") else 0x57F287,
+            color=hex_to_int(project.color, 0x57F287),
         )
         embed.set_footer(text=t("proj_footer_id", lang, project_id=project.project_id))
         await interaction.followup.send(embed=embed)
@@ -855,7 +856,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         await interaction.followup.send(embed=embed)
 
         if action == "completed":
-            asyncio.create_task(
+            self._spawn_bg(
                 service.notify_project_completed(
                     bot=interaction.client,
                     project=project,
@@ -959,7 +960,8 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         actor_role = await service.get_member_role(project_id, uid)
         is_lead = actor_role == "lead" or project.owner_id == uid
-        if not (is_lead or is_admin):
+        is_home_admin = is_admin and str(project.guild_id) == str(guild_id)
+        if not (is_lead or is_home_admin):
             await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1286,12 +1288,13 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
+        await interaction.response.defer()
         await ensure_user(uid, lang)
 
         try:
             await service.get_project(project_id, str(interaction.guild.id))
         except service.ProjectNotFound:
-            await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
 
         from time_tracking import service as tt_service
@@ -1299,11 +1302,11 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         metric = await tt_service.calculate_project_budget_spent(project_id)
         if not metric:
-            await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
 
         embed = build_budget_embed(metric, lang=lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @budget_group.command(
         name="set",
@@ -1326,6 +1329,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
+        await interaction.response.defer()
         await ensure_user(uid, lang)
 
         is_admin = _is_admin(interaction)
@@ -1335,17 +1339,21 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
                 project, uid, "lead", is_admin, caller_guild_id=str(interaction.guild.id)
             )
         except service.ProjectNotFound:
-            await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
         except service.ProjectPermissionError:
-            await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         from time_tracking import service as tt_service
 
         curr = currency or "THB"
-        await tt_service.set_project_budget(project_id, amount, curr)
-        await interaction.response.send_message(
+        try:
+            await tt_service.set_project_budget(project_id, amount, curr)
+        except ValueError as val_err:
+            await interaction.followup.send(f"❌ {val_err}", ephemeral=True)
+            return
+        await interaction.followup.send(
             f"✅ {t('proj_budget_updated', lang, project=project.name, amount=f'{amount:,.2f}', currency=curr)}",
         )
 
@@ -1370,6 +1378,7 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
+        await interaction.response.defer()
         await ensure_user(uid, lang)
 
         is_admin = _is_admin(interaction)
@@ -1379,16 +1388,20 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
                 project, uid, "lead", is_admin, caller_guild_id=str(interaction.guild.id)
             )
         except service.ProjectNotFound:
-            await interaction.response.send_message(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
         except service.ProjectPermissionError:
-            await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         from time_tracking import service as tt_service
 
-        await tt_service.set_member_rate(project_id, str(member.id), hourly_rate)
-        await interaction.response.send_message(
+        try:
+            await tt_service.set_member_rate(project_id, str(member.id), hourly_rate)
+        except ValueError as val_err:
+            await interaction.followup.send(f"❌ {val_err}", ephemeral=True)
+            return
+        await interaction.followup.send(
             f"✅ {t('proj_rate_updated', lang, member=member.display_name, rate=f'{hourly_rate:,.2f}')}",
         )
 

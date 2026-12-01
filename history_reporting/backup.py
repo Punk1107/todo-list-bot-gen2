@@ -128,11 +128,12 @@ async def build_backup_bundle(
                WHERE guild_id=$1
                  AND is_deleted=FALSE
                  AND (COALESCE(is_private, FALSE)=FALSE OR owner_id=$2)
-               ORDER BY created_at DESC""",
+               ORDER BY created_at DESC
+               LIMIT 5000""",
             (str(guild_id), str(user_id)),
         )
         cats_rows = await db.afetchall(
-            "SELECT * FROM categories WHERE owner_id='system' OR owner_id=$1 ORDER BY name",
+            "SELECT * FROM categories WHERE owner_id='system' OR owner_id=$1 ORDER BY name LIMIT 500",
             (str(user_id),),
         )
         docs_rows = await db.afetchall(
@@ -140,18 +141,20 @@ async def build_backup_bundle(
                LEFT JOIN tasks t ON t.task_id = pd.task_id
                WHERE pd.guild_id=$1
                  AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)))
-               ORDER BY pd.updated_at DESC""",
+               ORDER BY pd.updated_at DESC
+               LIMIT 500""",
             (str(guild_id), str(user_id)),
         )
     else:
         tasks_rows = await db.afetchall(
             """SELECT * FROM tasks
                WHERE owner_id=$1 AND is_deleted=FALSE
-               ORDER BY created_at DESC""",
+               ORDER BY created_at DESC
+               LIMIT 5000""",
             (str(user_id),),
         )
         cats_rows = await db.afetchall(
-            "SELECT * FROM categories WHERE owner_id IN ($1, 'system') ORDER BY name",
+            "SELECT * FROM categories WHERE owner_id IN ($1, 'system') ORDER BY name LIMIT 500",
             (str(user_id),),
         )
         docs_rows = await db.afetchall(
@@ -166,7 +169,8 @@ async def build_backup_bundle(
                    )
                )
                  AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$1)))
-               ORDER BY pd.updated_at DESC""",
+               ORDER BY pd.updated_at DESC
+               LIMIT 500""",
             (str(user_id),),
         )
 
@@ -205,19 +209,16 @@ async def build_backup_bundle(
             assignees_map.setdefault(int(ar["task_id"]), []).append(str(ar["user_id"]))
 
         att_rows = await db.afetchall(
-            "SELECT * FROM task_attachments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC",
+            "SELECT * FROM task_attachments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC LIMIT 500",
             (task_ids,),
         )
         attachments_list = [dict(a) for a in (att_rows or [])]
 
-    enriched_tasks: list[dict[str, Any]] = []
     for tr in tasks_list:
         tid = int(tr["task_id"])
-        item = dict(tr)
-        item["checklists"] = checklists_map.get(tid, [])
-        item["comments"] = comments_map.get(tid, [])
-        item["assignees"] = sorted(set(assignees_map.get(tid, [])))
-        enriched_tasks.append(item)
+        tr["checklists"] = checklists_map.get(tid, [])
+        tr["comments"] = comments_map.get(tid, [])
+        tr["assignees"] = sorted(set(assignees_map.get(tid, [])))
 
     def _build_base_exports() -> tuple[bytes, bytes, bytes]:
         p_json = json.dumps(
@@ -226,10 +227,10 @@ async def build_backup_bundle(
                 "scope": clean_scope,
                 "scope_id": str(guild_id if clean_scope == "server" else user_id),
                 "timezone": tz_name,
-                "task_count": len(enriched_tasks),
+                "task_count": len(tasks_list),
                 "doc_count": len(docs_list),
                 "categories": cats_list,
-                "tasks": enriched_tasks,
+                "tasks": tasks_list,
                 "wiki_docs": docs_list,
             },
             ensure_ascii=False,
@@ -248,7 +249,40 @@ async def build_backup_bundle(
 
     payload_json, csv_raw, html_raw = await asyncio.to_thread(_build_base_exports)
 
-    zip_buf = io.BytesIO()
+    # Pre-build wiki markdown entries
+    doc_entries: list[tuple[str, bytes]] = []
+    used_doc_paths: set[str] = set()
+    for doc in docs_list:
+        did = doc.get("doc_id", "0")
+        title = str(doc.get("title") or f"doc_{did}")
+        slug = _safe_filename(doc.get("slug") or title, fallback=f"doc_{did}")
+        rel_path = f"wiki_docs/{did}_{slug}.md"
+        while rel_path in used_doc_paths:
+            rel_path = f"wiki_docs/{did}_{slug}_{len(used_doc_paths)}.md"
+        used_doc_paths.add(rel_path)
+
+        md_text = (
+            f"---\n"
+            f"doc_id: {did}\n"
+            f"title: {title}\n"
+            f"doc_type: {doc.get('doc_type', 'general')}\n"
+            f"project_id: {doc.get('project_id', '')}\n"
+            f"updated_at: {doc.get('updated_at', '')}\n"
+            f"---\n\n"
+            f"{doc.get('content_markdown') or ''}\n"
+        )
+        doc_entries.append((rel_path, md_text.encode("utf-8")))
+
+    # Estimate base compressed size conservatively (~50% + safety margin) for attachment budget
+    base_raw_bytes = (
+        len(payload_json) + len(csv_raw) + len(html_raw) + sum(len(b) for _, b in doc_entries)
+    )
+    remaining_budget = max(0, max_zip_bytes - min(base_raw_bytes, max_zip_bytes) - 512 * 1024)
+    # If uncompressed base is small or compresses well, still keep positive headroom up to max_zip_bytes
+    if remaining_budget == 0 and base_raw_bytes > 0:
+        remaining_budget = max(0, max_zip_bytes - (base_raw_bytes // 2) - 512 * 1024)
+
+    att_entries: list[tuple[str, bytes]] = []
     att_included = 0
     att_manifest_only = 0
     warnings: list[str] = []
@@ -258,60 +292,12 @@ async def build_backup_bundle(
         "",
     ]
 
-    with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("tasks.json", payload_json)
-        zf.writestr("tasks.csv", csv_raw)
-        zf.writestr("dashboard.html", html_raw)
-
-        # Write Markdown wiki docs
-        used_doc_paths: set[str] = set()
-        for doc in docs_list:
-            did = doc.get("doc_id", "0")
-            title = str(doc.get("title") or f"doc_{did}")
-            slug = _safe_filename(doc.get("slug") or title, fallback=f"doc_{did}")
-            rel_path = f"wiki_docs/{did}_{slug}.md"
-            while rel_path in used_doc_paths:
-                rel_path = f"wiki_docs/{did}_{slug}_{len(used_doc_paths)}.md"
-            used_doc_paths.add(rel_path)
-
-            md_text = (
-                f"---\n"
-                f"doc_id: {did}\n"
-                f"title: {title}\n"
-                f"doc_type: {doc.get('doc_type', 'general')}\n"
-                f"project_id: {doc.get('project_id', '')}\n"
-                f"updated_at: {doc.get('updated_at', '')}\n"
-                f"---\n\n"
-                f"{doc.get('content_markdown') or ''}\n"
-            )
-            zf.writestr(rel_path, md_text.encode("utf-8"))
-
-        # Stream attachments within Discord's upload ceiling without downloading oversized blobs into RAM
-        approx_budget = max(0, max_zip_bytes - zip_buf.tell() - 512 * 1024)
-        if attachments_list:
-            sem = asyncio.Semaphore(5)
-
-            async def _download_with_sem(sess: aiohttp.ClientSession, att: dict[str, Any]):
-                known_size = att.get("file_size")
-                if isinstance(known_size, int) and known_size > approx_budget:
-                    return att, None
-                async with sem:
-                    content = await _fetch_attachment_bytes(
-                        str(att.get("storage_path") or ""),
-                        att.get("public_url"),
-                        sess,
-                        max_bytes=approx_budget,
-                    )
-                    return att, content
-
-            async with aiohttp.ClientSession() as session:
-                downloaded = await asyncio.gather(
-                    *[_download_with_sem(session, att) for att in attachments_list],
-                    return_exceptions=False,
-                )
-
-            used_att_paths: set[str] = set()
-            for att, content in downloaded:
+    # Download attachments incrementally with a hard cumulative RAM/ZIP budget so we never
+    # hold hundreds of MB of oversized blobs in RAM concurrently.
+    if attachments_list:
+        used_att_paths: set[str] = set()
+        async with aiohttp.ClientSession() as session:
+            for att in attachments_list:
                 tid = att.get("task_id", 0)
                 fname = _safe_filename(str(att.get("file_name") or "attachment.bin"))
                 arc_name = f"attachments/{tid}_{fname}"
@@ -319,9 +305,23 @@ async def build_backup_bundle(
                     att_id = att.get("attachment_id") or len(used_att_paths)
                     arc_name = f"attachments/{tid}_{att_id}_{fname}"
                 used_att_paths.add(arc_name)
-                if content is not None and len(content) <= approx_budget:
-                    zf.writestr(arc_name, content)
-                    approx_budget -= len(content)
+
+                known_size = att.get("file_size")
+                if remaining_budget <= 0 or (isinstance(known_size, int) and known_size > remaining_budget):
+                    att_manifest_only += 1
+                    url = att.get("public_url") or att.get("storage_path") or "N/A"
+                    manifest_lines.append(f"[LINK ONLY - size limit] {arc_name} -> {url}")
+                    continue
+
+                content = await _fetch_attachment_bytes(
+                    str(att.get("storage_path") or ""),
+                    att.get("public_url"),
+                    session,
+                    max_bytes=remaining_budget,
+                )
+                if content is not None and len(content) <= remaining_budget:
+                    att_entries.append((arc_name, content))
+                    remaining_budget -= len(content)
                     att_included += 1
                     manifest_lines.append(f"[INCLUDED] {arc_name} ({len(content)} bytes)")
                 else:
@@ -330,27 +330,41 @@ async def build_backup_bundle(
                     url = att.get("public_url") or att.get("storage_path") or "N/A"
                     manifest_lines.append(f"[LINK ONLY - {reason}] {arc_name} -> {url}")
 
-            if att_manifest_only > 0:
-                warnings.append(f"{att_manifest_only} attachment(s) referenced in attachments/MANIFEST.txt")
+        if att_manifest_only > 0:
+            warnings.append(f"{att_manifest_only} attachment(s) referenced in attachments/MANIFEST.txt")
 
-        zf.writestr("attachments/MANIFEST.txt", "\n".join(manifest_lines).encode("utf-8"))
-        readme = (
-            f"Gen 5.0 Portable Archive Bundle\n"
-            f"Scope: {clean_scope}\n"
-            f"Tasks: {len(enriched_tasks)}\n"
-            f"Wiki Docs: {len(docs_list)}\n"
-            f"Attachments Embedded: {att_included} | Manifest Links: {att_manifest_only}\n"
-            f"Open dashboard.html in any browser for interactive offline viewing.\n"
-        )
-        zf.writestr("README.txt", readme.encode("utf-8"))
+    manifest_bytes = "\n".join(manifest_lines).encode("utf-8")
+    readme_bytes = (
+        f"Gen 5.0 Portable Archive Bundle\n"
+        f"Scope: {clean_scope}\n"
+        f"Tasks: {len(tasks_list)}\n"
+        f"Wiki Docs: {len(docs_list)}\n"
+        f"Attachments Embedded: {att_included} | Manifest Links: {att_manifest_only}\n"
+        f"Open dashboard.html in any browser for interactive offline viewing.\n"
+    ).encode("utf-8")
 
-    zip_buf.seek(0)
+    def _assemble_zip() -> io.BytesIO:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("tasks.json", payload_json)
+            zf.writestr("tasks.csv", csv_raw)
+            zf.writestr("dashboard.html", html_raw)
+            for rel_path, md_bytes in doc_entries:
+                zf.writestr(rel_path, md_bytes)
+            for arc_name, raw_bytes in att_entries:
+                zf.writestr(arc_name, raw_bytes)
+            zf.writestr("attachments/MANIFEST.txt", manifest_bytes)
+            zf.writestr("README.txt", readme_bytes)
+        buf.seek(0)
+        return buf
+
+    zip_buf = await asyncio.to_thread(_assemble_zip)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     scope_tag = f"guild_{guild_id}" if clean_scope == "server" else f"user_{user_id}"
     return BackupBundleResult(
         filename=f"backup_{scope_tag}_{stamp}.zip",
         zip_bytes=zip_buf,
-        task_count=len(enriched_tasks),
+        task_count=len(tasks_list),
         doc_count=len(docs_list),
         attachment_files_included=att_included,
         attachment_manifest_only=att_manifest_only,

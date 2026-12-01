@@ -13,7 +13,7 @@ from automation.models import ECARule, SLAPolicy
 def build_rules_embed(rules: list[ECARule], guild_name: str) -> discord.Embed:
     """Builds an embed displaying all ECA automation rules in a server."""
     embed = discord.Embed(
-        title=f"⚡ No-Code ECA Automation Rules — {guild_name}",
+        title=f"⚡ No-Code ECA Automation Rules — {guild_name}"[:256],
         description=(
             "รายการเงื่อนไขและแอ็กชันอัตโนมัติ (Event-Condition-Action) ทั้งหมดของเซิร์ฟเวอร์\n"
             "สร้างใหม่: `/automation create` | สลับเปิด/ปิด: `/automation toggle`"
@@ -29,21 +29,22 @@ def build_rules_embed(rules: list[ECARule], guild_name: str) -> discord.Embed:
         )
         return embed
 
+    budget = 5600 - len(embed.title or "") - len(embed.description or "")
     for r in rules[:15]:
         status_icon = "🟢 [Active]" if r.is_active else "⚪ [Paused]"
         cond_str = ", ".join(f"`{k}={v}`" for k, v in r.condition_json.items()) if r.condition_json else "Always"
         act_str = ", ".join(f"`{k}`" for k in r.action_json.keys()) if r.action_json else "None"
 
+        fname = f"{status_icon} #{r.rule_id}: {r.name}"[:256]
         field_value = (
             f"**Event:** `{r.trigger_event}`\n"
-            f"**Conditions:** {cond_str}\n"
-            f"**Actions:** {act_str}"
-        )
-        embed.add_field(
-            name=f"{status_icon} #{r.rule_id}: {r.name}",
-            value=field_value,
-            inline=False,
-        )
+            f"**Conditions:** {cond_str[:400]}\n"
+            f"**Actions:** {act_str[:400]}"
+        )[:1024]
+        if len(fname) + len(field_value) > budget:
+            break
+        embed.add_field(name=fname, value=field_value, inline=False)
+        budget -= len(fname) + len(field_value)
 
     if len(rules) > 15:
         embed.set_footer(text=f"แสดง 15 จากทั้งหมด {len(rules)} กฎ")
@@ -54,7 +55,7 @@ def build_rules_embed(rules: list[ECARule], guild_name: str) -> discord.Embed:
 def build_escalation_embed(escalations: list[dict[str, Any]], guild_name: str) -> discord.Embed:
     """Builds an embed showing currently escalated pending tasks."""
     embed = discord.Embed(
-        title=f"🚨 Escalation Policies Status — {guild_name}",
+        title=f"🚨 Escalation Policies Status — {guild_name}"[:256],
         description=(
             "ติดตามงานระดับวิกฤต (P6/P7) ที่ค้างในสถานะ Pending และถูกยกระดับการแจ้งเตือน\n"
             "• **Level 1 (12h):** แจ้งเตือนในห้องโปรเจกต์\n"
@@ -71,24 +72,25 @@ def build_escalation_embed(escalations: list[dict[str, Any]], guild_name: str) -
         )
         return embed
 
+    budget = 5600 - len(embed.title or "") - len(embed.description or "")
     for e in escalations[:12]:
         lvl = int(e.get("escalation_level", 0))
         badge = "🚨 Level 2 (18h+ Lead Alert)" if lvl >= 2 else "⚠️ Level 1 (12h+ Pending)"
-        task_title = e.get("task", "Untitled")
+        task_title = str(e.get("task") or "Untitled")
         task_id = e.get("task_id")
         prio = e.get("priority", 6)
-        proj = e.get("project_name") or "General"
+        proj = str(e.get("project_name") or "General")[:100]
         owner = f"<@{e.get('owner_id')}>" if e.get("owner_id") else "Unassigned"
 
+        fname = f"[{badge}] Task #{task_id}: {task_title}"[:256]
         field_value = (
             f"**Project:** {proj} | **Owner:** {owner}\n"
             f"**Priority:** P{prio} | **Status:** `{e.get('status', 'Pending')}`"
-        )
-        embed.add_field(
-            name=f"[{badge}] Task #{task_id}: {task_title}",
-            value=field_value,
-            inline=False,
-        )
+        )[:1024]
+        if len(fname) + len(field_value) > budget:
+            break
+        embed.add_field(name=fname, value=field_value, inline=False)
+        budget -= len(fname) + len(field_value)
 
     return embed
 
@@ -173,7 +175,7 @@ def build_sla_status_embed(project_name: str, status_data: dict[str, Any]) -> di
 def build_sla_breaches_embed(breaches: list[dict[str, Any]], guild_name: str) -> discord.Embed:
     """Builds an embed listing all breached SLA tasks in a guild."""
     embed = discord.Embed(
-        title=f"💥 SLA Breaches Report — {guild_name}",
+        title=f"💥 SLA Breaches Report — {guild_name}"[:256],
         description="รายการงานที่เกินกำหนดเวลาส่งมอบตามข้อตกลง SLA และยังไม่เสร็จสิ้นสมบูรณ์",
         color=discord.Color.dark_red(),
     )
@@ -186,19 +188,21 @@ def build_sla_breaches_embed(breaches: list[dict[str, Any]], guild_name: str) ->
         )
         return embed
 
+    budget = 5600 - len(embed.title or "") - len(embed.description or "")
     for b in breaches[:15]:
         tid = b.get("task_id")
-        title = b.get("task", "Untitled")
-        proj = b.get("project_name", "General")
+        title = str(b.get("task") or "Untitled")
+        proj = str(b.get("project_name") or "General")[:100]
         dl = b.get("target_deadline")
         dl_str = dl.strftime("%Y-%m-%d %H:%M UTC") if isinstance(dl, datetime) else str(dl)
         owner = f"<@{b.get('owner_id')}>" if b.get("owner_id") else "Unassigned"
 
-        embed.add_field(
-            name=f"❌ Task #{tid}: {title}",
-            value=f"**Project:** {proj} | **Owner:** {owner}\n**Target Deadline:** `{dl_str}`",
-            inline=False,
-        )
+        fname = f"❌ Task #{tid}: {title}"[:256]
+        fval = f"**Project:** {proj} | **Owner:** {owner}\n**Target Deadline:** `{dl_str}`"[:1024]
+        if len(fname) + len(fval) > budget:
+            break
+        embed.add_field(name=fname, value=fval, inline=False)
+        budget -= len(fname) + len(fval)
 
     if len(breaches) > 15:
         embed.set_footer(text=f"แสดง 15 จากทั้งหมด {len(breaches)} รายการ")

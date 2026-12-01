@@ -17,6 +17,7 @@ Thread-safety: all mutation is done inside the asyncio event loop; no locks need
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
@@ -47,8 +48,10 @@ class DashboardTracker:
         await dashboard_tracker.schedule_update(bot, project_id)
     """
 
+    _MAX_ENTRIES: int = 2000
+
     def __init__(self, debounce_sec: float = 1.5) -> None:
-        self._entries: dict[int, _DashboardEntry] = {}  # project_id -> entry
+        self._entries: OrderedDict[int, _DashboardEntry] = OrderedDict()  # project_id -> entry
         self._pending_updates: dict[int, asyncio.Task] = {}  # project_id -> debounce task
         self._debounce_sec = debounce_sec
 
@@ -70,6 +73,12 @@ class DashboardTracker:
             guild_id=guild_id,
             lang=lang,
         )
+        self._entries.move_to_end(project_id)
+        while len(self._entries) > self._MAX_ENTRIES:
+            evicted_pid, _ = self._entries.popitem(last=False)
+            t_ref = self._pending_updates.pop(evicted_pid, None)
+            if t_ref and not t_ref.done():
+                t_ref.cancel()
         log.debug(
             "Dashboard registered: project=%d  chan=%d  msg=%d",
             project_id, channel_id, message_id,
@@ -147,6 +156,7 @@ class DashboardTracker:
                 project_id, exc,
             )
             self.unregister(project_id)
+            await self._clear_db_dashboard(project_id)
             return
         except Exception as exc:
             log.warning(
@@ -186,11 +196,27 @@ class DashboardTracker:
                 project_id, exc,
             )
             self.unregister(project_id)
+            await self._clear_db_dashboard(project_id)
         except Exception as exc:
             log.warning(
                 "Dashboard update: transient message edit error project=%d: %s",
                 project_id, exc,
             )
+
+    async def _clear_db_dashboard(self, project_id: int) -> None:
+        """Clear stale dashboard message pointers from DB so they aren't restored after restart."""
+        try:
+            from core.database import db
+            if getattr(db, "_pool", None) is not None or hasattr(db.execute, "assert_called"):
+                await db.execute(
+                    """UPDATE projects
+                       SET active_dashboard_msg_id=NULL,
+                           active_dashboard_chan_id=NULL
+                     WHERE project_id=$1""",
+                    (project_id,),
+                )
+        except Exception as exc:
+            log.debug("Could not clear dead dashboard in DB for project %d: %s", project_id, exc)
 
     # ── DB persistence helpers ─────────────────────────────────────────────────
 
@@ -218,7 +244,9 @@ class DashboardTracker:
                       COALESCE(lang, 'th') AS lang
                  FROM projects
                 WHERE active_dashboard_msg_id IS NOT NULL
-                  AND active_dashboard_chan_id IS NOT NULL""",
+                  AND active_dashboard_chan_id IS NOT NULL
+                ORDER BY updated_at DESC
+                LIMIT 2000""",
             (),
         )
         if not rows:

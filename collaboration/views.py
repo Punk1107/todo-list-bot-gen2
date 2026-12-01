@@ -29,6 +29,25 @@ from utils.helpers import get_user_lang, get_user_timezone, ensure_user, format_
 
 log = logging.getLogger(__name__)
 
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_bg_task(coro, *, name: str = "collab_bg") -> asyncio.Task:
+    """Create a tracked background task with done-callback exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        _BG_TASKS.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            log.error("Collaboration background task %s failed: %s", name, exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Embed builders
 # ─────────────────────────────────────────────────────────────────────────────
@@ -117,7 +136,8 @@ class ProjectSelectDropdown(ui.Select):
                 t("proj_not_found", self.lang, project_id=proj_id), ephemeral=True
             )
             return
-        if not is_admin and proj.owner_id != actor_id:
+        is_home_admin = is_admin and str(proj.guild_id) == str(guild_id)
+        if not is_home_admin and proj.owner_id != actor_id:
             role = await service.get_member_role(proj_id, actor_id)
             if role is None:
                 await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
@@ -206,34 +226,52 @@ def build_board_embed(board: BoardData, lang: str, column: str = "pending", swim
 
     title_suffix = f" (Swimlane: {swimlane.title()})" if swimlane else ""
     embed = discord.Embed(
-        title=f"{p.emoji} {p.name} — {col_emoji} {col_name}{title_suffix}",
+        title=f"{p.emoji} {p.name} — {col_emoji} {col_name}{title_suffix}"[:256],
         color=color,
     )
     embed.description = (
         f"{_progress_bar(board.progress_pct)}  "
         f"({board.done_count}/{board.total - len(board.cancelled)} {t('proj_tasks_done', lang)})"
-    )
+    )[:4096]
 
     if not tasks:
         embed.add_field(name="\u200b", value=f"> *{t('proj_board_empty_col', lang, column=col_name)}*", inline=False)
     else:
-        # If swimlane grouping is requested:
+        # If swimlane grouping is requested (enforce <=5700 total embed char budget):
         if swimlane == "assignee":
             groups: dict[str, list] = {}
             for t_item in tasks:
                 key = f"<@{t_item.assignees[0]}>" if t_item.assignees else "👤 *Unassigned*"
                 groups.setdefault(key, []).append(t_item)
+            budget = 5600 - len(embed.title or "") - len(embed.description or "")
+            shown_groups = 0
             for group_name, group_tasks in list(groups.items())[:25]:
-                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]} ({t_item.priority_emoji})" for t_item in group_tasks[:5])[:1024]
-                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})"[:256], value=items_str or "—", inline=False)
+                fname = f"🏊 {group_name} ({len(group_tasks)})"[:256]
+                fval = ("\n".join(f"• `{t_item.task_id}` {t_item.task[:45]} ({t_item.priority_emoji})" for t_item in group_tasks[:5]) or "—")[:1024]
+                if len(fname) + len(fval) > budget:
+                    break
+                embed.add_field(name=fname, value=fval, inline=False)
+                budget -= len(fname) + len(fval)
+                shown_groups += 1
+            if shown_groups < len(groups):
+                embed.set_footer(text=f"+{len(groups) - shown_groups} more group(s)"[:2048])
         elif swimlane == "priority":
             groups = {}
             for t_item in tasks:
                 key = f"{t_item.priority_emoji} Priority {t_item.priority}"
                 groups.setdefault(key, []).append(t_item)
+            budget = 5600 - len(embed.title or "") - len(embed.description or "")
+            shown_groups = 0
             for group_name, group_tasks in sorted(groups.items(), reverse=True)[:25]:
-                items_str = "\n".join(f"• `{t_item.task_id}` {t_item.task[:45]}" for t_item in group_tasks[:5])[:1024]
-                embed.add_field(name=f"🏊 {group_name} ({len(group_tasks)})"[:256], value=items_str or "—", inline=False)
+                fname = f"🏊 {group_name} ({len(group_tasks)})"[:256]
+                fval = ("\n".join(f"• `{t_item.task_id}` {t_item.task[:45]}" for t_item in group_tasks[:5]) or "—")[:1024]
+                if len(fname) + len(fval) > budget:
+                    break
+                embed.add_field(name=fname, value=fval, inline=False)
+                budget -= len(fname) + len(fval)
+                shown_groups += 1
+            if shown_groups < len(groups):
+                embed.set_footer(text=f"+{len(groups) - shown_groups} more group(s)"[:2048])
         else:
             for task in tasks[:8]:  # Discord embed limit: show up to 8 per column
                 assignee_str = ""
@@ -422,7 +460,10 @@ class CreateProjectModal(ui.Modal):
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.error("CreateProjectModal.on_error: %s", error, exc_info=True)
         lang = await get_user_lang(interaction.user.id)
-        await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
+        if interaction.response.is_done():
+            await interaction.followup.send(t("err_generic", lang), ephemeral=True)
+        else:
+            await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
 
 
 class AddProjectTaskModal(ui.Modal):
@@ -514,8 +555,12 @@ class AddProjectTaskModal(ui.Modal):
         await interaction.response.send_message(embed=embed, view=view)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        log.error("AddProjectTaskModal.on_error: %s", error, exc_info=True)
         lang = self.lang
-        await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
+        if interaction.response.is_done():
+            await interaction.followup.send(t("err_generic", lang), ephemeral=True)
+        else:
+            await interaction.response.send_message(t("err_generic", lang), ephemeral=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -807,7 +852,7 @@ class ProjectCompleteConfirmView(ui.View):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
         # Broadcast celebratory message to Discord channel and DM all project stakeholders
-        asyncio.create_task(
+        _spawn_bg_task(
             service.notify_project_completed(
                 bot=interaction.client,
                 project=self.project,
@@ -815,7 +860,8 @@ class ProjectCompleteConfirmView(ui.View):
                 guild=interaction.guild,
                 trigger_channel=interaction.channel,
                 complete_all_tasks=True,
-            )
+            ),
+            name=f"notify_project_completed_{self.project_id}",
         )
 
         if self.parent_dashboard_view and getattr(self.parent_dashboard_view, "_message", None):
@@ -846,7 +892,7 @@ class ProjectCompleteConfirmView(ui.View):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
         # Broadcast celebratory message to Discord channel and DM all project stakeholders
-        asyncio.create_task(
+        _spawn_bg_task(
             service.notify_project_completed(
                 bot=interaction.client,
                 project=self.project,
@@ -854,7 +900,8 @@ class ProjectCompleteConfirmView(ui.View):
                 guild=interaction.guild,
                 trigger_channel=interaction.channel,
                 complete_all_tasks=False,
-            )
+            ),
+            name=f"notify_project_completed_{self.project_id}",
         )
 
         if self.parent_dashboard_view and getattr(self.parent_dashboard_view, "_message", None):
@@ -994,7 +1041,7 @@ class ProjectDashboardView(ui.View):
             return
         embed = build_project_dashboard_embed(stats, lang)
         self._message = interaction.message
-        await interaction.message.edit(embed=embed, view=self)
+        await interaction.edit_original_response(embed=embed, view=self)
         await _register_live_dashboard(self, interaction)
 
     @ui.button(label="📋 Board", style=discord.ButtonStyle.secondary, custom_id="proj_dash_board", row=0)
@@ -1020,7 +1067,7 @@ class ProjectDashboardView(ui.View):
             await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         else:
             view._message = interaction.message
-            await interaction.message.edit(embed=embed, view=view)
+            await interaction.edit_original_response(embed=embed, view=view)
 
     @ui.button(label="👥 Members", style=discord.ButtonStyle.secondary, custom_id="proj_dash_members", row=0)
     async def btn_members(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1035,7 +1082,7 @@ class ProjectDashboardView(ui.View):
         embed = build_members_embed(members, project, lang)
         view  = MembersView(project, lang, self.user, members)
         view._message = interaction.message
-        await interaction.message.edit(embed=embed, view=view)
+        await interaction.edit_original_response(embed=embed, view=view)
 
     @ui.button(label="📜 Activity", style=discord.ButtonStyle.secondary, custom_id="proj_dash_activity", row=0)
     async def btn_activity(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1049,7 +1096,7 @@ class ProjectDashboardView(ui.View):
             return
         embed = build_activity_embed(activities, project, lang)
         self._message = interaction.message
-        await interaction.message.edit(embed=embed, view=self)
+        await interaction.edit_original_response(embed=embed, view=self)
 
     @ui.button(label="📎 Files", style=discord.ButtonStyle.secondary, custom_id="proj_dash_files", row=0)
     async def btn_files(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1363,7 +1410,7 @@ class BoardColumnSelect(ui.Select):
             return
         embed = build_board_embed(board, self.lang, col)
         view  = ProjectBoardView(self.project_id, self.guild_id, self.lang, self.user, board, current_col=col)
-        await interaction.message.edit(embed=embed, view=view)
+        await interaction.edit_original_response(embed=embed, view=view)
 
 
 class TaskDiscussionView(ui.View):
@@ -1464,6 +1511,7 @@ class TaskDiscussionView(ui.View):
             )
             reserved = True
             thread_name = f"#{task.task_id} {task.task}".replace("\n", " ")[:100]
+            private_member_ids: list[str] = []
             if thread_type == "public":
                 starter = await channel.send(
                     t("proj_thread_starter", self.lang, task_id=task.task_id, task_name=task.task),
@@ -1487,20 +1535,7 @@ class TaskDiscussionView(ui.View):
                     self.project_id, self.guild_id
                 )}
                 member_ids.add(project.owner_id)
-                for member_id in sorted(member_ids):
-                    if not str(member_id).isdigit():
-                        continue
-                    mid = int(member_id)
-                    member = interaction.guild.get_member(mid)
-                    if member is None:
-                        try:
-                            member = await interaction.guild.fetch_member(mid)
-                        except (discord.NotFound, discord.HTTPException):
-                            continue
-                    try:
-                        await created_thread.add_user(member)
-                    except discord.HTTPException as exc:
-                        log.debug("Could not add member %s to private thread %s: %s", mid, created_thread.id, exc)
+                private_member_ids = sorted(member_ids)
 
             await service.complete_project_task_thread(
                 task.task_id, self.project_id, self.guild_id, created_thread.id
@@ -1511,6 +1546,36 @@ class TaskDiscussionView(ui.View):
                 ephemeral=True,
             )
             self.stop()
+
+            if private_member_ids and interaction.guild is not None:
+                guild_ref = interaction.guild
+                thread_ref = created_thread
+
+                async def _add_members_bg() -> None:
+                    sem = asyncio.Semaphore(3)
+
+                    async def _add_one(member_id: str) -> None:
+                        if not str(member_id).isdigit():
+                            return
+                        mid = int(member_id)
+                        async with sem:
+                            member = guild_ref.get_member(mid)
+                            if member is None:
+                                try:
+                                    member = await guild_ref.fetch_member(mid)
+                                except (discord.NotFound, discord.HTTPException):
+                                    return
+                            try:
+                                await thread_ref.add_user(member)
+                            except discord.HTTPException as exc:
+                                log.debug(
+                                    "Could not add member %s to private thread %s: %s",
+                                    mid, thread_ref.id, exc,
+                                )
+
+                    await asyncio.gather(*(_add_one(mid) for mid in private_member_ids), return_exceptions=True)
+
+                _spawn_bg_task(_add_members_bg(), name=f"thread_add_members_{task.task_id}")
         except service.ProjectPermissionError:
             await interaction.followup.send(t("proj_no_permission", self.lang), ephemeral=True)
         except service.ProjectNotFound:
@@ -1663,7 +1728,7 @@ class ProjectBoardView(ui.View):
             return
         embed = build_project_dashboard_embed(stats, self.lang)
         view  = ProjectDashboardView(self.project_id, self.guild_id, self.lang, self.user)
-        await interaction.message.edit(embed=embed, view=view)
+        await interaction.edit_original_response(embed=embed, view=view)
 
     @ui.button(label="🧵 Task Thread", style=discord.ButtonStyle.secondary, custom_id="board_thread_btn", row=2)
     async def btn_thread(self, interaction: discord.Interaction, button: ui.Button) -> None:
@@ -1951,9 +2016,9 @@ class MembersView(ui.View):
 
         view = AddMemberView(self.project, self.lang, interaction.user, parent_view=self)
         embed = discord.Embed(
-            title=f"{self.project.emoji} {t('proj_add_member_ui_title', self.lang)}",
+            title=f"{self.project.emoji} {t('proj_add_member_ui_title', self.lang)}"[:256],
             description=t("proj_add_member_ui_desc", self.lang, project=self.project.name),
-            color=int(self.project.color.lstrip("#"), 16) if self.project.color.startswith("#") else 0x5865F2,
+            color=_safe_hex_color(self.project.color),
         )
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
@@ -1964,7 +2029,7 @@ class MembersView(ui.View):
         stats = await service.get_project_stats(self.project.project_id, caller_gid)
         embed = build_project_dashboard_embed(stats, self.lang)
         view  = ProjectDashboardView(self.project.project_id, caller_gid, self.lang, self.user)
-        await interaction.message.edit(embed=embed, view=view)
+        await interaction.edit_original_response(embed=embed, view=view)
 
 
 def build_project_permissions_embed(

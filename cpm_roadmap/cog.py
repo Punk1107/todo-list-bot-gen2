@@ -75,7 +75,8 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
             return
 
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
-        if not is_admin and project.owner_id != uid:
+        is_home_admin = is_admin and str(project.guild_id) == guild_id
+        if not is_home_admin and project.owner_id != uid:
             role = await collab_service.get_member_role(project_id, uid)
             if role is None:
                 await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
@@ -123,8 +124,9 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
             return
 
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        is_home_admin = is_admin and str(project.guild_id) == guild_id
         role = await collab_service.get_member_role(project_id, uid)
-        if not (is_admin or project.owner_id == uid or role in ("owner", "lead", "member")):
+        if not (is_home_admin or project.owner_id == uid or role in ("owner", "lead", "member")):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -164,8 +166,9 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
             return
 
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        is_home_admin = is_admin and str(project.guild_id) == guild_id
         role = await collab_service.get_member_role(project_id, uid)
-        if not (is_admin or project.owner_id == uid or role in ("owner", "lead", "member")):
+        if not (is_home_admin or project.owner_id == uid or role in ("owner", "lead", "member")):
             await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 

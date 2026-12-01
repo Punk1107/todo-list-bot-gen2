@@ -188,30 +188,61 @@ class TaskCustomFieldsView(ui.View):
         input_fields = [f for f in field_defs if f.field_type != CustomFieldType.SELECT.value]
         self._input_fields = input_fields
         self.edit_inputs_btn.disabled = (len(input_fields) == 0)
+        if len(input_fields) > 5:
+            # Add extra modal page buttons (5 inputs per Discord Modal) for fields 6–15
+            for page_idx in range(1, min(3, (len(input_fields) + 4) // 5)):
+                start = page_idx * 5
+                end = min(len(input_fields), start + 5)
+                btn = ui.Button(
+                    label=f"📝 Fields {start + 1}-{end}",
+                    style=discord.ButtonStyle.secondary,
+                    row=4,
+                )
+
+                async def _open_page(inter: discord.Interaction, _s: int = start, _e: int = end) -> None:
+                    lang = await get_user_lang(str(inter.user.id))
+                    modal = CustomFieldTextModal(
+                        task_id=self.task_id,
+                        task_title=self.task_title,
+                        guild_id=self.guild_id,
+                        input_fields=self._input_fields[_s:_e],
+                        current_values=self.current_values,
+                        lang=lang,
+                        origin_view=self,
+                    )
+                    await inter.response.send_modal(modal)
+
+                btn.callback = _open_page
+                self.add_item(btn)
 
     def make_embed(self) -> discord.Embed:
         embed = discord.Embed(
-            title=f"🧩 {t('field_task_panel_title', self.lang, task_id=self.task_id)}",
-            description=f"**#{self.task_id} — {self.task_title}**",
+            title=f"🧩 {t('field_task_panel_title', self.lang, task_id=self.task_id)}"[:256],
+            description=f"**#{self.task_id} — {self.task_title}**"[:4096],
             color=0x8B5CF6,
         )
         if not self.field_defs:
             embed.add_field(
-                name=t("field_schema_label", self.lang),
-                value=t("field_list_empty", self.lang),
+                name=t("field_schema_label", self.lang)[:256],
+                value=t("field_list_empty", self.lang)[:1024],
                 inline=False,
             )
         else:
+            budget = 5600 - len(embed.title or "") - len(embed.description or "")
             for fd in self.field_defs[:15]:
                 val = self.current_values.get(fd.field_key)
                 req_badge = " *" if fd.is_required else ""
-                val_disp = f"`{val}`" if val is not None else f"*{t('field_unset', self.lang)}*"
-                embed.add_field(
-                    name=f"{fd.type_emoji} {fd.field_label}{req_badge}",
-                    value=f"{val_disp}\n`key: {fd.field_key} · {fd.field_type}`",
-                    inline=True,
-                )
-        embed.set_footer(text=t("footer_text", self.lang))
+                val_str = str(val)
+                if len(val_str) > 250:
+                    val_str = val_str[:249] + "…"
+                val_disp = f"`{val_str}`" if val is not None else f"*{t('field_unset', self.lang)}*"
+                fname = f"{fd.type_emoji} {fd.field_label}{req_badge}"[:256]
+                fval = f"{val_disp}\n`key: {fd.field_key} · {fd.field_type}`"[:1024]
+                if len(fname) + len(fval) > budget:
+                    break
+                embed.add_field(name=fname, value=fval, inline=True)
+                budget -= len(fname) + len(fval)
+        embed.set_footer(text=t("footer_text", self.lang)[:2048])
         return embed
 
     @ui.button(label="📝 Edit Input Fields", style=discord.ButtonStyle.primary, row=4)
@@ -239,19 +270,21 @@ def build_fields_list_embed(
 ) -> discord.Embed:
     """Build a summary Embed listing all custom meta-field definitions for a project."""
     embed = discord.Embed(
-        title=f"🧩 {t('field_list_title', lang, project=project_name)}",
+        title=f"🧩 {t('field_list_title', lang, project=project_name)}"[:256],
         color=0x8B5CF6,
     )
     if not defs:
-        embed.description = f"> {t('field_list_empty', lang)}"
+        embed.description = f"> {t('field_list_empty', lang)}"[:4096]
     else:
-        for fd in defs:
+        budget = 5600 - len(embed.title or "")
+        for fd in defs[:25]:
             extra = f"\nOptions: {', '.join(f'`{o}`' for o in fd.options[:8])}" if fd.options else ""
             req = " · `required`" if fd.is_required else ""
-            embed.add_field(
-                name=f"{fd.type_emoji} {fd.field_label} (`{fd.field_key}`)",
-                value=f"Type: `{fd.field_type}`{req}{extra}",
-                inline=False,
-            )
-    embed.set_footer(text=t("footer_text", lang))
+            fname = f"{fd.type_emoji} {fd.field_label} (`{fd.field_key}`)"[:256]
+            fval = f"Type: `{fd.field_type}`{req}{extra}"[:1024]
+            if len(fname) + len(fval) > budget:
+                break
+            embed.add_field(name=fname, value=fval, inline=False)
+            budget -= len(fname) + len(fval)
+    embed.set_footer(text=t("footer_text", lang)[:2048])
     return embed

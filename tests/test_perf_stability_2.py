@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 
 from core.database import MIGRATIONS, SCHEMA_VERSION, BulkWriter, QueryCache, StatsCache, UserCache, _split_sql_statements, db
@@ -613,3 +616,557 @@ class TestPerfStabilityPhase3:
         ):
             with pytest.raises(agile_service.SprintAlreadyActiveError):
                 await agile_service.start_sprint(sprint_id=2, project_id=10)
+
+
+class TestPerfStabilityPhase4:
+    """Regression suite for Gen 5 Performance & Stability Overhaul (Round 2 — Pillars 1–7)."""
+
+    # ── Pillar 1: Runtime Crashes, DB/Pool Safety, Shutdown & RLS ─────────────
+
+    @pytest.mark.asyncio
+    async def test_pillar1_gamification_asyncio_and_query_cache_isolation(self) -> None:
+        """gamification.cog has module-level asyncio; QueryCache isolates fetchone vs fetchall & copies lists."""
+        import gamification.cog as gam_cog
+        from core.database import QueryCache
+
+        assert hasattr(gam_cog, "asyncio")
+
+        qc = QueryCache(ttl=60.0)
+        sql = "SELECT * FROM tasks WHERE owner_id = $1"
+        params = ("u1",)
+        list_val = [{"task_id": 1}, {"task_id": 2}]
+        qc.set(sql, params, list_val, mode="all")
+        qc.set(sql, params, {"task_id": 1}, mode="one")
+
+        got_all = qc.get(sql, params, mode="all")
+        got_one = qc.get(sql, params, mode="one")
+        assert isinstance(got_all, list) and len(got_all) == 2
+        assert isinstance(got_one, dict) and got_one["task_id"] == 1
+        # Mutating caller copy must not corrupt cached list
+        got_all.append({"task_id": 999})
+        assert len(qc.get(sql, params, mode="all")) == 2
+
+    @pytest.mark.asyncio
+    async def test_pillar1_db_acquire_timeout_and_todobot_concurrent_close(self) -> None:
+        """db.acquire passes timeout & releases safely; TodoBot.close() awaits concurrent close."""
+        from core.database import DatabaseManager
+        from main import TodoBot
+
+        d = DatabaseManager()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_pool.acquire = AsyncMock(return_value=mock_conn)
+        mock_pool.release = AsyncMock()
+        d._pool = mock_pool
+
+        async with d.acquire(timeout=4.5) as conn:
+            assert conn is mock_conn
+        mock_pool.acquire.assert_awaited_once()
+        passed_timeout = mock_pool.acquire.await_args.kwargs.get("timeout")
+        assert passed_timeout is not None and 0.0 < passed_timeout <= 4.5
+        mock_pool.release.assert_awaited_once_with(mock_conn)
+
+        # Concurrent TodoBot.close() waits on _close_event instead of racing
+        bot = TodoBot.__new__(TodoBot)
+        bot._closing = False
+        bot._close_event = asyncio.Event()
+        bot._bg_tasks = set()
+        bot._webserver_runner = None
+        bot._health_monitor = None
+        bot.unload_extension = AsyncMock()
+
+        close_calls = 0
+
+        async def _slow_super_close(_self) -> None:
+            nonlocal close_calls
+            close_calls += 1
+            await asyncio.sleep(0.02)
+
+        with (
+            patch("discord.ext.commands.Bot.close", new=_slow_super_close),
+            patch("realtime.service.stop_realtime", new=AsyncMock()),
+            patch("storage.service.close_client", new=AsyncMock()),
+            patch("analytics.cog.close_client", new=AsyncMock()),
+            patch("core.database.db.close", new=AsyncMock()),
+            patch("monitoring.logger_setup.stop_logging"),
+        ):
+            await asyncio.gather(bot.close(), bot.close())
+            assert close_calls == 1
+            assert bot._close_event.is_set()
+
+    def test_pillar1_rls_tasks_uses_non_recursive_security_definer_helper(self) -> None:
+        """01_rls_functions.sql defines is_task_assigned; 02_rls_tasks.sql avoids recursive task_assignments subquery."""
+        from pathlib import Path
+
+        fn_sql = Path("security_rls/sql/01_rls_functions.sql").read_text(encoding="utf-8")
+        tasks_sql = Path("security_rls/sql/02_rls_tasks.sql").read_text(encoding="utf-8")
+
+        assert "CREATE OR REPLACE FUNCTION is_task_assigned" in fn_sql
+        assert "SECURITY DEFINER" in fn_sql
+        assert "is_task_assigned(tasks.task_id, current_app_user())" in tasks_sql
+        assert "FROM public.task_assignments" not in tasks_sql
+
+    # ── Pillar 2: Security, DoS & Multi-Tenant Boundaries ─────────────────────
+
+    def test_pillar2_boolean_parser_bounds_and_rate_limiter_cap(self) -> None:
+        """BooleanSearchParser rejects deep nesting/unicode digits/int32 overflow; RateLimiter bounds buckets."""
+        from search_recommendation.boolean_parser import BooleanSearchParser, tokenize
+        from core.security import RateLimiter
+
+        def _parse(q: str):
+            return BooleanSearchParser(tokenize(q)).parse()
+
+        # Deep nesting > MAX_DEPTH (16) raises ValueError
+        with pytest.raises(ValueError):
+            _parse("(" * 20 + "hello" + ")" * 20)
+        # Too many terms > MAX_TERMS (20) raises ValueError
+        with pytest.raises(ValueError):
+            _parse(" ".join(f"w{i}" for i in range(25)))
+        # Too many subquery terms > MAX_SUBQUERY_TERMS (5)
+        with pytest.raises(ValueError):
+            _parse(" ".join(f"assignee:u{i}" for i in range(7)))
+        # Unicode digits fall back to safe ILIKE; ASCII int32 overflow raises ValueError
+        params_u: list = []
+        sql_u = _parse("project:٢٣").to_sql(params_u)
+        assert "p.name ILIKE" in sql_u and "t.project_id =" not in sql_u
+        with pytest.raises(ValueError):
+            _parse("project:99999999999")
+        # Iterative NOT works within MAX_DEPTH and rejects excessive NOT chains cleanly with ValueError (no RecursionError)
+        assert _parse("NOT " * 10 + "bug") is not None
+        with pytest.raises(ValueError):
+            _parse("NOT " * 30 + "bug")
+
+        rl = RateLimiter()
+        rl._MAX_BUCKETS = 10
+        for i in range(25):
+            rl.check_command(f"user_{i}")
+        assert len(rl._cmds) <= 10
+
+    @pytest.mark.asyncio
+    async def test_pillar2_alert_dispatcher_per_guild_rate_limit_and_federated_admin_scope(self) -> None:
+        """AlertDispatcher isolates guild rate limits; partner-guild admin is not home admin."""
+        from monitoring.alert_dispatcher import AlertDispatcher
+        from collaboration import service as collab_service
+        from collaboration.models import Project
+
+        dispatcher = AlertDispatcher(bot=MagicMock(), channel_id=12345)
+        dispatcher.update_guild_rate_limit("g1", 120)
+        dispatcher.update_guild_rate_limit("g2", 45)
+        dispatcher.update_guild_rate_limit("g3", 5)  # clamped to floor 30s
+        assert dispatcher._guild_rate_limits["g1"] == 120
+        assert dispatcher._guild_rate_limits["g2"] == 45
+        assert dispatcher._guild_rate_limits["g3"] == 30
+
+        proj = Project(
+            project_id=50,
+            guild_id="home_g",
+            name="CrossGuild",
+            description=None,
+            owner_id="owner_1",
+            status="active",
+            color="#5865F2",
+            emoji="📁",
+            channel_id=None,
+            role_id=None,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+        # Admin from partner_g must NOT bypass member role check via is_guild_admin
+        with patch.object(collab_service, "get_member_role", new=AsyncMock(return_value=None)):
+            with pytest.raises(collab_service.ProjectPermissionError):
+                await collab_service.require_role(
+                    proj, "partner_admin", "lead", is_guild_admin=True, caller_guild_id="partner_g"
+                )
+            # Home guild admin IS authorized
+            await collab_service.require_role(
+                proj, "home_admin", "lead", is_guild_admin=True, caller_guild_id="home_g"
+            )
+
+    # ── Pillar 3: Realtime, Ensure-User, Storage & Backup ─────────────────────
+
+    @pytest.mark.asyncio
+    async def test_pillar3_realtime_heartbeat_skip_and_ws_error_reconnect(self) -> None:
+        """Heartbeat-only task updates skip cache/dashboard churn; PhoenixWSClient closes WS on phx_error."""
+        from realtime.dispatcher import RealtimeDispatcher
+        from realtime.client import PhoenixWSClient
+
+        disp = RealtimeDispatcher(bot=MagicMock())
+        with (
+            patch("core.database.db.query_cache.invalidate_table") as mock_inv,
+            patch.object(disp, "_trigger_dashboard_update", new=AsyncMock()) as mock_sched,
+        ):
+            await disp.on_task_change({
+                "type": "UPDATE",
+                "record": {"task_id": 1, "project_id": 5, "task": "A", "last_reminder": "2026-01-01T00:00:00Z"},
+                "old_record": {"task_id": 1, "project_id": 5, "task": "A", "last_reminder": None},
+            })
+            mock_inv.assert_not_called()
+            mock_sched.assert_not_awaited()
+
+        client = PhoenixWSClient("https://example.supabase.co", "key", heartbeat_sec=1)
+        assert client._heartbeat_sec >= 5
+        mock_ws = MagicMock()
+        mock_ws.closed = False
+        mock_ws.close = AsyncMock()
+        client._ws = mock_ws
+        await client._handle_message(json.dumps({
+            "topic": "realtime:public:tasks",
+            "event": "phx_error",
+            "payload": {},
+            "ref": "1",
+        }))
+        mock_ws.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_pillar3_ensure_user_cache_first_and_storage_unique_path_rollback(self) -> None:
+        """ensure_user reads before INSERT ON CONFLICT; storage generates unique path & rolls back on DB failure."""
+        from utils.helpers import ensure_user
+        from core.database import db as core_db
+        from storage import service as storage_service
+
+        core_db.user_cache.invalidate("u_cached_check")
+        existing_row = {
+            "user_id": "u_cached_check",
+            "lang": "en",
+            "timezone": "UTC",
+            "channel_id": None,
+            "notify_enabled": 1,
+            "digest_enabled": 1,
+            "digest_hour": 8,
+            "theme": "default",
+            "role": "user",
+        }
+        with (
+            patch.object(core_db, "afetchone", new=AsyncMock(return_value=existing_row)) as mock_fetch,
+            patch.object(core_db, "aexecute", new=AsyncMock()) as mock_exec,
+        ):
+            await ensure_user("u_cached_check", "th")
+            mock_fetch.assert_awaited_once()
+            mock_exec.assert_not_awaited()
+        core_db.user_cache.invalidate("u_cached_check")
+
+        p1 = storage_service._build_object_path(10, "doc.pdf")
+        p2 = storage_service._build_object_path(10, "doc.pdf")
+        assert p1 != p2
+
+        mock_client = MagicMock()
+        mock_client.upload_file = AsyncMock(return_value="https://cdn.example/f")
+        mock_client.delete_file = AsyncMock()
+        mock_resp = MagicMock(status=200, content=None)
+        mock_resp.read = AsyncMock(return_value=b"%PDF-1.4 data")
+        mock_get_ctx = MagicMock(__aenter__=AsyncMock(return_value=mock_resp), __aexit__=AsyncMock())
+        mock_http = MagicMock()
+        mock_http.get = MagicMock(return_value=mock_get_ctx)
+        att = MagicMock(spec=discord.Attachment)
+        att.size = 13
+        att.filename = "report.pdf"
+        att.url = "https://cdn.discordapp.com/report.pdf"
+        from types import SimpleNamespace
+        fake_cfg = SimpleNamespace(
+            storage=SimpleNamespace(enabled=True, max_file_size_mb=10, allowed_extensions=("pdf",))
+        )
+        with (
+            patch.object(storage_service, "config", fake_cfg),
+            patch.object(storage_service, "_get_http_session", return_value=mock_http),
+            patch.object(storage_service, "_get_client", return_value=mock_client),
+            patch.object(storage_service.db, "fetchone", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        ):
+            with pytest.raises(RuntimeError, match="db down"):
+                await storage_service.upload_attachment(
+                    task_id=10,
+                    discord_attachment=att,
+                    uploader_id="u1",
+                )
+            mock_client.delete_file.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_pillar3_backup_incremental_budget(self) -> None:
+        """build_backup_bundle stops downloading attachments once byte budget is reached."""
+        from history_reporting import backup as backup_mod
+
+        fake_tasks = [{"task_id": 1, "task": "T1", "status": "Pending", "priority": 1}]
+        fake_atts = [
+            {"attachment_id": i, "task_id": 1, "file_name": f"f{i}.bin", "file_size": 450_000, "storage_path": f"p/{i}", "public_url": None}
+            for i in range(5)
+        ]
+        dl_calls = 0
+
+        async def _fake_dl(*_args, **_kwargs):
+            nonlocal dl_calls
+            dl_calls += 1
+            return b"X" * 450_000
+
+        async def _fake_fetchall(sql: str, *_a, **_kw):
+            if "FROM tasks" in sql:
+                return fake_tasks
+            if "FROM task_attachments" in sql:
+                return fake_atts
+            return []
+
+        with (
+            patch.object(backup_mod.db, "afetchall", new=AsyncMock(side_effect=_fake_fetchall)),
+            patch.object(backup_mod, "_fetch_attachment_bytes", new=_fake_dl),
+        ):
+            bundle = await backup_mod.build_backup_bundle(
+                "u1",
+                scope="me",
+                max_zip_bytes=1_000_000,  # attachment budget ~500_000 -> stops after 1st oversized file
+            )
+            assert dl_calls <= 2
+            assert bundle.task_count == 1
+            assert bundle.zip_bytes.getbuffer().nbytes > 0
+
+    # ── Pillar 4: Ephemeral Edits, Embed Clamps, ViewStore & i18n ─────────────
+
+    @pytest.mark.asyncio
+    async def test_pillar4_embed_limits_view_dedup_and_i18n_guard(self) -> None:
+        """Embed builders respect Discord limits; TaskActionView deduplicates views; i18n normalizes unknown lang."""
+        from search_recommendation.models import SearchResult, SearchResultPage, SortBy
+        from search_recommendation.views import build_search_embed
+        from agile.models import Epic
+        from agile.views import build_epic_embed
+        from custom_fields.models import ProjectCustomField, CustomFieldType
+        from custom_fields.views import build_fields_list_embed
+        from organization.models import SavedFilter, SavedFilterCriteria
+        from organization.views import build_filter_list_embed
+        from time_tracking.models import CapacityMetric
+        from time_tracking.views import build_capacity_embed
+        from collaboration.models import BoardData, Project, ProjectTask
+        from collaboration.views import build_board_embed
+        from handlers.task_views import TaskActionView
+        from locales import i18n
+
+        # 1. Search embed total <= 6000
+        s_items = [
+            SearchResult(
+                task_id=i, task="T" * 180, status="Pending", priority=5,
+                deadline="2026-12-31T00:00:00+00:00", tags="a,b,c",
+                description="D" * 300, note=None, owner_id="u1",
+                guild_id=None, project_id=None, is_pinned=0,
+                created_at=None, updated_at=None, completed_at=None,
+                snippet="H" * 200,
+            )
+            for i in range(1, 26)
+        ]
+        s_embed = build_search_embed(
+            SearchResultPage(items=s_items, total=25, page=1, page_size=25, total_pages=1, query_text="q", sort_by=SortBy.RELEVANCE),
+            "en", "UTC", "Personal",
+        )
+        assert len(s_embed) <= 6000
+
+        # 2. Epic embed
+        ep = Epic(epic_id=1, project_id=1, name="E" * 300, description="D" * 1000)
+        ep_embed = build_epic_embed(ep, [{"task_id": i, "task": "X" * 150, "status": "Pending", "story_points": 3, "subtasks": []} for i in range(30)])
+        assert len(ep_embed.title or "") <= 256
+        assert len(ep_embed) <= 6000
+
+        # 3. Custom fields list embed
+        fdefs = [
+            ProjectCustomField(
+                field_id=i, project_id=1, guild_id="g1", field_key=f"k{i}", field_label="L" * 80,
+                field_type=CustomFieldType.SELECT, options=["opt" * 20] * 10,
+            )
+            for i in range(25)
+        ]
+        cf_embed = build_fields_list_embed("P" * 200, fdefs, "en")
+        assert len(cf_embed.title or "") <= 256
+        assert len(cf_embed) <= 6000
+
+        # 4. Filter list embed
+        flist = [
+            SavedFilter(filter_id=i, owner_id="u1", name="F" * 120, criteria=SavedFilterCriteria(tags=["t" * 30] * 5))
+            for i in range(30)
+        ]
+        fl_embed = build_filter_list_embed(flist, "en", 0x5865F2)
+        assert len(fl_embed) <= 6000
+
+        # 5. Capacity embed
+        caps = [CapacityMetric.compute(f"u{i}", 40.0, 35.0, 5) for i in range(60)]
+        cap_embed = build_capacity_embed(caps, "Big Team", "en")
+        assert len(cap_embed.description or "") <= 4096
+
+        # 6. Swimlane board embed
+        now_dt = datetime.now(timezone.utc)
+        proj = Project(
+            project_id=1, guild_id="g1", name="P" * 200, description=None,
+            owner_id="u1", status="active", color="not-hex", emoji="📁",
+            channel_id=None, role_id=None, created_at=now_dt, updated_at=now_dt,
+        )
+        ptasks = [
+            ProjectTask(
+                task_id=i, project_id=1, guild_id="g1", task="Task " + "Z" * 120,
+                deadline=now_dt.isoformat(), priority=i % 8, status="Pending",
+                description=None, tags=None, owner_id="u1",
+                created_at=now_dt, updated_at=now_dt,
+            )
+            for i in range(40)
+        ]
+        b_embed = build_board_embed(BoardData(project=proj, pending=ptasks, in_progress=[], completed=[], cancelled=[]), "pending", "en", swimlane="priority")
+        assert len(b_embed.title or "") <= 256
+        assert len(b_embed) <= 6000
+
+        # 7. TaskActionView bounded dedup stops previous view for same task_id
+        v1 = TaskActionView(task_id=7777, uid="u1", lang="en")
+        v2 = TaskActionView(task_id=7777, uid="u1", lang="en")
+        assert v1.is_finished() is True
+        assert v2.is_finished() is False
+        v2.stop()
+
+        # 8. i18n unknown-lang normalization & None-safe get_lang_name
+        assert i18n.get_lang_name(None)  # type: ignore[arg-type]
+        i18n._CACHE.clear()
+        data = i18n._load("nonexistent_lang_xyz")
+        assert "nonexistent_lang_xyz" not in i18n._CACHE
+        assert isinstance(data, dict)
+
+    # ── Pillar 5: Migration v46, Loops & Atomicity ────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_pillar5_migration_v46_events_upsert_and_focus_advance(self) -> None:
+        """SCHEMA_VERSION == 46 with 4 DDL invariants; events_service replaces stale mappings; focus advances even if notification_pending."""
+        from core.database import SCHEMA_VERSION, MIGRATIONS
+        from focus.cog import FocusCog
+
+        assert SCHEMA_VERSION == 46
+        v46_sql = next(sql for v, sql in MIGRATIONS if v == 46)
+        assert "uq_project_scheduled_events_entity" in v46_sql
+        assert "exp_awarded" in v46_sql
+        assert "last_sent_date" in v46_sql
+        assert "uq_user_themes_one_active" in v46_sql
+
+        # FocusCog advances expired phase even when notification_pending is True
+        now = datetime.now(timezone.utc)
+        fcog = FocusCog.__new__(FocusCog)
+        fcog.bot = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.fetchrow = AsyncMock(return_value={
+            "session_id": 1,
+            "user_id": "123",
+            "task_id": 9,
+            "phase": "work",
+            "phase_started_at": now - timedelta(minutes=26),
+            "phase_ends_at": now - timedelta(minutes=1),
+            "notification_pending": True,
+            "task": "Deep Work",
+        })
+        mock_conn.execute = AsyncMock()
+        tx = MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock())
+        mock_conn.transaction = MagicMock(return_value=tx)
+        acq = MagicMock(__aenter__=AsyncMock(return_value=mock_conn), __aexit__=AsyncMock())
+
+        with (
+            patch("focus.cog.db.acquire", return_value=acq),
+            patch("focus.cog.db.invalidate_stats"),
+            patch("focus.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("gamification.rpg.award_exp", new=AsyncMock()),
+            patch.object(fcog, "_deliver_notice", new=AsyncMock()) as mock_deliver,
+        ):
+            await fcog._advance_or_notify(1, now)
+            update_sqls = [c.args[0] for c in mock_conn.execute.call_args_list]
+            assert any("SET phase=$1" in s for s in update_sqls)
+            mock_deliver.assert_awaited_once()
+
+    # ── Pillar 6: Algorithm Bugs, Batching & Chart NaN Safety ─────────────────
+
+    @pytest.mark.asyncio
+    async def test_pillar6_gantt_sort_dedup_parity_import_bulk_and_velocity_nan(self) -> None:
+        """Gantt sorts by early_start; dedup fast-path matches Sørensen-Dice; import uses aexecutemany+islice; bulk guards double-click; velocity chart survives NaN/Inf."""
+        from cpm_roadmap.models import CPMGraphResult, CPMNode
+        from cpm_roadmap import gantt_renderer
+        from heuristics import dedup
+        from task_import.service import parse_import_file, ImportValidationError, MAX_IMPORT_TASKS
+        from discord_native.bulk_cog import BulkTaskView
+        from visualization.sprint_charts import render_velocity_chart
+
+        # 1. Gantt renderer sorts >60 nodes by early_start (not missing `es`)
+        nodes = {
+            i: CPMNode(task_id=i, task_name=f"T{i}", duration_hours=8.0, early_start=float(100 - i), is_critical=False)
+            for i in range(1, 66)
+        }
+        buf = gantt_renderer.render_png_gantt(
+            CPMGraphResult(project_id=1, nodes=nodes, critical_path=[], total_duration_hours=120.0, total_duration_days=15.0),
+            "Big Gantt",
+        )
+        assert buf.getbuffer().nbytes > 0
+
+        # 2. Dedup fast-path matches calculate_task_similarity when len_ratio < threshold
+        q = "fix login bug"
+        candidate = "fix login bug now"  # len_ratio = 13/17 = 0.764 < 0.80, but Dice > 0.80
+        full_sim = dedup.calculate_task_similarity(q, candidate)
+        assert full_sim >= 0.80
+        with patch.object(dedup.db, "fetchall", new=AsyncMock(return_value=[{"task_id": 9, "task": candidate}])):
+            found = await dedup.find_potential_duplicate(q, owner_id="u1", threshold=0.80)
+            assert found is not None and found["task_id"] == 9
+
+        # 3. CSV import rejects > MAX_IMPORT_TASKS without materializing all rows
+        big_csv = ("task\n" + "\n".join(f"Task {i}" for i in range(MAX_IMPORT_TASKS + 20))).encode("utf-8")
+        with pytest.raises(ImportValidationError, match=str(MAX_IMPORT_TASKS)):
+            parse_import_file(big_csv, "big.csv", "UTC", "no_deadline")
+
+        # 4. BulkTaskView blocks concurrent double-click via _applying
+        bview = BulkTaskView("u1", "en", "snooze", [{"task_id": 1, "task": "T", "deadline": None, "status": "Pending"}], 1)
+        bview.selected_ids = {1}
+        bview._applying = True
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id="u1")
+        inter.response = MagicMock(defer=AsyncMock(), send_message=AsyncMock())
+        await bview.apply.callback(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+
+        # 5. Velocity chart handles NaN/Inf/negative values safely
+        vbuf = render_velocity_chart(
+            "Sprint Vel",
+            ["S1", "S2", "S3"],
+            [float("nan"), float("inf"), -5.0],
+            [10.0, float("nan"), float("-inf")],
+        )
+        assert vbuf.getbuffer().nbytes > 0
+
+    # ── Pillar 7: Poker Ack Order, Reaction Rate Limit & Forum Fallback ───────
+
+    @pytest.mark.asyncio
+    async def test_pillar7_poker_ack_order_reaction_rate_limit_and_forum_fetch_fallback(self) -> None:
+        """PlanningPokerView responds before editing shared message; ReactionCog checks task_creation limit; forum_service falls back to fetch_channel."""
+        from agile import service as agile_service
+        from agile.views import PlanningPokerView
+        from discord_native.reaction_cog import ReactionCog
+        from collaboration import forum_service
+        from core.security import rate_limiter
+
+        # 1. Poker ack before message.edit
+        events: list[str] = []
+        await agile_service.start_poker(task_id=4242, host_id="h1", title="Estimate API")
+        pview = PlanningPokerView(task_id=4242, host_id="h1", lang="en")
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=99)
+        inter.response = MagicMock()
+        inter.response.send_message = AsyncMock(side_effect=lambda *a, **k: events.append("ack"))
+        inter.message = MagicMock()
+        inter.message.edit = AsyncMock(side_effect=lambda *a, **k: events.append("edit"))
+        await pview._handle_vote(inter, 5)
+        assert events == ["ack", "edit"]
+        agile_service.close_poker_session(4242)
+
+        # 2. ReactionCog enforces check_task_creation on capture
+        bot = MagicMock()
+        bot.cached_messages = []
+        bot.get_channel.return_value = None
+        bot.fetch_channel = AsyncMock()
+        rx = ReactionCog(bot)
+        payload = MagicMock(channel_id=1, message_id=2)
+        with (
+            patch.object(rate_limiter, "check_command", return_value=False),
+            patch.object(rate_limiter, "check_task_creation", return_value=True),
+        ):
+            await rx._handle_task_capture(payload, "u_spam")
+            bot.fetch_channel.assert_not_awaited()
+
+        # 3. forum_service falls back to bot.fetch_channel when cache misses
+        bot2 = MagicMock()
+        bot2.get_channel.return_value = None
+        bot2.fetch_channel = AsyncMock(return_value=None)
+        with patch.object(forum_service, "get_project_forum_config", new=AsyncMock(return_value={"forum_channel_id": "12345"})):
+            res = await forum_service.sync_task_to_forum(1, 2, bot2)
+            assert res is None
+            bot2.fetch_channel.assert_awaited_once_with(12345)
+

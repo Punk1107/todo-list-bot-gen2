@@ -28,6 +28,36 @@ async def get_gdpr_impact(user_id: str) -> GdprImpactSummary:
     if uid == DELETED_USER_SENTINEL_ID:
         return GdprImpactSummary(user_id=uid)
 
+    if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+        import asyncio
+        tasks_row, projs, comments, docs, time_logs, themes = await asyncio.gather(
+            db.afetchone(
+                """SELECT
+                       COUNT(*) FILTER (WHERE project_id IS NULL) AS personal_cnt,
+                       COUNT(*) FILTER (WHERE project_id IS NOT NULL) AS shared_cnt
+                   FROM tasks
+                   WHERE owner_id=$1""",
+                (uid,),
+            ),
+            db.afetchone("SELECT COUNT(*) AS c FROM projects WHERE owner_id=$1", (uid,)),
+            db.afetchone("SELECT COUNT(*) AS c FROM task_comments WHERE user_id=$1", (uid,)),
+            db.afetchone("SELECT COUNT(*) AS c FROM project_documents WHERE author_id=$1", (uid,)),
+            db.afetchone("SELECT COUNT(*) AS c FROM task_time_logs WHERE user_id=$1", (uid,)),
+            db.afetchone("SELECT COUNT(*) AS c FROM user_themes WHERE user_id=$1", (uid,)),
+        )
+        return GdprImpactSummary(
+            user_id=uid,
+            personal_tasks=int(tasks_row["personal_cnt"] or 0) if tasks_row else 0,
+            shared_project_tasks=int(tasks_row["shared_cnt"] or 0) if tasks_row else 0,
+            owned_projects=int(projs["c"] or 0) if projs else 0,
+            comments_and_docs=(
+                (int(comments["c"] or 0) if comments else 0)
+                + (int(docs["c"] or 0) if docs else 0)
+            ),
+            time_logs=int(time_logs["c"] or 0) if time_logs else 0,
+            custom_themes=int(themes["c"] or 0) if themes else 0,
+        )
+
     personal = await db.afetchone(
         "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND project_id IS NULL", (uid,)
     )

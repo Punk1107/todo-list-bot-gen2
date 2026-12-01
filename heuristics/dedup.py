@@ -182,11 +182,16 @@ async def find_potential_duplicate(
                 len_ratio = min_len / float(max_len) if max_len else 0.0
                 if len_ratio < threshold:
                     t2 = _extract_trigrams(norm_existing)
-                    union_n = len(query_trigrams | t2)
-                    tri = (len(query_trigrams & t2) / float(union_n)) if union_n else 0.0
-                    if tri < threshold:
+                    total_tri = len(query_trigrams) + len(t2)
+                    tri = (2.0 * len(query_trigrams & t2) / float(total_tri)) if total_tri else 0.0
+                    sub_ratio = (
+                        len_ratio
+                        if (norm_query in norm_existing or norm_existing in norm_query)
+                        else 0.0
+                    )
+                    sim = max(tri, sub_ratio * 0.9)
+                    if sim < threshold:
                         continue
-                    sim = tri
                 else:
                     sim = calculate_task_similarity(task_name, existing_title)
             if sim >= threshold and sim > best_s:

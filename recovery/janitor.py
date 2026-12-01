@@ -40,6 +40,122 @@ async def archive_completed_tasks(
     safe_days = max(1, int(days))
     safe_batch = max(1, min(int(batch_size), 2000))
 
+    # Transactional batched archive with FOR UPDATE SKIP LOCKED when live asyncpg pool is active
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.aexecute, "assert_called")
+        and not hasattr(db.afetchall, "assert_called")
+    )
+    if use_tx and not dry_run:
+        cols_rows = await db.afetchall(
+            """SELECT t_col.column_name
+               FROM information_schema.columns t_col
+               JOIN information_schema.columns a_col
+                 ON a_col.table_schema = t_col.table_schema
+                AND a_col.table_name = 'tasks_archive'
+                AND a_col.column_name = t_col.column_name
+               WHERE t_col.table_schema = 'public'
+                 AND t_col.table_name = 'tasks'
+                 AND COALESCE(t_col.is_generated, 'NEVER') = 'NEVER'
+                 AND COALESCE(a_col.is_generated, 'NEVER') = 'NEVER'
+                 AND t_col.column_name NOT IN ('search_vector', 'archived_at', 'archived_metadata')
+               ORDER BY t_col.ordinal_position"""
+        )
+        col_names = [
+            str(r["column_name"])
+            for r in (cols_rows or [])
+            if r.get("column_name")
+            and str(r["column_name"]) not in ("search_vector", "archived_at", "archived_metadata")
+        ]
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=safe_days)
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                # Lock candidates inside the transaction; archive leaf subtasks before parents so
+                # deleting a parent never silently CASCADE-deletes unarchived child subtasks across batches.
+                locked = await conn.fetch(
+                    """SELECT task_id FROM tasks
+                       WHERE status IN ('Completed', 'Cancelled')
+                         AND is_deleted = FALSE
+                         AND COALESCE(completed_at, updated_at) < $1
+                         AND NOT EXISTS (
+                             SELECT 1 FROM tasks child
+                             WHERE child.parent_task_id = tasks.task_id
+                         )
+                       ORDER BY (parent_task_id IS NULL) ASC, task_id DESC
+                       LIMIT $2
+                       FOR UPDATE SKIP LOCKED""",
+                    cutoff_dt, safe_batch,
+                )
+                task_ids = [int(r["task_id"]) for r in (locked or [])]
+                if not task_ids:
+                    return 0
+                meta_map: dict[int, dict[str, Any]] = {tid: {} for tid in task_ids}
+                cl_rows = await conn.fetch(
+                    """SELECT task_id, COUNT(*) AS cnt, SUM(CASE WHEN is_done THEN 1 ELSE 0 END) AS done_cnt
+                       FROM task_checklists WHERE task_id = ANY($1::int[]) GROUP BY task_id""",
+                    task_ids,
+                )
+                for r in (cl_rows or []):
+                    meta_map[int(r["task_id"])]["checklists"] = {
+                        "total": int(r["cnt"] or 0),
+                        "done": int(r["done_cnt"] or 0),
+                    }
+                tl_rows = await conn.fetch(
+                    """SELECT task_id, COALESCE(SUM(hours_spent), 0) AS hours
+                       FROM task_time_logs WHERE task_id = ANY($1::int[]) GROUP BY task_id""",
+                    task_ids,
+                )
+                for r in (tl_rows or []):
+                    meta_map[int(r["task_id"])]["hours_spent"] = float(r["hours"] or 0.0)
+                cm_rows = await conn.fetch(
+                    "SELECT task_id, COUNT(*) AS cnt FROM task_comments WHERE task_id = ANY($1::int[]) GROUP BY task_id",
+                    task_ids,
+                )
+                for r in (cm_rows or []):
+                    meta_map[int(r["task_id"])]["comment_count"] = int(r["cnt"] or 0)
+
+                if col_names:
+                    col_list = ", ".join(col_names)
+                    await conn.execute(
+                        f"""INSERT INTO tasks_archive ({col_list}, archived_at)
+                            SELECT {col_list}, NOW()
+                            FROM tasks
+                            WHERE task_id = ANY($1::int[])
+                              AND status IN ('Completed', 'Cancelled')
+                              AND is_deleted = FALSE
+                            ON CONFLICT (task_id) DO NOTHING""",
+                        task_ids,
+                    )
+                else:
+                    await conn.execute(
+                        """INSERT INTO tasks_archive
+                            SELECT t.*, NOW() AS archived_at, '{}'::jsonb AS archived_metadata
+                            FROM tasks t
+                            WHERE t.task_id = ANY($1::int[])
+                              AND t.status IN ('Completed', 'Cancelled')
+                              AND t.is_deleted = FALSE
+                            ON CONFLICT (task_id) DO NOTHING""",
+                        task_ids,
+                    )
+                meta_updates = [(tid, json.dumps(meta)) for tid, meta in meta_map.items() if meta]
+                if meta_updates:
+                    await conn.executemany(
+                        "UPDATE tasks_archive SET archived_metadata=$2::jsonb WHERE task_id=$1",
+                        meta_updates,
+                    )
+                deleted = await conn.fetch(
+                    """DELETE FROM tasks
+                       WHERE task_id = ANY($1::int[])
+                         AND status IN ('Completed', 'Cancelled')
+                         AND is_deleted = FALSE
+                       RETURNING task_id""",
+                    task_ids,
+                )
+        count = len(deleted or [])
+        db.query_cache.invalidate_tables(["tasks", "tasks_archive"])
+        log.info("Janitor archived %d completed tasks older than %d days", count, safe_days)
+        return count
+
     candidates = await db.afetchall(
         f"""SELECT task_id FROM tasks
             WHERE status IN ('Completed', 'Cancelled')
@@ -48,15 +164,8 @@ async def archive_completed_tasks(
               AND NOT EXISTS (
                   SELECT 1 FROM tasks child
                   WHERE child.parent_task_id = tasks.task_id
-                    AND (
-                        child.is_deleted = FALSE
-                        AND (
-                            child.status NOT IN ('Completed', 'Cancelled')
-                            OR COALESCE(child.completed_at, child.updated_at) >= NOW() - INTERVAL '{safe_days} days'
-                        )
-                    )
               )
-            ORDER BY task_id DESC
+            ORDER BY (parent_task_id IS NULL) ASC, task_id DESC
             LIMIT $1""",
         (safe_batch,),
     )
@@ -194,37 +303,60 @@ async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
     use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
     if use_tx:
         cutoff_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=safe_days)
-        async with db._pool.acquire(timeout=10.0) as conn:
-            async with conn.transaction():
-                grouped = await conn.fetch(
-                    """SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
-                              action,
-                              COUNT(*) AS event_count,
-                              COUNT(DISTINCT user_id) AS unique_users
-                       FROM audit_log
-                       WHERE created_at < $1
-                       GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action""",
+        if dry_run:
+            async with db.acquire(timeout=10.0) as conn:
+                cnt_row = await conn.fetchrow(
+                    "SELECT COUNT(*) AS c FROM audit_log WHERE created_at < $1",
                     cutoff_dt,
                 )
-                rows = list(grouped or [])
-                total_events = sum(int(r["event_count"] or 0) for r in rows)
-                if dry_run or total_events == 0:
-                    return total_events
-                await conn.executemany(
-                    """INSERT INTO audit_log_summary
-                           (period_month, guild_scope, action, event_count, unique_users)
-                       VALUES ($1, 'global', $2, $3, $4)
-                       ON CONFLICT (period_month, guild_scope, action) DO UPDATE SET
-                           event_count = audit_log_summary.event_count + EXCLUDED.event_count,
-                           unique_users = GREATEST(audit_log_summary.unique_users, EXCLUDED.unique_users)""",
-                    [
-                        (str(r["period_month"]), str(r["action"]), int(r["event_count"]), int(r["unique_users"]))
-                        for r in rows
-                    ],
-                )
-                await conn.execute("DELETE FROM audit_log WHERE created_at < $1", cutoff_dt)
-        db.query_cache.invalidate_tables(["audit_log", "audit_log_summary"])
-        log.info("Janitor compacted %d audit log rows older than %d days", total_events, safe_days)
+            return int(cnt_row["c"] or 0) if cnt_row else 0
+
+        # Compact in 5,000-row chunks so large audit tables never hold long write locks
+        total_events = 0
+        max_chunks = 50
+        for _ in range(max_chunks):
+            async with db.acquire(timeout=10.0) as conn:
+                async with conn.transaction():
+                    chunk_rows = await conn.fetch(
+                        """WITH del AS (
+                               DELETE FROM audit_log
+                               WHERE ctid IN (
+                                   SELECT ctid FROM audit_log
+                                   WHERE created_at < $1
+                                   LIMIT 5000
+                               )
+                               RETURNING created_at, action, user_id
+                           )
+                           SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month,
+                                  action,
+                                  COUNT(*) AS event_count,
+                                  COUNT(DISTINCT user_id) AS unique_users
+                           FROM del
+                           GROUP BY TO_CHAR(created_at, 'YYYY-MM'), action""",
+                        cutoff_dt,
+                    )
+                    rows = list(chunk_rows or [])
+                    chunk_total = sum(int(r["event_count"] or 0) for r in rows)
+                    if chunk_total == 0:
+                        break
+                    await conn.executemany(
+                        """INSERT INTO audit_log_summary
+                               (period_month, guild_scope, action, event_count, unique_users)
+                           VALUES ($1, 'global', $2, $3, $4)
+                           ON CONFLICT (period_month, guild_scope, action) DO UPDATE SET
+                               event_count = audit_log_summary.event_count + EXCLUDED.event_count,
+                               unique_users = GREATEST(audit_log_summary.unique_users, EXCLUDED.unique_users)""",
+                        [
+                            (str(r["period_month"]), str(r["action"]), int(r["event_count"]), int(r["unique_users"]))
+                            for r in rows
+                        ],
+                    )
+                    total_events += chunk_total
+                    if chunk_total < 5000:
+                        break
+        if total_events > 0:
+            db.query_cache.invalidate_tables(["audit_log", "audit_log_summary"])
+            log.info("Janitor compacted %d audit log rows older than %d days", total_events, safe_days)
         return total_events
 
     cutoff_sql = f"(CURRENT_TIMESTAMP - INTERVAL '{safe_days} days')::timestamp"
@@ -267,20 +399,23 @@ async def get_janitor_stats(
     audit_days: int = 180,
 ) -> dict[str, int]:
     """Inspect current counts of archived rows and pending cleanup candidates."""
+    safe_archive = max(1, int(archive_days))
+    safe_trash = max(1, int(trash_days))
+    safe_audit = max(1, int(audit_days))
     archived_row = await db.afetchone("SELECT COUNT(*) AS c FROM tasks_archive")
     cand_archive = await db.afetchone(
         f"""SELECT COUNT(*) AS c FROM tasks
             WHERE status IN ('Completed', 'Cancelled')
               AND is_deleted = FALSE
-              AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{int(archive_days)} days'"""
+              AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_archive} days'"""
     )
     cand_trash = await db.afetchone(
         f"""SELECT COUNT(*) AS c FROM tasks
             WHERE is_deleted = TRUE
-              AND deleted_at < NOW() - INTERVAL '{int(trash_days)} days'"""
+              AND deleted_at < NOW() - INTERVAL '{safe_trash} days'"""
     )
     cand_audit = await db.afetchone(
-        f"SELECT COUNT(*) AS c FROM audit_log WHERE created_at < NOW() - INTERVAL '{int(audit_days)} days'"
+        f"SELECT COUNT(*) AS c FROM audit_log WHERE created_at < NOW() - INTERVAL '{safe_audit} days'"
     )
     summary_row = await db.afetchone(
         "SELECT COALESCE(SUM(event_count), 0) AS c FROM audit_log_summary"

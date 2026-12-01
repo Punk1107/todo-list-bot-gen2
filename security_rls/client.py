@@ -25,6 +25,17 @@ class RLSClient:
     def __init__(self, db_manager: Any) -> None:
         self._db = db_manager
 
+    def _invalidate_for_sql(self, sql: str) -> None:
+        qcache = getattr(self._db, "query_cache", None)
+        if qcache is None:
+            return
+        from core.database import _detect_tables
+        tables = _detect_tables(sql)
+        if tables:
+            qcache.invalidate_tables(list(tables))
+        else:
+            qcache.invalidate_all()
+
     async def execute_as_user(
         self,
         user_id: str,
@@ -36,14 +47,7 @@ class RLSClient:
             async with conn.transaction():
                 async with scoped_user_context(conn, user_id):
                     res = await conn.execute(sql, *args)
-        qcache = getattr(self._db, "query_cache", None)
-        if qcache is not None:
-            from core.database import _detect_tables
-            tables = _detect_tables(sql)
-            if tables:
-                qcache.invalidate_tables(list(tables))
-            else:
-                qcache.invalidate_all()
+        self._invalidate_for_sql(sql)
         return res
 
     async def fetchone_as_user(
@@ -57,7 +61,10 @@ class RLSClient:
             async with conn.transaction():
                 async with scoped_user_context(conn, user_id):
                     record = await conn.fetchrow(sql, *args)
-                    return dict(record) if record else None
+        from core.database import _is_write_sql
+        if _is_write_sql(sql):
+            self._invalidate_for_sql(sql)
+        return dict(record) if record else None
 
     async def fetchall_as_user(
         self,
@@ -70,7 +77,10 @@ class RLSClient:
             async with conn.transaction():
                 async with scoped_user_context(conn, user_id):
                     records = await conn.fetch(sql, *args)
-                    return [dict(r) for r in records]
+        from core.database import _is_write_sql
+        if _is_write_sql(sql):
+            self._invalidate_for_sql(sql)
+        return [dict(r) for r in records]
 
     async def fetch_accessible_tasks(
         self,

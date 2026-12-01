@@ -51,15 +51,37 @@ async def get_standup_config(guild_id: str) -> Optional[StandupConfig]:
 async def get_all_active_standup_configs(
     standup_time: Optional[str] = None,
 ) -> List[StandupConfig]:
-    """Retrieve active standup configs across guilds, optionally filtered by HH:MM time."""
+    """Retrieve active standup configs across guilds, optionally filtered by due HH:MM time."""
     if standup_time is not None:
         rows = await db.fetchall(
-            "SELECT * FROM standup_configs WHERE is_active = TRUE AND standup_time = $1",
+            """SELECT * FROM standup_configs
+               WHERE is_active = TRUE
+                 AND standup_time <= $1
+                 AND (last_sent_date IS NULL OR last_sent_date < CURRENT_DATE)
+               ORDER BY standup_time ASC
+               LIMIT 500""",
             (standup_time,),
         )
     else:
-        rows = await db.fetchall("SELECT * FROM standup_configs WHERE is_active = TRUE")
+        rows = await db.fetchall("SELECT * FROM standup_configs WHERE is_active = TRUE LIMIT 500")
     return [StandupConfig.from_row(r) for r in rows]
+
+
+async def claim_standup_dispatch(guild_id: str, dispatch_date: date) -> bool:
+    """Atomically claim today's standup dispatch for a guild so restarts/drift never double-post."""
+    row = await db.fetchone(
+        """UPDATE standup_configs
+              SET last_sent_date = $2
+            WHERE guild_id = $1
+              AND is_active = TRUE
+              AND (last_sent_date IS NULL OR last_sent_date < $2)
+           RETURNING guild_id""",
+        (guild_id, dispatch_date),
+    )
+    if row:
+        db.query_cache.invalidate_table("standup_configs")
+        return True
+    return False
 
 
 async def submit_standup(
@@ -101,6 +123,7 @@ async def get_daily_standups(
         SELECT * FROM daily_standups
         WHERE guild_id = $1 AND standup_date = $2
         ORDER BY submitted_at ASC
+        LIMIT 200
         """,
         (guild_id, target_date),
     )

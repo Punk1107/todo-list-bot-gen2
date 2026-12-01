@@ -286,24 +286,25 @@ class AgileCog(commands.Cog, name="Agile"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
+        await interaction.response.defer(ephemeral=True)
         await ensure_user(uid, lang)
 
-        project = await _verify_project_access(interaction, project_id, lang, require_member=True, deferred=False)
+        project = await _verify_project_access(interaction, project_id, lang, require_member=True, deferred=True)
         if not project:
             return
 
         sprint_obj = await service.get_sprint(sprint_id)
         if not sprint_obj or sprint_obj.project_id != project_id:
-            await interaction.response.send_message(f"❌ ไม่พบ Sprint #{sprint_id} ในโปรเจกต์ #{project_id}", ephemeral=True)
+            await interaction.followup.send(f"❌ ไม่พบ Sprint #{sprint_id} ในโปรเจกต์ #{project_id}", ephemeral=True)
             return
 
         if sprint_obj.is_closed:
-            await interaction.response.send_message(f"ℹ️ Sprint #{sprint_id} ถูกปิดไปแล้ว", ephemeral=True)
+            await interaction.followup.send(f"ℹ️ Sprint #{sprint_id} ถูกปิดไปแล้ว", ephemeral=True)
             return
 
         view = SprintCloseConfirmView(sprint_id, project_id, lang)
         embed = discord.Embed(
-            title=f"🏁 ยืนยันการปิด Sprint #{sprint_id} ({sprint_obj.name})",
+            title=f"🏁 ยืนยันการปิด Sprint #{sprint_id} ({sprint_obj.name})"[:256],
             description=(
                 f"คุณกำลังจะปิด Sprint นี้\n"
                 f"• งานทั้งหมดใน Sprint: `{sprint_obj.total_tasks}` งาน\n"
@@ -313,7 +314,7 @@ class AgileCog(commands.Cog, name="Agile"):
             ),
             color=0xFEE75C,
         )
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /sprint view
@@ -478,26 +479,33 @@ class AgileCog(commands.Cog, name="Agile"):
 
         backlog_tasks = await service.get_sprint_backlog(project_id)
         embed = discord.Embed(
-            title=f"📦 Product Backlog: {project.emoji} {project.name} (#{project_id})",
+            title=f"📦 Product Backlog: {project.emoji} {project.name} (#{project_id})"[:256],
             description=f"งานที่เปิดอยู่ทั้งหมดที่ยังไม่ถูกมอบหมายเข้า Sprint (`sprint_id IS NULL`)",
             color=0x5865F2,
         )
         if not backlog_tasks:
             embed.description += "\n\n*🎉 ยอดเยี่ยมมาก! ไม่มีงานค้างใน Backlog เลย*"
         else:
-            lines = []
-            total_points = 0
+            lines: list[str] = []
+            total_points = sum(int(x.get("story_points") or 0) for x in backlog_tasks)
+            total_len = 0
+            shown = 0
             for t_item in backlog_tasks[:15]:
                 pts = t_item.get("story_points")
-                if pts:
-                    total_points += int(pts)
-                    pts_str = f"`[{pts} pts]`"
-                else:
-                    pts_str = "`[- pts]`"
-                lines.append(f"• `#{t_item['task_id']}` {t_item['task'][:45]} {pts_str}")
-            if len(backlog_tasks) > 15:
-                lines.append(f"... และอีก {len(backlog_tasks) - 15} งาน")
-            embed.add_field(name=f"📋 รายการงาน ({len(backlog_tasks)} งาน · รวม {total_points} แต้ม)", value="\n".join(lines), inline=False)
+                pts_str = f"`[{pts} pts]`" if pts else "`[- pts]`"
+                ln = f"• `#{t_item['task_id']}` {str(t_item['task'])[:45]} {pts_str}"
+                if total_len + len(ln) + 40 > 1000:
+                    break
+                lines.append(ln)
+                total_len += len(ln) + 1
+                shown += 1
+            if len(backlog_tasks) > shown:
+                lines.append(f"... และอีก {len(backlog_tasks) - shown} งาน")
+            embed.add_field(
+                name=f"📋 รายการงาน ({len(backlog_tasks)} งาน · รวม {total_points} แต้ม)"[:256],
+                value="\n".join(lines)[:1024],
+                inline=False,
+            )
 
         embed.set_footer(text=f"ใช้ `/sprint assign` เพื่อดึงงานเข้า Sprint")
         await interaction.followup.send(embed=embed)

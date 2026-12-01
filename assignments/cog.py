@@ -315,7 +315,10 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 ephemeral=True,
             )
         else:
-            waiting = ", ".join(f"<@{u}>" for u in res.pending_users) or "—"
+            pending_mentions = [f"<@{u}>" for u in res.pending_users[:20]]
+            if len(res.pending_users) > 20:
+                pending_mentions.append(f"… +{len(res.pending_users) - 20} more")
+            waiting = ", ".join(pending_mentions) or "—"
             msg = t(
                 "assign_signoff_pending",
                 lang,
@@ -323,7 +326,7 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 total=len(res.signed_users) + len(res.pending_users),
                 waiting=waiting,
             )
-            await interaction.followup.send(f"✍️ {msg}", ephemeral=True)
+            await interaction.followup.send(f"✍️ {msg}"[:1990], ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

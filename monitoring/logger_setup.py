@@ -56,18 +56,34 @@ class ContextInjectFilter(logging.Filter):
 
 # ── Public API ───────────────────────────────────────────────────────────────
 
+class _DropOnFullQueueHandler(logging.handlers.QueueHandler):
+    """Non-blocking QueueHandler that drops records instead of blocking/OOMing if disk stalls."""
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except Exception:
+            pass
+
+
 _log_listener: logging.handlers.QueueListener | None = None
+_log_child_handlers: list[logging.Handler] = []
 
 
 def stop_logging() -> None:
-    """Stop the background QueueListener cleanly during graceful shutdown."""
-    global _log_listener
+    """Stop the background QueueListener and close child file handlers cleanly."""
+    global _log_listener, _log_child_handlers
     if _log_listener is not None:
         try:
             _log_listener.stop()
         except Exception:
             pass
         _log_listener = None
+    for h in _log_child_handlers:
+        try:
+            h.close()
+        except Exception:
+            pass
+    _log_child_handlers = []
 
 
 def setup_logging(level: int = logging.INFO) -> None:
@@ -75,7 +91,7 @@ def setup_logging(level: int = logging.INFO) -> None:
     Configure the root logger with non-blocking QueueHandler -> QueueListener
     so rotating file disk I/O never stalls the asyncio event loop.
     """
-    global _log_listener
+    global _log_listener, _log_child_handlers
     import queue
 
     stop_logging()
@@ -116,9 +132,10 @@ def setup_logging(level: int = logging.INFO) -> None:
     console_handler.setFormatter(_STANDARD_FMT)
     console_handler.addFilter(context_filter)
 
-    log_queue: queue.SimpleQueue = queue.SimpleQueue()
-    queue_handler = logging.handlers.QueueHandler(log_queue)
+    log_queue: queue.Queue = queue.Queue(maxsize=10_000)
+    queue_handler = _DropOnFullQueueHandler(log_queue)
     queue_handler.addFilter(context_filter)
+    _log_child_handlers = [bot_handler, error_handler]
     _log_listener = logging.handlers.QueueListener(
         log_queue, bot_handler, error_handler, console_handler, respect_handler_level=True
     )

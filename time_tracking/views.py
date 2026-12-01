@@ -286,7 +286,7 @@ def build_capacity_embed(
     color = 0xE67E22 if has_overloaded else 0x3498DB
 
     embed = discord.Embed(
-        title=f"🛡️ {t('workload_capacity_title', lang)} — {scope_title}",
+        title=f"🛡️ {t('workload_capacity_title', lang)} — {scope_title}"[:256],
         color=color,
     )
 
@@ -294,17 +294,23 @@ def build_capacity_embed(
         embed.description = "📭 No active task allocations found for team members."
         return embed
 
-    lines = []
-    for m in metrics_list:
+    lines: list[str] = []
+    total_len = 0
+    for idx, m in enumerate(metrics_list):
         bar = _make_progress_bar(m.workload_pct)
         status_icon = "🔴" if m.is_overloaded else ("🟡" if m.workload_pct >= 80.0 else "🟢")
         alert_text = " ⚠️ **BURNOUT RISK!**" if m.is_overloaded else ""
-        lines.append(
+        entry = (
             f"{status_icon} <@{m.user_id}>\n"
             f"   {bar} (`{m.assigned_estimated_hours:.1f}` / `{m.weekly_capacity_hours:.1f}` hrs · {m.active_task_count} tasks){alert_text}"
         )
+        if total_len + len(entry) + 40 > 3900:
+            lines.append(f"*… +{len(metrics_list) - idx} more member(s)*")
+            break
+        lines.append(entry)
+        total_len += len(entry) + 2
 
-    embed.description = "\n\n".join(lines)
+    embed.description = "\n\n".join(lines)[:4096]
     embed.set_footer(text="Burnout Shield: Warning triggers when weekly assigned workload exceeds 100%.")
     return embed
 

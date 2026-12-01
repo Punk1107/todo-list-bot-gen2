@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -66,7 +67,8 @@ def _parse_records(data: bytes, filename: str) -> list[dict[str, Any]]:
         records = parsed
     elif filename.lower().endswith(".csv"):
         try:
-            records = list(csv.DictReader(io.StringIO(text, newline="")))
+            reader = csv.DictReader(io.StringIO(text, newline=""))
+            records = list(itertools.islice(reader, MAX_IMPORT_TASKS + 1))
         except csv.Error as exc:
             raise ImportValidationError("Invalid CSV file.") from exc
         if not records:

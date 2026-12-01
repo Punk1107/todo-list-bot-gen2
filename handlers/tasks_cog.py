@@ -291,6 +291,8 @@ class TasksCog(commands.Cog, name="Tasks"):
                        VALUES ($1,$2,$3,$4) RETURNING task_id""",
                     (task_name, dt.isoformat(), prio, uid),
                 )
+                if row is None:
+                    raise RuntimeError("Task insert returned no task_id")
                 task_id = row["task_id"]
                 await db.alog_action(uid, "task_created", str(task_id), task_name)
                 db.invalidate_stats(uid)
@@ -300,6 +302,13 @@ class TasksCog(commands.Cog, name="Tasks"):
                 return
 
             full_row = await db.afetchone("SELECT * FROM tasks WHERE task_id=$1", (task_id,))
+            if full_row is None:
+                tl = time_left_str(dt.isoformat())
+                await interaction.followup.send(
+                    t("add_quick_created", lang, task_name=task_name, task_id=task_id, time_left=tl),
+                    ephemeral=True,
+                )
+                return
             embed = build_task_embed(full_row, lang, tz_name)
 
             # Check potential duplicate task (>= 80% similarity)
@@ -500,10 +509,11 @@ class TasksCog(commands.Cog, name="Tasks"):
                 await interaction.followup.send(t("task_not_owned", lang), ephemeral=True)
                 return
             actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
-            if not await assign_service.is_user_assigned_to_task(task_id, uid, actor_roles):
-                await interaction.followup.send(t("task_not_owned", lang), ephemeral=True)
-                return
-            if not await assign_service.is_user_assigned_to_task(task_id, uid, []):
+            is_direct = await assign_service.is_user_assigned_to_task(task_id, uid, [])
+            if not is_direct:
+                if not actor_roles or not await assign_service.is_user_assigned_to_task(task_id, uid, actor_roles):
+                    await interaction.followup.send(t("task_not_owned", lang), ephemeral=True)
+                    return
                 role_authorized = True
         if row.get("is_deleted"):
             await interaction.followup.send(
@@ -615,26 +625,42 @@ class TasksCog(commands.Cog, name="Tasks"):
     # /delete
     # ─────────────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    async def _maybe_defer(interaction: discord.Interaction, *, ephemeral: bool = True) -> bool:
+        import inspect
+        defer_fn = getattr(getattr(interaction, "response", None), "defer", None)
+        if inspect.iscoroutinefunction(defer_fn):
+            await defer_fn(ephemeral=ephemeral)
+            return True
+        return False
+
+    @staticmethod
+    async def _send_reply(interaction: discord.Interaction, deferred: bool, *args, **kwargs):
+        if deferred:
+            return await interaction.followup.send(*args, **kwargs)
+        kwargs.pop("wait", None)
+        return await interaction.response.send_message(*args, **kwargs)
+
     @app_commands.command(name="delete", description="🗑️ ลบ Task / Delete a task")
     @app_commands.describe(task_id="Task ID to delete")
     @app_commands.autocomplete(task_id=task_autocomplete)
     @rate_limit_check("command")
     async def delete(self, interaction: discord.Interaction, task_id: int) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        # Fetch task name BEFORE responding (send_message with view must be first response)
         row = await db.afetchone("SELECT task, owner_id, is_deleted FROM tasks WHERE task_id=$1", (task_id,))
         if not row:
-            await interaction.response.send_message(
-                t("task_not_found", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_not_found", lang, task_id=task_id), ephemeral=True
             )
             return
         if row["owner_id"] != uid:
-            await interaction.response.send_message(t("task_not_owned", lang), ephemeral=True)
+            await self._send_reply(interaction, deferred, t("task_not_owned", lang), ephemeral=True)
             return
         if row.get("is_deleted"):
-            await interaction.response.send_message(
-                t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
             )
             return
 
@@ -645,9 +671,16 @@ class TasksCog(commands.Cog, name="Tasks"):
             color=0xED4245,
         )
         confirm_embed.set_footer(text=t("footer_text", lang))
-        await interaction.response.send_message(
-            embed=confirm_embed, view=view, ephemeral=True,
+        msg = await self._send_reply(
+            interaction, deferred, embed=confirm_embed, view=view, ephemeral=True, wait=True,
         )
+        if msg is not None:
+            view._message = msg
+        else:
+            try:
+                view._message = await interaction.original_response()
+            except Exception:
+                pass
 
     # ─────────────────────────────────────────────────────────────────────────
     # /pin  /unpin
@@ -658,24 +691,25 @@ class TasksCog(commands.Cog, name="Tasks"):
     @app_commands.autocomplete(task_id=task_autocomplete)
     @rate_limit_check("command")
     async def pin(self, interaction: discord.Interaction, task_id: int) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         row  = await db.afetchone("SELECT owner_id, is_pinned, is_deleted FROM tasks WHERE task_id=$1", (task_id,))
         if not row or row["owner_id"] != uid:
-            await interaction.response.send_message(
-                t("task_not_found", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_not_found", lang, task_id=task_id), ephemeral=True
             )
             return
         if row.get("is_deleted"):
-            await interaction.response.send_message(
-                t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
             )
             return
         await db.aexecute("UPDATE tasks SET is_pinned=1 WHERE task_id=$1 AND owner_id=$2 AND is_deleted=FALSE", (task_id, uid))
         await db.alog_action(uid, "task_pinned", str(task_id))
         db.invalidate_stats(uid)
-        await interaction.response.send_message(
-            t("task_pinned", lang, task_id=task_id), ephemeral=True
+        await self._send_reply(
+            interaction, deferred, t("task_pinned", lang, task_id=task_id), ephemeral=True
         )
 
     @app_commands.command(name="unpin", description="📌 เลิกปักหมุด Task / Unpin a task")
@@ -683,26 +717,27 @@ class TasksCog(commands.Cog, name="Tasks"):
     @app_commands.autocomplete(task_id=task_autocomplete)
     @rate_limit_check("command")
     async def unpin(self, interaction: discord.Interaction, task_id: int) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         row  = await db.afetchone(
             "SELECT owner_id, is_pinned, is_deleted FROM tasks WHERE task_id=$1", (task_id,)
         )
         if not row or row["owner_id"] != uid:
-            await interaction.response.send_message(
-                t("task_not_found", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_not_found", lang, task_id=task_id), ephemeral=True
             )
             return
         if row.get("is_deleted"):
-            await interaction.response.send_message(
-                t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_already_in_trash", lang, task_id=task_id), ephemeral=True
             )
             return
         await db.aexecute("UPDATE tasks SET is_pinned=0 WHERE task_id=$1 AND owner_id=$2 AND is_deleted=FALSE", (task_id, uid))
         await db.alog_action(uid, "task_unpinned", str(task_id))
         db.invalidate_stats(uid)
-        await interaction.response.send_message(
-            t("task_unpinned", lang, task_id=task_id), ephemeral=True
+        await self._send_reply(
+            interaction, deferred, t("task_unpinned", lang, task_id=task_id), ephemeral=True
         )
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -736,17 +771,18 @@ class TasksCog(commands.Cog, name="Tasks"):
         every: Optional[int] = None,
         days_of_month: Optional[str] = None,
     ) -> None:
+        deferred = await self._maybe_defer(interaction, ephemeral=True)
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         row  = await db.afetchone("SELECT owner_id, deadline FROM tasks WHERE task_id=$1 AND is_deleted=FALSE", (task_id,))
         if not row or row["owner_id"] != uid:
-            await interaction.response.send_message(
-                t("task_not_found", lang, task_id=task_id), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_not_found", lang, task_id=task_id), ephemeral=True
             )
             return
         if interval != "none" and row["deadline"] is None:
-            await interaction.response.send_message(
-                t("task_deadline_required_for_recurring", lang), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("task_deadline_required_for_recurring", lang), ephemeral=True
             )
             return
 
@@ -772,8 +808,8 @@ class TasksCog(commands.Cog, name="Tasks"):
             elif every is not None or days_of_month:
                 raise ValueError("Advanced recurrence options do not apply to this interval.")
         except ValueError:
-            await interaction.response.send_message(
-                t("recurrence_invalid", lang), ephemeral=True
+            await self._send_reply(
+                interaction, deferred, t("recurrence_invalid", lang), ephemeral=True
             )
             return
 
@@ -793,8 +829,8 @@ class TasksCog(commands.Cog, name="Tasks"):
             label = t("recurring_monthly_dates", lang, dates=", ".join(map(str, rule["days"])))
         else:
             label = t(f"recurring_{interval}", lang) if interval != "none" else t("recurring_none", lang)
-        await interaction.response.send_message(
-            t("task_recurring_updated", lang, task_id=task_id, interval=label), ephemeral=True
+        await self._send_reply(
+            interaction, deferred, t("task_recurring_updated", lang, task_id=task_id, interval=label), ephemeral=True
         )
 
 
@@ -810,6 +846,7 @@ class TasksCog(commands.Cog, name="Tasks"):
     @stats_group.command(name="overview", description="📊 สถิติของคุณ / Your task statistics")
     @rate_limit_check("command")
     async def stats(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
         uid  = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
@@ -817,7 +854,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         stats = await db.user_task_stats(uid)
         avatar_url = interaction.user.display_avatar.url if interaction.user.display_avatar else None
         embed = build_stats_embed(stats, lang, interaction.user.display_name, avatar_url=avatar_url)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @stats_group.command(
         name="estimation",
@@ -837,6 +874,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         from time_tracking import service as tt_service
         from time_tracking.views import build_estimation_analytics_embed
 
+        await interaction.response.defer()
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         target_uid = str(member.id) if member else None
@@ -844,13 +882,13 @@ class TasksCog(commands.Cog, name="Tasks"):
 
         if project_id is not None:
             if not gid:
-                await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
+                await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
                 return
             from collaboration import service as collab_service
             try:
                 proj = await collab_service.get_project(project_id, gid)
             except collab_service.ProjectNotFound:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     t("proj_not_found", lang, project_id=project_id), ephemeral=True
                 )
                 return
@@ -862,7 +900,7 @@ class TasksCog(commands.Cog, name="Tasks"):
             if not is_admin and proj.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
-                    await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                    await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
                     return
 
         if not gid and not target_uid:
@@ -883,7 +921,7 @@ class TasksCog(commands.Cog, name="Tasks"):
             guild_id=gid,
         )
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /export
@@ -1064,9 +1102,9 @@ class TasksCog(commands.Cog, name="Tasks"):
             await interaction.followup.send(embed=embed, view=view, ephemeral=True)
             await db.alog_action(uid, "digest_viewed_ondemand")
         except Exception as exc:
-            log.error("On-demand digest error uid=%s: %s", uid, exc)
+            log.error("On-demand digest error uid=%s: %s", uid, exc, exc_info=True)
             await interaction.followup.send(
-                t("err_with_detail", lang, detail=str(exc)),
+                t("err_db", lang),
                 ephemeral=True,
             )
 
@@ -1135,20 +1173,27 @@ class TaskStatsView(discord.ui.View):
             await interaction.response.send_message(t("permission_denied", self._lang), ephemeral=True)
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
-        # Invalidate cache so we get fresh data
-        db.stats_cache.invalidate(f"analytics:{uid}")
-        fresh_data = await db.get_user_productivity_analytics(uid)
-        self._data = fresh_data
-        embed = build_task_stats_embed(
-            fresh_data, self._lang, self._username,
-            self._avatar_url, view_mode=self._view_mode,
-        )
-        # Edit original message with fresh embed + updated view
-        if interaction.message:
-            await interaction.message.edit(embed=embed, view=self)
-        await interaction.followup.send(
-            t("stats_refreshed", self._lang), ephemeral=True
-        )
+        try:
+            # Invalidate cache so we get fresh data
+            db.stats_cache.invalidate(f"analytics:{uid}")
+            fresh_data = await db.get_user_productivity_analytics(uid)
+            self._data = fresh_data
+            embed = build_task_stats_embed(
+                fresh_data, self._lang, self._username,
+                self._avatar_url, view_mode=self._view_mode,
+            )
+            # Edit original message with fresh embed + updated view
+            if interaction.message:
+                try:
+                    await interaction.message.edit(embed=embed, view=self)
+                except discord.HTTPException as edit_exc:
+                    log.debug("TaskStatsView message edit failed: %s", edit_exc)
+            await interaction.followup.send(
+                t("stats_refreshed", self._lang), ephemeral=True
+            )
+        except Exception as exc:
+            log.error("TaskStatsView refresh error uid=%s: %s", uid, exc, exc_info=True)
+            await interaction.followup.send(t("err_db", self._lang), ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:
