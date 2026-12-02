@@ -30,9 +30,9 @@ class TaskImportCog(commands.Cog, name="Task Import"):
         file: discord.Attachment,
         missing_deadline: app_commands.Choice[str],
     ) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await interaction.response.defer(ephemeral=True, thinking=True)
         if file.size > 1_000_000:
             await interaction.followup.send(t("import_file_too_large", lang), ephemeral=True)
             return
@@ -103,7 +103,7 @@ class TaskImportCog(commands.Cog, name="Task Import"):
                 await db.aexecutemany(insert_sql, rows)
         except Exception:
             await interaction.followup.send(t("import_database_error", lang), ephemeral=True)
-            raise
+            return
         db.invalidate_stats(uid)
         await db.alog_action(uid, "tasks_imported", detail=f"count={len(tasks)}")
         await interaction.followup.send(

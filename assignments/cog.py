@@ -266,11 +266,22 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             return
 
         task_gid = task_row.get("guild_id")
-        if task_gid is not None and (
-            not interaction.guild_id or str(interaction.guild_id) != str(task_gid)
-        ):
-            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
-            return
+        task_proj_id = task_row.get("project_id")
+        if task_gid is not None:
+            if not interaction.guild_id:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+            if str(interaction.guild_id) != str(task_gid):
+                if task_proj_id is not None:
+                    from collaboration import service as collab_service
+                    try:
+                        await collab_service.get_project(int(task_proj_id), str(interaction.guild_id))
+                    except collab_service.ProjectNotFound:
+                        await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                        return
+                else:
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                    return
 
         actor_roles = [int(r.id) for r in getattr(interaction.user, "roles", [])]
         summary_pre = await service.get_assignment_summary(task_id)
@@ -304,9 +315,13 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 )
                 return
 
-        res = await service.handle_task_completion_attempt(
-            task_id, uid, role_member_ids=role_members, summary=summary_pre
-        )
+        try:
+            res = await service.handle_task_completion_attempt(
+                task_id, uid, role_member_ids=role_members, summary=summary_pre
+            )
+        except service.AssignmentPermissionError:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         if res.completed:
             awarded = await gamification_service.complete_personal_task(
                 task_id, uid, allow_assigned=True, role_authorized=role_authorized

@@ -80,7 +80,7 @@ async def get_sprint_burndown_data(sprint_id: int) -> Optional[dict[str, Any]]:
         return None
 
     tasks = await db.fetchall(
-        "SELECT task_id, status, story_points, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'",
+        "SELECT task_id, status, story_points, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled' LIMIT 1000",
         int(sprint_id),
     )
 
@@ -105,7 +105,7 @@ async def get_sprint_burndown_data(sprint_id: int) -> Optional[dict[str, Any]]:
     if end_dt.tzinfo is None:
         end_dt = end_dt.replace(tzinfo=timezone.utc)
 
-    total_days = max(2, (end_dt.date() - start_dt.date()).days + 1)
+    total_days = min(365, max(2, (end_dt.date() - start_dt.date()).days + 1))
     day_labels = [f"D{i+1}" for i in range(total_days)]
 
     # Ideal burn: linear decline to 0

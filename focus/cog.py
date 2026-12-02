@@ -339,11 +339,11 @@ class FocusCog(commands.Cog, name="Focus"):
                 user = await self.bot.fetch_user(int(user_id))
             await user.send(content)
         except discord.Forbidden:
-            log.warning("Cannot DM focus notification to user=%s session=%d", user_id, session_id)
-            await self._clear_pending_notice(session_id)
+            log.warning("Cannot DM focus notification to user=%s session=%d; stopping AFK session", user_id, session_id)
+            await self._stop_undeliverable_session(session_id)
         except discord.NotFound:
-            log.warning("Focus notification recipient not found: user=%s session=%d", user_id, session_id)
-            await self._clear_pending_notice(session_id)
+            log.warning("Focus notification recipient not found: user=%s session=%d; stopping session", user_id, session_id)
+            await self._stop_undeliverable_session(session_id)
         except discord.HTTPException as exc:
             if exc.status in (429, 500, 502, 503, 504):
                 log.warning("Transient Discord HTTP %s delivering focus notice session=%d; will retry", exc.status, session_id)
@@ -354,6 +354,15 @@ class FocusCog(commands.Cog, name="Focus"):
             log.exception("Unexpected focus notification failure for session=%d", session_id)
         else:
             await self._clear_pending_notice(session_id)
+
+    @staticmethod
+    async def _stop_undeliverable_session(session_id: int) -> None:
+        await db.aexecute(
+            """UPDATE focus_sessions SET status='stopped', notification_pending=FALSE, updated_at=NOW()
+               WHERE session_id=$1 AND status='active'""",
+            (session_id,),
+        )
+        db.query_cache.invalidate_table("focus_sessions")
 
     @staticmethod
     async def _clear_pending_notice(session_id: int) -> None:
@@ -479,7 +488,7 @@ class FocusCog(commands.Cog, name="Focus"):
             ),
             color=0x57F287 if phase_str == "work" else (0xFEE75C if phase_str == "break" else 0x5865F2),
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @chime.command(name="toggle", description="เปิดหรือปิดเสียงระฆังสมาธิ (Focus Chimes) ส่วนตัว")
     async def chime_toggle(self, interaction: discord.Interaction) -> None:

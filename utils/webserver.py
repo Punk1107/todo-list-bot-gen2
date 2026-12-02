@@ -92,13 +92,15 @@ async def _ready(request: web.Request) -> web.Response:
 
 
 async def _metrics(request: web.Request) -> web.Response:
-    """Expose internal metrics: DB pool, caches, BulkWriter."""
+    """Expose internal metrics: DB pool, caches, BulkWriter (fail-closed unless token set or loopback)."""
     expected_token = os.getenv("METRICS_AUTH_TOKEN", "").strip()
     if expected_token:
         auth_header = request.headers.get("Authorization", "")
         provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
         if not provided or not hmac.compare_digest(provided, expected_token):
             return web.json_response({"error": "Unauthorized"}, status=401)
+    elif request.remote not in ("127.0.0.1", "::1", "localhost"):
+        return web.json_response({"error": "Metrics auth token required"}, status=403)
     try:
         from core.database import db
         return web.json_response({

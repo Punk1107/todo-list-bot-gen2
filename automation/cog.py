@@ -201,14 +201,18 @@ class AutomationCog(commands.Cog, name="Automation"):
                 await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
                 return
 
-        rule_id = await engine.create_rule(
-            guild_id=guild_id,
-            name=name,
-            trigger_event=trigger_event.value,
-            condition_json=cond_dict,
-            action_json=act_dict,
-            created_by=user_id,
-        )
+        try:
+            rule_id = await engine.create_rule(
+                guild_id=guild_id,
+                name=name,
+                trigger_event=trigger_event.value,
+                condition_json=cond_dict,
+                action_json=act_dict,
+                created_by=user_id,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
 
         msg = t("auto_rule_created", lang, rule_id=rule_id, name=name)
         await interaction.response.send_message(msg)

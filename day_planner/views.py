@@ -3,6 +3,7 @@ day_planner/views.py — Discord UI Views & Embed Builders for Day Planner.
 """
 from __future__ import annotations
 
+import logging
 from typing import Optional
 import discord
 from discord import ui
@@ -10,6 +11,8 @@ from discord import ui
 from day_planner.optimizer import DayPlanResult, TimeBlock
 from locales.i18n import t
 from time_tracking import service as time_service
+
+log = logging.getLogger(__name__)
 
 
 def build_day_plan_embed(plan: DayPlanResult, lang: str = "th") -> discord.Embed:

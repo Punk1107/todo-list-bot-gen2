@@ -361,6 +361,7 @@ class GamificationCog(commands.Cog, name="Gamification"):
                    FROM users
                    WHERE notify_enabled=1 AND streak_days > 0
                      AND streak_last_completion IS NOT NULL
+                     AND streak_last_completion BETWEEN (CURRENT_DATE - INTERVAL '2 days') AND CURRENT_DATE
                      AND (vacation_until IS NULL OR vacation_until < CURRENT_DATE + INTERVAL '1 day')
                      AND (streak_reminder_date IS NULL OR streak_reminder_date <= CURRENT_DATE)
                    LIMIT 1000"""

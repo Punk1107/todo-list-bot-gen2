@@ -404,32 +404,27 @@ async def get_janitor_stats(
     safe_archive = max(1, int(archive_days))
     safe_trash = max(1, int(trash_days))
     safe_audit = max(1, int(audit_days))
-    archived_row, cand_archive, cand_trash, cand_audit, summary_row = await asyncio.gather(
-        db.afetchone("SELECT COUNT(*) AS c FROM tasks_archive"),
-        db.afetchone(
-            f"""SELECT COUNT(*) AS c FROM tasks
-                WHERE status IN ('Completed', 'Cancelled')
-                  AND is_deleted = FALSE
-                  AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_archive} days'"""
-        ),
-        db.afetchone(
-            f"""SELECT COUNT(*) AS c FROM tasks
-                WHERE is_deleted = TRUE
-                  AND deleted_at < NOW() - INTERVAL '{safe_trash} days'"""
-        ),
-        db.afetchone(
-            f"SELECT COUNT(*) AS c FROM audit_log WHERE created_at < NOW() - INTERVAL '{safe_audit} days'"
-        ),
-        db.afetchone(
-            "SELECT COALESCE(SUM(event_count), 0) AS c FROM audit_log_summary"
-        ),
+    row = await db.afetchone(
+        f"""SELECT
+                (SELECT COUNT(*) FROM tasks_archive) AS tasks_archive_total,
+                (SELECT COUNT(*) FROM tasks
+                 WHERE status IN ('Completed', 'Cancelled')
+                   AND is_deleted = FALSE
+                   AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_archive} days') AS eligible_archive,
+                (SELECT COUNT(*) FROM tasks
+                 WHERE is_deleted = TRUE
+                   AND deleted_at < NOW() - INTERVAL '{safe_trash} days') AS eligible_trash,
+                (SELECT COUNT(*) FROM audit_log
+                 WHERE created_at < NOW() - INTERVAL '{safe_audit} days') AS eligible_audit,
+                (SELECT COALESCE(SUM(event_count), 0) FROM audit_log_summary) AS compacted_audit_total"""
     )
+    row = row or {}
     return {
-        "tasks_archive_total": int(archived_row["c"] or 0) if archived_row else 0,
-        "eligible_archive": int(cand_archive["c"] or 0) if cand_archive else 0,
-        "eligible_trash": int(cand_trash["c"] or 0) if cand_trash else 0,
-        "eligible_audit": int(cand_audit["c"] or 0) if cand_audit else 0,
-        "compacted_audit_total": int(summary_row["c"] or 0) if summary_row else 0,
+        "tasks_archive_total": int(row.get("tasks_archive_total") or 0),
+        "eligible_archive": int(row.get("eligible_archive") or 0),
+        "eligible_trash": int(row.get("eligible_trash") or 0),
+        "eligible_audit": int(row.get("eligible_audit") or 0),
+        "compacted_audit_total": int(row.get("compacted_audit_total") or 0),
     }
 
 

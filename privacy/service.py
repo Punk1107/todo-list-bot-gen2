@@ -243,7 +243,7 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         for tbl in ("project_members", "task_assignments", "task_assignees", "task_assignment_signoffs"):
             await exec_fn(f"DELETE FROM {tbl} WHERE user_id=$1", (uid,))
 
-        # 4. Hard-delete personal data (clean up attachments of personal tasks first)
+        # 4. Hard-delete personal data (clean up attachments of personal & archived personal tasks first)
         from core.config import config as app_config
         cleanup_storage = bool(
             app_config.storage.enabled
@@ -253,7 +253,11 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         if cleanup_storage:
             del_att_rows = await fetch_fn(
                 """DELETE FROM task_attachments
-                   WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)
+                   WHERE task_id IN (
+                       SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL
+                       UNION
+                       SELECT task_id FROM tasks_archive WHERE owner_id=$1 AND project_id IS NULL
+                   )
                    RETURNING storage_path""",
                 (uid,),
             )
@@ -264,7 +268,11 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         else:
             await exec_fn(
                 """DELETE FROM task_attachments
-                   WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
+                   WHERE task_id IN (
+                       SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL
+                       UNION
+                       SELECT task_id FROM tasks_archive WHERE owner_id=$1 AND project_id IS NULL
+                   )""",
                 (uid,),
             )
         del_personal = await fetch_fn(
@@ -314,7 +322,7 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
                 client = storage_service._get_client()
                 for sp in deleted_storage_paths:
                     try:
-                        await client.delete(sp)
+                        await client.delete_file(sp)
                     except Exception as exc:
                         log.warning("GDPR storage cleanup failed for %s: %s", sp, exc)
         except Exception as exc:

@@ -249,8 +249,12 @@ class TrashPaginationView(ui.View):
         self.selected_task_id = None
         self.current_page = 1
         self._sync_components()
-        tot_pages = max(1, (len(remaining_tasks) + self.per_page - 1) // self.per_page)
-        embed = build_trash_embed(remaining_tasks[:self.per_page], 1, tot_pages, self.lang)
+        embed = build_trash_embed(
+            self._page_tasks(),
+            self.current_page,
+            self.total_pages,
+            self.lang,
+        )
         await interaction.edit_original_response(
             content=f"🧹 {t('trash_purged_all', self.lang, count=count)}",
             embed=embed,

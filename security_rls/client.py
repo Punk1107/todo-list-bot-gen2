@@ -86,14 +86,22 @@ class RLSClient:
         self,
         user_id: str,
         project_id: Optional[int] = None,
+        limit: int = 500,
     ) -> list[dict[str, Any]]:
         """
-        Fetch all tasks visible to user_id.
-        Thanks to RLS, 'SELECT * FROM tasks' returns ONLY tasks the user is permitted to see!
+        Fetch active tasks visible to user_id (bounded).
+        Thanks to RLS, 'SELECT ... FROM tasks' returns ONLY tasks the user is permitted to see!
         """
+        safe_limit = max(1, min(int(limit), 1000))
         if project_id is not None:
-            sql = "SELECT * FROM tasks WHERE project_id = $1 ORDER BY task_id DESC"
-            return await self.fetchall_as_user(user_id, sql, project_id)
+            sql = (
+                "SELECT task_id, task, status, priority, deadline, owner_id, guild_id, project_id, is_private, created_at, updated_at "
+                "FROM tasks WHERE project_id = $1 AND is_deleted = FALSE ORDER BY task_id DESC LIMIT $2"
+            )
+            return await self.fetchall_as_user(user_id, sql, project_id, safe_limit)
         else:
-            sql = "SELECT * FROM tasks ORDER BY task_id DESC"
-            return await self.fetchall_as_user(user_id, sql)
+            sql = (
+                "SELECT task_id, task, status, priority, deadline, owner_id, guild_id, project_id, is_private, created_at, updated_at "
+                "FROM tasks WHERE is_deleted = FALSE ORDER BY task_id DESC LIMIT $1"
+            )
+            return await self.fetchall_as_user(user_id, sql, safe_limit)

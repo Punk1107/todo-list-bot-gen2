@@ -1394,3 +1394,178 @@ class TestPerfStabilityPhase5:
             assert not any("last_retrospective_date = $1" in s for s in exec_calls)
 
 
+class TestPerfStabilityPhase6:
+    """Round 4 (Phase 6) regression tests for critical crashes, RLS, privacy, schedulers & schema v48."""
+
+    def test_schema_v48_migration_and_rls_hardening(self) -> None:
+        """SCHEMA_VERSION >= 48 with vacation_start/streak index/saved_filters/index dedup; RLS hardened."""
+        from pathlib import Path
+        from core.database import SCHEMA_VERSION, MIGRATIONS, _split_sql_statements
+
+        assert SCHEMA_VERSION >= 48
+        v48_sql = dict(MIGRATIONS)[48]
+        assert "vacation_start" in v48_sql
+        assert "idx_users_streak_reminder" in v48_sql
+        assert "uq_saved_filters_owner_guild_name" in v48_sql
+        assert "DROP INDEX IF EXISTS idx_task_attachments_task_id" in v48_sql
+        assert len(_split_sql_statements(v48_sql)) >= 10
+
+        sql_dir = Path(__file__).resolve().parent.parent / "security_rls" / "sql"
+        fn_sql = (sql_dir / "01_rls_functions.sql").read_text(encoding="utf-8")
+        task_sql = (sql_dir / "02_rls_tasks.sql").read_text(encoding="utf-8")
+        proj_sql = (sql_dir / "03_rls_projects_and_members.sql").read_text(encoding="utf-8")
+
+        assert "REVOKE EXECUTE ON FUNCTION get_project_owner(INTEGER) FROM PUBLIC" in fn_sql
+        assert "FROM task_assignees" in fn_sql
+        assert "get_project_owner(projects.project_id) = current_app_user()" in proj_sql
+        assert "owner_id = current_app_user()" in task_sql
+
+    @pytest.mark.asyncio
+    async def test_public_board_filters_private_tasks_when_actor_is_none(self) -> None:
+        """get_project_board(..., actor_id=None) must strip is_private=True tasks."""
+        from collaboration import service as collab_service
+        from collaboration.models import Project
+
+        fake_proj = Project(
+            project_id=10, guild_id="g1", name="Alpha", description="",
+            owner_id="u1", emoji="🚀", color="#5865F2", status="active",
+            channel_id=None, role_id=None, created_at=None, updated_at=None,
+        )
+        fake_rows = [
+            {"task_id": 1, "task": "Public", "status": "Pending", "priority": 1, "deadline": None,
+             "owner_id": "u1", "project_id": 10, "guild_id": "g1", "is_private": False,
+             "created_at": None, "updated_at": None},
+            {"task_id": 2, "task": "Top Secret", "status": "Pending", "priority": 5, "deadline": None,
+             "owner_id": "u1", "project_id": 10, "guild_id": "g1", "is_private": True,
+             "created_at": None, "updated_at": None},
+        ]
+
+        async def _fake_fetchall(sql: str, *_args, **_kwargs):
+            if "FROM tasks" in sql:
+                return fake_rows
+            return []
+
+        with (
+            patch.object(collab_service, "get_project", new=AsyncMock(return_value=fake_proj)),
+            patch.object(collab_service, "get_project_wip_limit", new=AsyncMock(return_value=None)),
+            patch.object(collab_service.db, "fetchall", new=AsyncMock(side_effect=_fake_fetchall)),
+        ):
+            board = await collab_service.get_project_board(10, "g1", actor_id=None, is_guild_admin=False)
+            assert [t.task_id for t in board.pending] == [1]
+
+    @pytest.mark.asyncio
+    async def test_trash_empty_bin_and_quest_list_and_focus_voice_status_no_crash(self) -> None:
+        """TrashPaginationView._on_empty_bin, /quest list, and /focus voice status execute without crash."""
+        from datetime import datetime, timedelta, timezone
+        import discord
+        from recovery.views import TrashPaginationView
+        from quests.cog import QuestsCog
+        from quests.models import GuildQuest
+        from focus.cog import FocusCog
+
+        # 1. TrashPaginationView._on_empty_bin uses self.page_size / self._page_tasks()
+        tview = TrashPaginationView([], "u1", "en", page_size=5, guild_id="g1")
+        inter = MagicMock(spec=discord.Interaction)
+        inter.guild = None
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.edit_original_response = AsyncMock()
+        with (
+            patch("recovery.views.service.bulk_hard_delete_trash", new=AsyncMock(return_value=0)),
+            patch("recovery.views.service.list_trash", new=AsyncMock(return_value=[])),
+        ):
+            await tview._on_empty_bin(inter)
+            inter.edit_original_response.assert_awaited_once()
+
+        # 2. /quest list imports datetime/timezone and marks expired quests
+        qcog = QuestsCog(MagicMock())
+        q_inter = MagicMock(spec=discord.Interaction)
+        q_inter.guild_id = 123
+        q_inter.response = MagicMock(send_message=AsyncMock())
+        expired_q = GuildQuest(
+            quest_id=1, guild_id="123", creator_id="u1", title="Old Raid",
+            description="", target_tasks=10, completed_tasks=2, min_tasks_per_member=1,
+            exp_reward=100, badge_reward="Hero",
+            start_date=datetime.now(timezone.utc) - timedelta(days=10),
+            end_date=datetime.now(timezone.utc) - timedelta(days=1),
+            status="active",
+            created_at=datetime.now(timezone.utc) - timedelta(days=10),
+        )
+        with patch("quests.cog.service.list_guild_quests", new=AsyncMock(return_value=[expired_q])):
+            await qcog.quest_list.callback(qcog, q_inter)
+            q_inter.response.send_message.assert_awaited_once()
+            sent_embed = q_inter.response.send_message.await_args.kwargs["embed"]
+            assert "หมดเวลา" in sent_embed.fields[0].value
+
+        # 3. /focus voice status uses followup.send after defer
+        fcog = FocusCog(MagicMock())
+        f_inter = MagicMock(spec=discord.Interaction)
+        f_inter.user = MagicMock(id=42)
+        f_inter.response = MagicMock(defer=AsyncMock(), send_message=AsyncMock())
+        f_inter.followup = MagicMock(send=AsyncMock())
+        ch = MagicMock(id=555, name="Study", members=[])
+        room = {
+            "current_phase": "work", "current_round": 1,
+            "work_minutes": 25, "break_minutes": 5,
+            "phase_ends_at": datetime.now(timezone.utc) + timedelta(minutes=10),
+        }
+        with (
+            patch("focus.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("focus.cog.voice_service.get_voice_room", new=AsyncMock(return_value=room)),
+        ):
+            await fcog.voice_status.callback(fcog, f_inter, ch)
+            f_inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            f_inter.response.send_message.assert_not_awaited()
+            f_inter.followup.send.assert_awaited_once()
+
+    def test_vacation_start_blocks_retroactive_streak_resurrection(self) -> None:
+        """Starting vacation AFTER a streak already broke must not resurrect the broken streak."""
+        from datetime import date
+        from gamification.vacation import evaluate_streak_update
+
+        new_streak, freeze_used, vac_shielded, _ = evaluate_streak_update(
+            current_streak=20,
+            last_day=date(2026, 5, 1),
+            completion_day=date(2026, 5, 20),
+            vacation_until=date(2026, 5, 25),
+            freeze_tokens=0,
+            vacation_start=date(2026, 5, 19),  # started 18 days after streak broke!
+        )
+        assert new_streak == 1
+        assert vac_shielded is False
+        assert freeze_used is False
+
+    @pytest.mark.asyncio
+    async def test_automation_dm_channel_injection_and_realtime_backoff_reset(self) -> None:
+        """DM automation rules cannot target another user's DMChannel; WS backoff resets only on phx_reply ok."""
+        import discord
+        from automation.engine import _channel_belongs_to_guild
+        from realtime.client import PhoenixWSClient
+
+        other_dm = MagicMock(spec=discord.DMChannel)
+        other_dm.guild = None
+        other_dm.recipient = MagicMock(id=999)
+        assert _channel_belongs_to_guild(other_dm, None, owner_id="123") is False
+        assert _channel_belongs_to_guild(other_dm, None, owner_id="999") is True
+
+        ws_client = PhoenixWSClient("https://example.supabase.co", "anon-key")
+        ws_client._connect_attempts = 4
+        ws_client._ws = MagicMock(closed=False, close=AsyncMock())
+        await ws_client._handle_message('{"topic":"realtime:bot","event":"phx_reply","payload":{"status":"error"}}')
+        assert ws_client._connect_attempts == 4
+        await ws_client._handle_message('{"topic":"realtime:bot","event":"phx_reply","payload":{"status":"ok"}}')
+        assert ws_client._connect_attempts == 0
+
+    def test_backup_ssrf_checks_config_storage_url_and_day_planner_has_logger(self) -> None:
+        """_is_safe_attachment_url enforces config.storage.url; day_planner.views defines log."""
+        from types import SimpleNamespace
+        from history_reporting import backup as backup_mod
+        from day_planner import views as dp_views
+
+        assert hasattr(dp_views, "log")
+        fake_cfg = SimpleNamespace(storage=SimpleNamespace(url="https://abc.supabase.co", enabled=True))
+        with patch.object(backup_mod, "config", fake_cfg):
+            assert backup_mod._is_safe_attachment_url("https://abc.supabase.co/storage/v1/object/public/a.png") is True
+            assert backup_mod._is_safe_attachment_url("https://evil.example.com/a.png") is False
+
+
+

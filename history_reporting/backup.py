@@ -82,7 +82,7 @@ def _is_safe_attachment_url(url: str) -> bool:
     except ValueError:
         pass
     # When Supabase Storage URL is configured, restrict public_url downloads to its host
-    supa_url = getattr(config.storage, "supabase_url", "") or ""
+    supa_url = getattr(config.storage, "url", "") or getattr(config.storage, "supabase_url", "") or ""
     if supa_url:
         supa_host = (urlparse(supa_url).hostname or "").lower().strip(".")
         if supa_host and host != supa_host:

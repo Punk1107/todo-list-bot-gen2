@@ -72,28 +72,29 @@ async def send_kudos(
             t_owner = t_row.get("owner_id") if hasattr(t_row, "get") else None
             t_proj = t_row.get("project_id") if hasattr(t_row, "get") else None
             t_private = bool(t_row.get("is_private")) if hasattr(t_row, "get") else False
-            if t_private:
-                raise ValueError("Cannot attach a private task to public kudos.")
-            if t_gid is None and t_owner is not None and str(t_owner) != f_uid:
-                raise ValueError("Cannot attach a personal DM task belonging to another user.")
-            if t_proj is not None and str(t_owner or "") != f_uid:
-                from collaboration import service as collab_service
-                try:
-                    proj = await collab_service.get_project(int(t_proj), str(guild_id))
-                except collab_service.ProjectNotFound:
-                    task_id = None
-                    proj = None
-                if proj is not None and proj.owner_id != f_uid:
-                    role = await collab_service.get_member_role(int(t_proj), f_uid)
-                    if role is None:
-                        raise ValueError("Cannot attach a task from a project you are not a member of.")
-            if task_id is not None and (
-                (t_gid is None and (t_owner is None or str(t_owner) == f_uid))
-                or str(t_gid or "") == str(guild_id)
-            ):
-                task_title = t_row["task"]
-            else:
+            # Verify guild/DM scope BEFORE checking is_private (prevents cross-guild oracle)
+            if t_gid is not None and str(t_gid) != str(guild_id):
                 task_id = None
+            elif t_gid is None and t_owner is not None and str(t_owner) != f_uid:
+                raise ValueError("Cannot attach a personal DM task belonging to another user.")
+            elif t_private:
+                raise ValueError("Cannot attach a private task to public kudos.")
+            elif t_proj is None and t_gid is not None and t_owner is not None and str(t_owner) != f_uid:
+                task_id = None
+            else:
+                if t_proj is not None and str(t_owner or "") != f_uid:
+                    from collaboration import service as collab_service
+                    try:
+                        proj = await collab_service.get_project(int(t_proj), str(guild_id))
+                    except collab_service.ProjectNotFound:
+                        task_id = None
+                        proj = None
+                    if proj is not None and proj.owner_id != f_uid:
+                        role = await collab_service.get_member_role(int(t_proj), f_uid)
+                        if role is None:
+                            raise ValueError("Cannot attach a task from a project you are not a member of.")
+                if task_id is not None:
+                    task_title = t_row["task"]
         else:
             task_id = None
 
@@ -134,8 +135,6 @@ async def send_kudos(
                     # Savepoint isolates any EXP error so the outer kudos insert never hits InFailedSQLTransactionError
                     async with conn.transaction():
                         await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>", conn=conn)
-                except TypeError:
-                    await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>")
                 except Exception as exc:
                     log.warning("Could not award kudos EXP to %s: %s", t_uid, exc)
         db.query_cache.invalidate_tables(["peer_kudos", "users"])

@@ -280,17 +280,11 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
                         quest.badge_reward,
                     )
                     for uid in claimed_uids:
-                        try:
-                            await rpg.award_exp(
-                                uid, quest.exp_reward,
-                                reason=f"Co-op Quest '{quest.title}' Completed",
-                                conn=conn,
-                            )
-                        except TypeError:
-                            await rpg.award_exp(
-                                uid, quest.exp_reward,
-                                reason=f"Co-op Quest '{quest.title}' Completed",
-                            )
+                        await rpg.award_exp(
+                            uid, quest.exp_reward,
+                            reason=f"Co-op Quest '{quest.title}' Completed",
+                            conn=conn,
+                        )
                     rewarded_total += len(claimed_uids)
                     all_rewarded_uids.extend(claimed_uids)
                     if len(claimed_uids) < 50:

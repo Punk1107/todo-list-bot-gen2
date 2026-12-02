@@ -224,7 +224,7 @@ async def get_document(
                    OR p.guild_id = $2
                    OR EXISTS (
                        SELECT 1 FROM project_federation_guilds pfg
-                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $2
+                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $2 AND pfg.status = 'active'
                    )
                )""",
             (int(ref_str), guild_id),
@@ -241,7 +241,7 @@ async def get_document(
                    OR p.guild_id = $1
                    OR EXISTS (
                        SELECT 1 FROM project_federation_guilds pfg
-                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1
+                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1 AND pfg.status = 'active'
                    )
                )
                  AND LOWER(pd.slug) = LOWER($2)
@@ -377,7 +377,7 @@ async def list_or_search_documents(
 
     where = [
         "(pd.guild_id = $1 OR p.guild_id = $1 OR EXISTS ("
-        "SELECT 1 FROM project_federation_guilds pfg WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1))"
+        "SELECT 1 FROM project_federation_guilds pfg WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1 AND pfg.status = 'active'))"
     ]
     params: list[object] = [guild_id]
     idx = 2
@@ -386,7 +386,15 @@ async def list_or_search_documents(
         where.append(f"pd.project_id = ${idx}")
         params.append(project_id)
         idx += 1
-    elif not is_guild_admin:
+    elif is_guild_admin:
+        # Home-guild admins can see home-guild projects, but partner-guild admins must still be project members
+        where.append(
+            f"(pd.project_id IS NULL OR p.guild_id = $1 OR p.owner_id = ${idx} OR EXISTS ("
+            f"SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = ${idx}))"
+        )
+        params.append(user_id)
+        idx += 1
+    else:
         # Restrict project-scoped docs to projects where caller is owner or member; server-wide docs remain visible
         where.append(
             f"(pd.project_id IS NULL OR p.owner_id = ${idx} OR EXISTS ("

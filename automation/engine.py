@@ -100,16 +100,25 @@ def eval_conditions(condition_json: dict[str, Any], context: dict[str, Any]) -> 
     return True
 
 
-def _channel_belongs_to_guild(channel: Any, guild: Optional[discord.Guild]) -> bool:
-    """Ensure automation actions cannot target a Discord channel belonging to another server."""
+def _channel_belongs_to_guild(
+    channel: Any,
+    guild: Optional[discord.Guild],
+    *,
+    owner_id: Optional[str] = None,
+) -> bool:
+    """Ensure automation actions cannot target a channel in another guild or another user's DM."""
     if channel is None:
         return False
     ch_guild = getattr(channel, "guild", None)
     ch_guild_id = getattr(ch_guild, "id", None)
     if guild is None:
-        # DM automation rules must not target a real guild channel
+        # DM automation rules must not target a guild channel or another user's cached DMChannel
         if isinstance(ch_guild_id, int):
             return False
+        if isinstance(channel, discord.DMChannel):
+            recip_id = getattr(getattr(channel, "recipient", None), "id", None)
+            if not owner_id or not isinstance(recip_id, int) or str(recip_id) != str(owner_id):
+                return False
         return True
     guild_id = getattr(guild, "id", None)
     if not isinstance(guild_id, int):
@@ -150,7 +159,7 @@ async def execute_actions(
         msg_text = (notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}")[:2000]
         try:
             channel = bot.get_channel(int(ch_id)) if bot else None
-            if channel and _channel_belongs_to_guild(channel, guild):
+            if channel and _channel_belongs_to_guild(channel, guild, owner_id=context.get("owner_id")):
                 await channel.send(msg_text, allowed_mentions=discord.AllowedMentions.none())
                 results.append(f"Notified channel {ch_id}")
             elif channel:
@@ -438,8 +447,11 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
         WHERE t.status = 'Pending'
           AND t.is_deleted = FALSE
           AND t.priority >= 6
-          AND t.created_at <= NOW() - INTERVAL '12 hours'
-          AND COALESCE(e.escalation_level, 0) < 2
+          AND p.channel_id IS NOT NULL
+          AND (
+              (COALESCE(e.escalation_level, 0) = 0 AND t.created_at <= NOW() - INTERVAL '12 hours')
+              OR (e.escalation_level = 1 AND t.created_at <= NOW() - INTERVAL '18 hours')
+          )
         ORDER BY t.priority DESC, t.created_at ASC
         LIMIT 100
     """
@@ -506,7 +518,7 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
                      SET escalation_level = 1, level1_escalated_at = NOW()
                      WHERE task_escalations.escalation_level < 1
                    RETURNING task_id""",
-                lvl1_ids,
+                (lvl1_ids,),
             )
             claimed_lvl1 = {int(cr["task_id"]) for cr in (claimed_rows or [])}
         if lvl2_candidates:
@@ -516,7 +528,7 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
                    SET escalation_level = 2, level2_escalated_at = NOW()
                    WHERE task_id = ANY($1::int[]) AND escalation_level = 1
                    RETURNING task_id""",
-                lvl2_ids,
+                (lvl2_ids,),
             )
             claimed_lvl2 = {int(cr["task_id"]) for cr in (claimed_rows or [])}
     else:
@@ -819,7 +831,7 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
                    SET breached = TRUE
                    WHERE task_id = ANY($1::int[]) AND breached = FALSE
                    RETURNING task_id""",
-                b_ids,
+                (b_ids,),
             )
             claimed_breach = {int(cr["task_id"]) for cr in (b_rows or [])}
         if warn_items:
@@ -831,7 +843,7 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
                      AND early_warning_sent = FALSE
                      AND breached = FALSE
                    RETURNING task_id""",
-                w_ids,
+                (w_ids,),
             )
             claimed_warn = {int(cr["task_id"]) for cr in (w_rows or [])}
     else:

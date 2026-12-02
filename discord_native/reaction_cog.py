@@ -180,11 +180,27 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
 
         embed = message.embeds[0]
         title_text = embed.title or ""
-        # Require single-task embed: title must contain a task #ID and corpus must not list multiple distinct #IDs
+        footer_text = getattr(getattr(embed, "footer", None), "text", "") or ""
+        # Match single-task embed: title #ID first, else fallback to dedicated ID field/footer (reminder/DM embeds)
         match = TASK_ID_RE.search(title_text)
         if not match:
+            for fld in embed.fields:
+                fname_l = (fld.name or "").lower()
+                if "id" in fname_l or "task" in fname_l:
+                    match = TASK_ID_RE.search(fld.value or "")
+                    if match:
+                        break
+        if not match and footer_text:
+            match = TASK_ID_RE.search(footer_text)
+        if not match:
             return
-        search_corpus = f"{title_text} {embed.description or ''} " + " ".join(f"{f.name} {f.value}" for f in embed.fields)
+        # Exclude Subtasks field when checking for multi-task list embeds (e.g. /list or /leaderboard)
+        non_subtask_fields = " ".join(
+            f"{f.name} {f.value}"
+            for f in embed.fields
+            if "subtask" not in (f.name or "").lower() and "งานย่อย" not in (f.name or "")
+        )
+        search_corpus = f"{title_text} {embed.description or ''} {non_subtask_fields}"
         distinct_ids = {m.group(1) for m in TASK_ID_RE.finditer(search_corpus)}
         if len(distinct_ids) > 1:
             return

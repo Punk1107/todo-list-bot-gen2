@@ -307,7 +307,7 @@ async def hard_delete_trash(
 
     await _cleanup_task_attachments_for_ids([int(task_id)])
     await db.aexecute(
-        "DELETE FROM tasks WHERE task_id=$1 OR parent_task_id=$1",
+        "DELETE FROM tasks WHERE is_deleted = TRUE AND (task_id=$1 OR parent_task_id=$1)",
         (task_id,),
     )
     db.invalidate_stats(task_owner)
@@ -381,7 +381,7 @@ async def bulk_hard_delete_trash(
 
     await _cleanup_task_attachments_for_ids(authorized_ids)
     await db.aexecute(
-        "DELETE FROM tasks WHERE task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[])",
+        "DELETE FROM tasks WHERE is_deleted = TRUE AND (task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[]))",
         (authorized_ids,),
     )
     for owner_uid in affected_owners:
@@ -417,7 +417,7 @@ async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
                 client = storage_service._get_client()
                 for sp in storage_paths:
                     try:
-                        await client.delete(sp)
+                        await client.delete_file(sp)
                     except Exception as exc:
                         log.warning("Trash storage cleanup failed for %s: %s", sp, exc)
     except Exception as exc:
@@ -427,7 +427,7 @@ async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
 async def purge_expired_trash(days: int = 30) -> int:
     """
     Permanently delete up to 500 tasks that have been in the Recycle Bin for longer than `days`.
-    Atomically deletes child task_attachments rows in the same CTE and cleans up Storage if enabled.
+    Enforces `is_deleted = TRUE` and expiry threshold atomically to prevent TOCTOU race with /restore.
     Returns count of deleted tasks.
     """
     from core.config import config as app_config
@@ -448,8 +448,10 @@ async def purge_expired_trash(days: int = 30) -> int:
             return 0
         await _cleanup_task_attachments_for_ids(expired_ids)
         rows = await db.afetchall(
-            """DELETE FROM tasks
-               WHERE task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[])
+            f"""DELETE FROM tasks
+               WHERE is_deleted = TRUE
+                 AND deleted_at < NOW() - INTERVAL '{int(days)} days'
+                 AND (task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[]))
                RETURNING task_id""",
             (expired_ids,),
         )
@@ -464,11 +466,12 @@ async def purge_expired_trash(days: int = 30) -> int:
                del_att AS (
                    DELETE FROM task_attachments
                    WHERE task_id IN (SELECT task_id FROM doomed)
-                      OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id IN (SELECT task_id FROM doomed))
+                      OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id IN (SELECT task_id FROM doomed) AND is_deleted = TRUE)
                )
                DELETE FROM tasks
-               WHERE task_id IN (SELECT task_id FROM doomed)
-                  OR parent_task_id IN (SELECT task_id FROM doomed)
+               WHERE is_deleted = TRUE
+                 AND (task_id IN (SELECT task_id FROM doomed)
+                      OR parent_task_id IN (SELECT task_id FROM doomed))
                RETURNING task_id""",
         )
     count = len(rows or [])

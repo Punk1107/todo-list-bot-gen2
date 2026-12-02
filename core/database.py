@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 47   # bump when adding migrations below
+SCHEMA_VERSION = 48   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -433,6 +433,7 @@ class BulkWriter:
         self._queue: deque[tuple[str, tuple, int]] = deque()  # (sql, params, fail_count)
         self._max_queue_size = max_queue_size
         self._lock = Lock()
+        self._flush_lock: Optional[asyncio.Lock] = None
         self._task: Optional[asyncio.Task] = None
         self._flushed_count = 0
         self._batch_count = 0
@@ -450,8 +451,17 @@ class BulkWriter:
                 return
             self._queue.append((sql, params, 0))  # fail_count starts at 0
 
+    def _get_flush_lock(self) -> asyncio.Lock:
+        if self._flush_lock is None:
+            self._flush_lock = asyncio.Lock()
+        return self._flush_lock
+
     async def flush(self) -> int:
-        """Drain queue and commit in one transaction. Returns rows written."""
+        """Drain queue and commit in one transaction (serialized across concurrent callers)."""
+        async with self._get_flush_lock():
+            return await self._flush_locked()
+
+    async def _flush_locked(self) -> int:
         with self._lock:
             if not self._queue:
                 return 0
@@ -1914,6 +1924,40 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (47) ON CONFLICT (version) DO UPDATE SET version=47;
     """),
+
+    # ── v48: Performance & Stability Phase 6 — Vacation Start, Streak Index, Filter Scope & Index Dedup ──
+    (48, """
+    -- 1. Record vacation_start so /vacation start cannot retroactively resurrect broken streaks
+    ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS vacation_start DATE;
+
+    -- 2. Partial index for streak_reminder_loop (eliminates dormant-user scans)
+    CREATE INDEX IF NOT EXISTS idx_users_streak_reminder
+        ON users(streak_last_completion)
+        WHERE notify_enabled = 1 AND streak_days > 0;
+
+    -- 3. Guild-scoped unique constraint on saved_filters (prevents cross-guild filter hijack)
+    ALTER TABLE saved_filters
+        DROP CONSTRAINT IF EXISTS saved_filters_owner_id_name_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_saved_filters_owner_guild_name
+        ON saved_filters(owner_id, COALESCE(guild_id, ''), LOWER(name));
+
+    -- 4. Drop exact & strict-prefix duplicate indexes to cut write amplification
+    DROP INDEX IF EXISTS idx_task_attachments_task_id;
+    DROP INDEX IF EXISTS idx_proj_events;
+    DROP INDEX IF EXISTS idx_guild_settings_guild;
+    DROP INDEX IF EXISTS idx_proj_members_project;
+    DROP INDEX IF EXISTS idx_project_role_permissions_scope;
+    DROP INDEX IF EXISTS idx_saved_filters_owner;
+    DROP INDEX IF EXISTS idx_tasks_owner_st;
+    DROP INDEX IF EXISTS idx_tasks_compound_status_dl;
+    DROP INDEX IF EXISTS idx_projects_guild;
+    DROP INDEX IF EXISTS idx_focus_sessions_due;
+    DROP INDEX IF EXISTS idx_task_revisions_task;
+    DROP INDEX IF EXISTS idx_audit_user;
+
+    INSERT INTO schema_version VALUES (48) ON CONFLICT (version) DO UPDATE SET version=48;
+    """),
 ]
 
 
@@ -2140,27 +2184,41 @@ class DatabaseManager:
             return 0
 
     async def _migrate(self) -> None:
+        _MIGRATION_ADVISORY_KEY = 74219047
         async with self._pool.acquire() as conn:
-            current = await self._current_version(conn)
-            for version, sql in MIGRATIONS:
-                if version > current:
-                    log.info("Applying DB migration v%d", version)
-                    statements = _split_sql_statements(sql)
-                    # Wrap each version in a transaction with per-statement savepoints
-                    # so skipped "already exists"/"duplicate" errors never abort the transaction.
-                    async with conn.transaction():
-                        for stmt in statements:
-                            try:
-                                async with conn.transaction():
-                                    await conn.execute(stmt)
-                            except Exception as exc:
-                                errmsg = str(exc).lower()
-                                if "already exists" in errmsg or "duplicate" in errmsg:
-                                    log.debug("Migration v%d: skip existing: %s", version, exc)
-                                else:
-                                    log.error("Migration v%d failed on stmt: %.120s\nError: %s",
-                                              version, stmt, exc)
-                                    raise
+            advisory_locked = False
+            try:
+                await conn.execute("SELECT pg_advisory_lock($1)", _MIGRATION_ADVISORY_KEY)
+                advisory_locked = True
+            except Exception as exc:
+                log.debug("Could not acquire migration advisory lock: %s", exc)
+            try:
+                current = await self._current_version(conn)
+                for version, sql in MIGRATIONS:
+                    if version > current:
+                        log.info("Applying DB migration v%d", version)
+                        statements = _split_sql_statements(sql)
+                        # Wrap each version in a transaction with per-statement savepoints
+                        # so skipped "already exists"/"duplicate" errors never abort the transaction.
+                        async with conn.transaction():
+                            for stmt in statements:
+                                try:
+                                    async with conn.transaction():
+                                        await conn.execute(stmt)
+                                except Exception as exc:
+                                    errmsg = str(exc).lower()
+                                    if "already exists" in errmsg or "duplicate" in errmsg:
+                                        log.debug("Migration v%d: skip existing: %s", version, exc)
+                                    else:
+                                        log.error("Migration v%d failed on stmt: %.120s\nError: %s",
+                                                  version, stmt, exc)
+                                        raise
+            finally:
+                if advisory_locked:
+                    try:
+                        await conn.execute("SELECT pg_advisory_unlock($1)", _MIGRATION_ADVISORY_KEY)
+                    except Exception:
+                        pass
         log.info("Schema up-to-date (v%d)", SCHEMA_VERSION)
 
     # ── Retry helper ──────────────────────────────────────────────────────────
@@ -2757,11 +2815,15 @@ class DatabaseManager:
     # ── Graceful shutdown ─────────────────────────────────────────────────────
 
     async def close(self) -> None:
-        """Close the asyncpg pool. Call on bot shutdown. Safe to call only once."""
+        """Close the asyncpg pool with bounded timeout. Safe to call only once."""
         if self._pool:
             await self.bulk_writer.stop()
             pool, self._pool = self._pool, None   # null-out before closing (double-close guard)
-            await pool.close()
+            try:
+                await asyncio.wait_for(pool.close(), timeout=10.0)
+            except asyncio.TimeoutError:
+                log.warning("DatabaseManager pool.close() timed out after 10s — terminating pool")
+                pool.terminate()
             log.info("DatabaseManager closed")
 
 

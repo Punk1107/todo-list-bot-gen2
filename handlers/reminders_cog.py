@@ -662,34 +662,50 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 }
                 self._digest_day = today_key
 
-            # Pre-filter matching IANA timezones whose current minute is :00 so we never
-            # scan the entire users table every 60 seconds (use full all_timezones to match /setup).
+            # Short-circuit minutes where no IANA timezone is at :00 (offsets are multiples of 15m)
+            if now.minute not in (0, 15, 30, 45):
+                return
+
+            # Pre-cache pytz timezone objects once to avoid 596 lookups/min
+            tz_cache = getattr(self, "_all_pytz_cache", None)
+            if tz_cache is None:
+                tz_cache = []
+                for tz_name in pytz.all_timezones:
+                    try:
+                        tz_cache.append((tz_name, pytz.timezone(tz_name)))
+                    except Exception:
+                        continue
+                self._all_pytz_cache = tz_cache
+
+            # Build paired (tz, hour, local_date) arrays so each user is checked against THEIR own
+            # local date & hour (prevents skipping eastern-hemisphere users every other day)
             matching_tzs: list[str] = []
-            matching_hours: set[int] = set()
-            matching_dates: set[str] = set()
-            for tz_candidate in pytz.all_timezones:
+            matching_hours: list[int] = []
+            matching_dates: list[str] = []
+            for tz_candidate, tz_obj in tz_cache:
                 try:
-                    l_now = now.astimezone(pytz.timezone(tz_candidate))
+                    l_now = now.astimezone(tz_obj)
                     if l_now.minute == 0:
                         matching_tzs.append(tz_candidate)
-                        matching_hours.add(l_now.hour)
-                        matching_dates.add(l_now.strftime("%Y-%m-%d"))
+                        matching_hours.append(l_now.hour)
+                        matching_dates.append(l_now.strftime("%Y-%m-%d"))
                 except Exception:
                     continue
             if not matching_tzs:
                 return
 
             users = await db.afetchall(
-                """SELECT user_id, channel_id, timezone, lang, last_digest_date,
-                          COALESCE(digest_hour, 8) AS digest_hour
-                   FROM users
-                   WHERE daily_digest=1 AND notify_enabled=1 AND channel_id IS NOT NULL
-                     AND COALESCE(timezone, 'Asia/Bangkok') = ANY($1::text[])
-                     AND COALESCE(digest_hour, 8) = ANY($2::int[])
-                     AND (last_digest_date IS NULL OR NOT (last_digest_date = ANY($3::text[])))
-                   ORDER BY user_id ASC
+                """SELECT u.user_id, u.channel_id, u.timezone, u.lang, u.last_digest_date,
+                          COALESCE(u.digest_hour, 8) AS digest_hour
+                   FROM users u
+                   JOIN UNNEST($1::text[], $2::int[], $3::text[]) AS m(tz, hr, dt)
+                     ON COALESCE(u.timezone, 'Asia/Bangkok') = m.tz
+                    AND COALESCE(u.digest_hour, 8) = m.hr
+                   WHERE u.daily_digest=1 AND u.notify_enabled=1 AND u.channel_id IS NOT NULL
+                     AND (u.last_digest_date IS NULL OR u.last_digest_date <> m.dt)
+                   ORDER BY u.user_id ASC
                    LIMIT 500""",
-                (matching_tzs, list(matching_hours), list(matching_dates)),
+                (matching_tzs, matching_hours, matching_dates),
             )
 
             due_items: list[tuple[str, str, str, datetime, str, discord.abc.Messageable]] = []

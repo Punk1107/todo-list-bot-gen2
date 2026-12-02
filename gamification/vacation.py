@@ -26,6 +26,7 @@ def evaluate_streak_update(
     completion_day: date,
     vacation_until: Optional[date],
     freeze_tokens: int,
+    vacation_start: Optional[date] = None,
 ) -> Tuple[int, bool, bool, int]:
     """
     Computes updated streak incorporating Vacation Mode and Streak Freeze Tokens.
@@ -45,13 +46,14 @@ def evaluate_streak_update(
         return current_streak + 1, False, False, freeze_tokens
 
     # Case 3: Vacation Mode active / bridging
-    # Shield the streak only when vacation covered last_day through completion_day
-    # and the gap is within the max vacation window (91 days) so broken ancient streaks cannot be resurrected
+    # Shield the streak only when vacation started before the streak broke (vacation_start <= last_day + 1)
+    # and covered last_day through completion_day within the max vacation window (91 days).
     if (
         vacation_until is not None
         and vacation_until >= last_day
         and completion_day <= vacation_until + timedelta(days=1)
         and (completion_day - last_day).days <= 91
+        and (vacation_start is None or vacation_start <= last_day + timedelta(days=1))
     ):
         return current_streak + 1, False, True, freeze_tokens
 
@@ -81,10 +83,10 @@ async def start_vacation(
     await db.execute(
         """
         UPDATE users
-        SET vacation_until = $1, vacation_reason = $2
-        WHERE user_id = $3
+        SET vacation_start = $1, vacation_until = $2, vacation_reason = $3
+        WHERE user_id = $4
         """,
-        until_date, clean_reason, uid,
+        today, until_date, clean_reason, uid,
     )
     db.query_cache.invalidate_table("users")
     db.invalidate_stats(uid)

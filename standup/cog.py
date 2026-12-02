@@ -104,6 +104,8 @@ class StandupCog(commands.Cog, name="Daily Standup"):
             return
 
         formatted_time = f"{hh:02d}:{mm:02d}"
+        await interaction.response.defer(ephemeral=False)
+        await ensure_user(uid, lang)
         await service.save_standup_config(
             guild_id=str(interaction.guild.id),
             channel_id=str(channel.id),
@@ -111,7 +113,7 @@ class StandupCog(commands.Cog, name="Daily Standup"):
             user_id=uid,
         )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("standup_config_saved", lang, channel=channel.mention, time=formatted_time),
             ephemeral=False,
         )

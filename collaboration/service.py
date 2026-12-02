@@ -1621,6 +1621,9 @@ async def get_project_board(
                 can_view_all_private = True
         if not can_view_all_private:
             rows = [r for r in rows if not r.get("is_private") or str(r.get("owner_id")) == actor_id]
+    elif rows:
+        # Public / unattributed board view: never expose private tasks
+        rows = [r for r in rows if not r.get("is_private")]
 
     # Load task assignment metadata in parallel batches using ANY($1::int[]) to avoid N+1 and query plan churn.
     if rows:
