@@ -126,7 +126,9 @@ async def test_execute_actions():
 
     results = await execute_actions(bot, actions, context, guild=guild)
     assert len(results) == 2
-    mock_channel.send.assert_awaited_once_with("Alert!")
+    mock_channel.send.assert_awaited_once()
+    assert mock_channel.send.await_args.args == ("Alert!",)
+    assert mock_channel.send.await_args.kwargs.get("allowed_mentions") is not None
     mock_member.add_roles.assert_awaited_once()
 
 

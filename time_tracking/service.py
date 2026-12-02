@@ -173,21 +173,30 @@ async def stop_timer(user_id: str) -> Optional[Tuple[ActiveTimer, TimeLogEntry]]
                 timer = ActiveTimer.from_row(deleted_row)
                 logged_h = round(max(0.01, min(timer.elapsed_hours(), 999.99)), 2)
                 clean_note = timer.note.strip()[:500] if timer.note and timer.note.strip() else None
-                log_row = await conn.fetchrow(
-                    """
-                    INSERT INTO task_time_logs (task_id, user_id, hours_spent, is_billable, note, logged_at)
-                    VALUES ($1, $2, $3, TRUE, $4, NOW())
-                    RETURNING *
-                    """,
-                    timer.task_id, user_id, logged_h, clean_note,
-                )
+                is_billable = False
                 proj_name = None
                 if deleted_row.get("project_id"):
                     p_row = await conn.fetchrow(
-                        "SELECT name FROM projects WHERE project_id = $1",
+                        """SELECT p.name, p.budget, pm.hourly_rate
+                           FROM projects p
+                           LEFT JOIN project_members pm
+                             ON pm.project_id = p.project_id AND pm.user_id = $2
+                           WHERE p.project_id = $1""",
                         deleted_row["project_id"],
+                        user_id,
                     )
-                    proj_name = p_row["name"] if p_row else None
+                    if p_row:
+                        proj_name = p_row["name"]
+                        if (float(p_row["budget"] or 0) > 0) or (float(p_row["hourly_rate"] or 0) > 0):
+                            is_billable = True
+                log_row = await conn.fetchrow(
+                    """
+                    INSERT INTO task_time_logs (task_id, user_id, hours_spent, is_billable, note, logged_at)
+                    VALUES ($1, $2, $3, $4, $5, NOW())
+                    RETURNING *
+                    """,
+                    timer.task_id, user_id, logged_h, is_billable, clean_note,
+                )
         db.query_cache.invalidate_tables(["active_time_timers", "task_time_logs"])
         db.invalidate_stats(user_id)
         merged = dict(log_row) if log_row else {}

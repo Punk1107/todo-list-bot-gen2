@@ -273,7 +273,7 @@ def rate_limit_check(check_type: str = "command"):
                 limited = rate_limiter.check_export(uid)
 
             if limited:
-                lang = config.default_lang
+                lang = config.bot.default_lang
                 try:
                     from core.database import db
                     cached_user = db.user_cache.get(uid)

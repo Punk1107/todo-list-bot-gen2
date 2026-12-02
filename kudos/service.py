@@ -97,11 +97,19 @@ async def send_kudos(
         else:
             task_id = None
 
-    # Insert kudos + award EXP atomically under sender row lock when live pool is active
+    # Insert kudos + award EXP atomically under deterministic sorted user row locks (prevents ABBA deadlocks)
     if use_tx:
+        lock_uids = sorted({f_uid, t_uid})
         async with db.acquire(timeout=10.0) as conn:
             async with conn.transaction():
-                await conn.fetchrow("SELECT 1 FROM users WHERE user_id = $1 FOR UPDATE", f_uid)
+                await conn.execute(
+                    "INSERT INTO users (user_id) SELECT u FROM UNNEST($1::text[]) AS u ON CONFLICT (user_id) DO NOTHING",
+                    lock_uids,
+                )
+                await conn.fetch(
+                    "SELECT user_id FROM users WHERE user_id = ANY($1::text[]) ORDER BY user_id ASC FOR UPDATE",
+                    lock_uids,
+                )
                 sent_count_row = await conn.fetchrow(
                     """
                     SELECT COUNT(*) AS count
@@ -123,12 +131,15 @@ async def send_kudos(
                     str(guild_id), f_uid, t_uid, int(task_id) if task_id else None, clean_reason, EXP_KUDOS,
                 )
                 try:
-                    await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>", conn=conn)
+                    # Savepoint isolates any EXP error so the outer kudos insert never hits InFailedSQLTransactionError
+                    async with conn.transaction():
+                        await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>", conn=conn)
                 except TypeError:
                     await award_exp(t_uid, EXP_KUDOS, reason=f"Received Kudos from <@{f_uid}>")
                 except Exception as exc:
                     log.warning("Could not award kudos EXP to %s: %s", t_uid, exc)
         db.query_cache.invalidate_tables(["peer_kudos", "users"])
+        db.invalidate_stats(t_uid)
     else:
         row = await db.fetchone(
             """

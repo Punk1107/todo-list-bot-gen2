@@ -36,8 +36,8 @@ def evaluate_streak_update(
     if last_day is None:
         return 1, False, False, freeze_tokens
 
-    # Case 1: Multiple tasks completed on the same day
-    if last_day == completion_day:
+    # Case 1: Multiple tasks completed on the same day or westward timezone shift (last_day > completion_day)
+    if last_day >= completion_day:
         return current_streak, False, False, freeze_tokens
 
     # Case 2: Exact consecutive day
@@ -73,7 +73,7 @@ async def start_vacation(
     """Activates Vacation Mode for the specified number of days."""
     uid = str(user_id)
     clean_days = max(1, min(int(days), 90))
-    clean_reason = reason.strip() if reason and reason.strip() else None
+    clean_reason = reason.strip()[:300] if reason and reason.strip() else None
 
     today = datetime.now(timezone.utc).date()
     until_date = today + timedelta(days=clean_days)

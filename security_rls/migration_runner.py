@@ -74,6 +74,10 @@ DROP POLICY IF EXISTS activity_log_select ON project_activity_log;
 DROP POLICY IF EXISTS activity_log_insert ON project_activity_log;
 
 -- Drop Helper Functions
+DROP FUNCTION IF EXISTS get_task_project_id(INTEGER);
+DROP FUNCTION IF EXISTS get_task_owner(INTEGER);
+DROP FUNCTION IF EXISTS get_project_owner(INTEGER);
+DROP FUNCTION IF EXISTS is_task_assigned(INTEGER, TEXT);
 DROP FUNCTION IF EXISTS can_manage_project_tasks(INTEGER, TEXT);
 DROP FUNCTION IF EXISTS get_project_role(INTEGER, TEXT);
 DROP FUNCTION IF EXISTS is_project_member(INTEGER, TEXT);

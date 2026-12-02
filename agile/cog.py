@@ -94,10 +94,10 @@ async def _verify_project_access(
         return None
 
     if require_member or require_membership:
-        is_admin = _is_admin(interaction)
+        is_home_admin = _is_admin(interaction) and str(project.guild_id) == str(guild_id)
         role = await collab_service.get_member_role(project_id, uid)
         allowed_roles = ("owner", "lead", "member") if require_member else ("owner", "lead", "member", "viewer")
-        if not (is_admin or project.owner_id == uid or role in allowed_roles):
+        if not (is_home_admin or project.owner_id == uid or role in allowed_roles):
             msg = t("proj_no_permission", lang)
             if deferred:
                 await interaction.followup.send(msg, ephemeral=True)
@@ -139,9 +139,9 @@ async def _verify_task_guild_access(
         if project is None:
             return None
         if is_private:
-            is_admin = _is_admin(interaction)
+            is_home_admin = _is_admin(interaction) and str(project.guild_id) == str(guild_id)
             role = await collab_service.get_member_role(int(proj_id), uid)
-            if not (is_admin or project.owner_id == uid or str(row.get("owner_id") or "") == uid or role in ("owner", "lead")):
+            if not (is_home_admin or project.owner_id == uid or str(row.get("owner_id") or "") == uid or role in ("owner", "lead")):
                 await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                 return None
         return dict(row)

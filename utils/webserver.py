@@ -113,8 +113,13 @@ async def _metrics(request: web.Request) -> web.Response:
 async def _calendar_feed(request: web.Request) -> web.Response:
     from calendar_feed.service import build_calendar_feed
 
-    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    client_ip = xff or request.remote or "unknown"
+    trust_proxy = os.getenv("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+    client_ip = request.remote or "unknown"
+    if trust_proxy:
+        xff_parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        if xff_parts:
+            # Rightmost entry is appended by the trusted reverse proxy (leftmost is spoofable by client)
+            client_ip = xff_parts[-1]
     if not _check_calendar_ip_rate_limit(client_ip):
         raise web.HTTPTooManyRequests(headers={"Retry-After": "60"})
 

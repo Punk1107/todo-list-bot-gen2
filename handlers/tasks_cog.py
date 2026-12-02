@@ -606,7 +606,7 @@ class TasksCog(commands.Cog, name="Tasks"):
             return
         await db.alog_action(uid, "task_completed", str(task_id))
 
-        done_msg = t("task_done_with_name", lang, task_id=task_id, task_name=row["task"])
+        done_msg = t("task_done_with_name", lang, task_id=task_id, task_name=row["task"])[:256]
         embed = discord.Embed(
             title=done_msg,
             color=0x57F287,
@@ -880,6 +880,11 @@ class TasksCog(commands.Cog, name="Tasks"):
         target_uid = str(member.id) if member else None
         gid = str(interaction.guild_id) if interaction.guild_id else None
 
+        is_admin = bool(
+            interaction.guild
+            and getattr(interaction.user, "guild_permissions", None)
+            and interaction.user.guild_permissions.administrator
+        )
         if project_id is not None:
             if not gid:
                 await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
@@ -892,12 +897,8 @@ class TasksCog(commands.Cog, name="Tasks"):
                     t("proj_not_found", lang, project_id=project_id), ephemeral=True
                 )
                 return
-            is_admin = bool(
-                interaction.guild
-                and getattr(interaction.user, "guild_permissions", None)
-                and interaction.user.guild_permissions.administrator
-            )
-            if not is_admin and proj.owner_id != uid:
+            is_home_admin = is_admin and str(proj.guild_id) == str(gid)
+            if not is_home_admin and proj.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
                     await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
@@ -915,10 +916,13 @@ class TasksCog(commands.Cog, name="Tasks"):
                 else (interaction.guild.name if interaction.guild else "Personal Tasks")
             )
         )
+        # Public guild response: exclude other users' private tasks (pass viewer_id=None in public guild channel unless DM)
         data = await tt_service.calculate_estimation_accuracy(
             project_id=project_id,
             user_id=target_uid,
             guild_id=gid,
+            viewer_id=uid if not gid else None,
+            is_guild_admin=False if gid else is_admin,
         )
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
         await interaction.followup.send(embed=embed)

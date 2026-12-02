@@ -67,9 +67,9 @@ async def get_voice_room(channel_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def get_all_active_voice_rooms() -> List[Dict[str, Any]]:
-    """Fetch all active voice focus rooms across all guilds."""
+    """Fetch all active voice focus rooms across all guilds (bounded)."""
     rows = await db.fetchall(
-        "SELECT * FROM voice_focus_rooms WHERE is_active = TRUE"
+        "SELECT * FROM voice_focus_rooms WHERE is_active = TRUE LIMIT 500"
     )
     return [dict(r) for r in rows]
 
@@ -265,9 +265,10 @@ async def play_chime_in_voice(
         except Exception as exc:
             log.debug("Could not play voice chime in channel %s: %s", voice_channel.id, exc)
         finally:
-            # Disconnect cleanly after chime
+            # Disconnect cleanly after chime (even if connect() timed out or left a half-open VoiceClient)
             try:
-                if vc and vc.is_connected():
-                    await vc.disconnect(force=True)
+                active_vc = vc or getattr(guild, "voice_client", None)
+                if active_vc is not None:
+                    await active_vc.disconnect(force=True)
             except Exception:
                 pass

@@ -40,14 +40,15 @@ class GamificationCog(commands.Cog, name="Gamification"):
         await interaction.response.defer(ephemeral=True)
         user_id = str(interaction.user.id)
         lang = await get_user_lang(user_id)
-        summary = await service.get_habit_summary(user_id)
-        streak_days = summary.get("streak_days", 0)
-
-        activity_7d = await viz_service.get_user_7day_activity(user_id)
-        sparkline = render_block_sparkline(activity_7d) or "       "
         wave = render_braille_wave(count=6)
 
         if not heatmap:
+            summary, activity_7d = await asyncio.gather(
+                service.get_habit_summary(user_id),
+                viz_service.get_user_7day_activity(user_id),
+            )
+            streak_days = summary.get("streak_days", 0)
+            sparkline = render_block_sparkline(activity_7d) or "       "
             embed = discord.Embed(
                 title=f"🔥 Task Completion Streak: {streak_days} Days",
                 description=(
@@ -60,7 +61,15 @@ class GamificationCog(commands.Cog, name="Gamification"):
             await interaction.followup.send(embed=embed, ephemeral=True)
             return
 
-        counts = await viz_service.get_user_365_day_completions(user_id)
+        summary, counts = await asyncio.gather(
+            service.get_habit_summary(user_id),
+            viz_service.get_user_365_day_completions(user_id),
+        )
+        streak_days = summary.get("streak_days", 0)
+        from datetime import date as _date, timedelta as _td
+        today_utc = _date.today()
+        activity_7d = [int(counts.get((today_utc - _td(days=d)).isoformat(), 0)) for d in range(6, -1, -1)]
+        sparkline = render_block_sparkline(activity_7d) or "       "
         buf = await asyncio.to_thread(
             render_streak_heatmap,
             completion_counts=counts,
@@ -156,14 +165,17 @@ class GamificationCog(commands.Cog, name="Gamification"):
         interaction: discord.Interaction,
         member: Optional[discord.Member] = None,
     ) -> None:
+        await interaction.response.defer()
         target = member or interaction.user
         uid = str(target.id)
-        await ensure_user(uid)
-        lang = await get_user_lang(str(interaction.user.id))
+        caller_uid = str(interaction.user.id)
+        if uid == caller_uid and not getattr(target, "bot", False):
+            await ensure_user(uid)
+        lang = await get_user_lang(caller_uid)
 
         profile = await rpg.get_user_rpg_profile(uid)
         embed = self._build_rpg_embed(profile, target.display_name, lang)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     rpg_group = app_commands.Group(
         name="rpg",

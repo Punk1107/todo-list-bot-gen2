@@ -169,10 +169,13 @@ async def sync_task_to_forum(
                 thread = None
 
     if thread and isinstance(thread, discord.Thread):
-        # Update existing post tags and name
+        # Update existing post tags and name (unarchive first if archived to avoid HTTP 400)
         try:
             name_str = f"#{task_id} {task_row['task'][:80]}"
-            await thread.edit(name=name_str, applied_tags=applied_tags)
+            edit_kwargs: dict[str, Any] = {"name": name_str, "applied_tags": applied_tags}
+            if getattr(thread, "archived", False):
+                edit_kwargs["archived"] = False
+            await thread.edit(**edit_kwargs)
             return thread.jump_url
         except Exception as exc:
             log.warning("Could not edit forum thread %s: %s", thread.id, exc)

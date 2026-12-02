@@ -30,8 +30,9 @@ from realtime.dashboard_tracker import dashboard_tracker
 log = logging.getLogger(__name__)
 
 # Module-level singleton references for lifecycle management
-_client:   Optional[PhoenixWSClient]  = None
-_task:     Optional[asyncio.Task]     = None
+_client:     Optional[PhoenixWSClient]    = None
+_task:       Optional[asyncio.Task]       = None
+_dispatcher: Optional[RealtimeDispatcher] = None
 
 
 async def setup_realtime(bot: "discord.Client") -> None:
@@ -63,11 +64,12 @@ async def setup_realtime(bot: "discord.Client") -> None:
         max_reconnect_attempts=rt_cfg.max_reconnect_attempts,
     )
 
-    dispatcher = RealtimeDispatcher(bot)
+    global _dispatcher
+    _dispatcher = RealtimeDispatcher(bot)
 
     # Subscribe dispatcher to CDC events
-    _client.subscribe("public", "tasks",                dispatcher.on_task_change)
-    _client.subscribe("public", "project_activity_log", dispatcher.on_activity_change)
+    _client.subscribe("public", "tasks",                _dispatcher.on_task_change)
+    _client.subscribe("public", "project_activity_log", _dispatcher.on_activity_change)
 
     # Update debounce from config
     dashboard_tracker._debounce_sec = rt_cfg.debounce_sec
@@ -88,7 +90,7 @@ async def setup_realtime(bot: "discord.Client") -> None:
 
 async def stop_realtime() -> None:
     """Graceful shutdown — stop client and cancel the background task."""
-    global _client, _task
+    global _client, _task, _dispatcher
 
     if _client:
         try:
@@ -96,6 +98,15 @@ async def stop_realtime() -> None:
         except Exception as exc:
             log.warning("Realtime client stop error: %s", exc)
         _client = None
+
+    if _dispatcher is not None:
+        bg_tasks = list(getattr(_dispatcher, "_bg_tasks", ()))
+        for bt in bg_tasks:
+            if not bt.done():
+                bt.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        _dispatcher = None
 
     if _task is not None:
         task_ref = _task

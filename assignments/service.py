@@ -49,6 +49,7 @@ async def _require_manage_permission(
 ) -> None:
     if str(task_row.get("owner_id")) == str(actor_id):
         return
+    is_private = bool(task_row.get("is_private"))
     proj_id = task_row.get("project_id")
     if proj_id and guild_id:
         from collaboration import service as collab_service
@@ -56,6 +57,12 @@ async def _require_manage_permission(
             project = await collab_service.get_project(int(proj_id), str(guild_id))
         except collab_service.ProjectNotFound:
             raise AssignmentPermissionError("You do not have permission to manage assignees for this task.")
+        if is_private:
+            is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+            actor_role = await collab_service.get_member_role(int(proj_id), str(actor_id))
+            if project.owner_id == str(actor_id) or actor_role == "lead" or is_home_admin:
+                return
+            raise AssignmentPermissionError("You do not have permission to manage assignees for this private task.")
         if (
             project.owner_id == str(actor_id)
             or await collab_service.check_project_permission(
@@ -69,6 +76,7 @@ async def _require_manage_permission(
             return
     elif (
         proj_id is None
+        and not is_private
         and is_guild_admin
         and guild_id
         and str(task_row.get("guild_id") or "") == str(guild_id)
@@ -412,6 +420,11 @@ async def handle_task_completion_attempt(
             signed_users=summary.signed_user_ids or [actor],
             pending_users=[],
         )
+
+    # Prevent unassigned members from polluting task_assignment_signoffs
+    required_users = set(summary.user_ids) | {str(uid) for uid in (role_member_ids or [])}
+    if required_users and actor not in required_users:
+        raise AssignmentPermissionError("Only assigned users can sign off on this task.")
 
     await ensure_user(actor)
     already_signed = actor in summary.signed_user_ids

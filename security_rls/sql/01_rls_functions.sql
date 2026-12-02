@@ -126,3 +126,47 @@ BEGIN
     );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+
+
+-- Non-recursive project owner lookup (prevents 42P17 infinite RLS recursion in projects_update WITH CHECK)
+CREATE OR REPLACE FUNCTION get_project_owner(p_project_id INTEGER)
+RETURNS TEXT AS $$
+DECLARE
+    v_owner_id TEXT;
+BEGIN
+    IF p_project_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT owner_id INTO v_owner_id FROM projects WHERE project_id = p_project_id;
+    RETURN v_owner_id;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+
+
+-- Non-recursive task owner & project lookup (prevents ownership hijacking / reparenting in tasks UPDATE WITH CHECK)
+CREATE OR REPLACE FUNCTION get_task_owner(p_task_id INTEGER)
+RETURNS TEXT AS $$
+DECLARE
+    v_owner_id TEXT;
+BEGIN
+    IF p_task_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT owner_id INTO v_owner_id FROM tasks WHERE task_id = p_task_id;
+    RETURN v_owner_id;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+
+
+CREATE OR REPLACE FUNCTION get_task_project_id(p_task_id INTEGER)
+RETURNS INTEGER AS $$
+DECLARE
+    v_project_id INTEGER;
+BEGIN
+    IF p_task_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT project_id INTO v_project_id FROM tasks WHERE task_id = p_task_id;
+    RETURN v_project_id;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;

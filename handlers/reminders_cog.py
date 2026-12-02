@@ -253,8 +253,8 @@ class DailyDigestView(discord.ui.View):
         )
         view._update_nav_buttons(page, tot)
         view._update_quickaction(tasks)
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
-        view._message = await interaction.original_response()
+        sent_msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
+        view._message = sent_msg
 
     async def _refresh_callback(self, interaction: discord.Interaction) -> None:
         from utils.helpers import get_user_lang, get_user_timezone
@@ -552,7 +552,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         if nxt_dt is not None and nxt_dt <= now_dt:
                             step_days: Optional[int] = None
                             if isinstance(rule, dict):
-                                kind = rule.get("kind")
+                                kind = rule.get("type") or rule.get("kind")
                                 interval = int(rule.get("interval") or 1)
                                 if kind == "every_n_days" and interval > 0:
                                     step_days = interval
@@ -663,12 +663,17 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 self._digest_day = today_key
 
             # Pre-filter matching IANA timezones whose current minute is :00 so we never
-            # scan the entire users table every 60 seconds.
+            # scan the entire users table every 60 seconds (use full all_timezones to match /setup).
             matching_tzs: list[str] = []
-            for tz_candidate in pytz.common_timezones:
+            matching_hours: set[int] = set()
+            matching_dates: set[str] = set()
+            for tz_candidate in pytz.all_timezones:
                 try:
-                    if now.astimezone(pytz.timezone(tz_candidate)).minute == 0:
+                    l_now = now.astimezone(pytz.timezone(tz_candidate))
+                    if l_now.minute == 0:
                         matching_tzs.append(tz_candidate)
+                        matching_hours.add(l_now.hour)
+                        matching_dates.add(l_now.strftime("%Y-%m-%d"))
                 except Exception:
                     continue
             if not matching_tzs:
@@ -680,8 +685,11 @@ class RemindersCog(commands.Cog, name="Reminders"):
                    FROM users
                    WHERE daily_digest=1 AND notify_enabled=1 AND channel_id IS NOT NULL
                      AND COALESCE(timezone, 'Asia/Bangkok') = ANY($1::text[])
+                     AND COALESCE(digest_hour, 8) = ANY($2::int[])
+                     AND (last_digest_date IS NULL OR NOT (last_digest_date = ANY($3::text[])))
+                   ORDER BY user_id ASC
                    LIMIT 500""",
-                (matching_tzs,),
+                (matching_tzs, list(matching_hours), list(matching_dates)),
             )
 
             due_items: list[tuple[str, str, str, datetime, str, discord.abc.Messageable]] = []
@@ -787,13 +795,15 @@ class RemindersCog(commands.Cog, name="Reminders"):
             if now_utc.weekday() not in (5, 6, 0):
                 return
 
-            # Pre-filter IANA timezones where it is currently Sunday 20:00
+            # Pre-filter IANA timezones where it is currently Sunday 20:00 (use full all_timezones)
             matching_tzs: list[str] = []
-            for tz_candidate in pytz.common_timezones:
+            matching_weeks: set[str] = set()
+            for tz_candidate in pytz.all_timezones:
                 try:
                     l_now = now_utc.astimezone(pytz.timezone(tz_candidate))
                     if l_now.weekday() == 6 and l_now.hour == 20 and l_now.minute == 0:
                         matching_tzs.append(tz_candidate)
+                        matching_weeks.add((l_now - timedelta(days=l_now.weekday())).strftime("%Y-W%W"))
                 except Exception:
                     continue
             if not matching_tzs:
@@ -804,8 +814,10 @@ class RemindersCog(commands.Cog, name="Reminders"):
                    FROM users
                    WHERE weekly_retrospective = 1
                      AND COALESCE(timezone, 'UTC') = ANY($1::text[])
+                     AND (last_retrospective_date IS NULL OR NOT (last_retrospective_date = ANY($2::text[])))
+                   ORDER BY user_id ASC
                    LIMIT 500""",
-                (matching_tzs,),
+                (matching_tzs, list(matching_weeks)),
             )
             if not users:
                 return

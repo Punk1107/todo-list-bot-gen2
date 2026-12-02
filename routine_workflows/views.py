@@ -144,8 +144,8 @@ class TaskChecklistView(ui.View):
 
         color = 0x57F287 if done_count == total_count and total_count > 0 else 0xFEE75C if done_count > 0 else 0x5865F2
         embed = discord.Embed(
-            title=t("dod_embed_title", self.lang, task_id=self.task_id),
-            description=f"**{self.task_name}**\n\n" + t("dod_embed_progress", self.lang, done=done_count, total=total_count, pct=pct),
+            title=t("dod_embed_title", self.lang, task_id=self.task_id)[:256],
+            description=(f"**{self.task_name}**\n\n" + t("dod_embed_progress", self.lang, done=done_count, total=total_count, pct=pct))[:4096],
             color=color,
         )
 
@@ -241,7 +241,7 @@ class DoDForceConfirmView(ui.View):
             return
 
         guard_row = await db.afetchone(
-            """SELECT project_id, COALESCE(assignment_mode, 'first_wins') AS assignment_mode
+            """SELECT project_id, guild_id, COALESCE(assignment_mode, 'first_wins') AS assignment_mode
                FROM tasks WHERE task_id=$1 AND is_deleted=FALSE""",
             (self.task_id,),
         )
@@ -275,6 +275,18 @@ class DoDForceConfirmView(ui.View):
         completed = await gamification_service.complete_personal_task(
             self.task_id, self.user_id, allow_assigned=True
         )
+        if completed is None and guard_row is not None and guard_row.get("project_id") is not None:
+            from collaboration import service as collab_service
+            proj_id = int(guard_row["project_id"])
+            caller_gid = str(interaction.guild_id) if interaction.guild_id else str(guard_row.get("guild_id") or "")
+            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            if caller_gid and await collab_service.check_project_permission(
+                proj_id, self.user_id, "can_complete_tasks",
+                is_guild_admin=is_admin, caller_guild_id=caller_gid,
+            ):
+                completed = await gamification_service.complete_shared_task(
+                    self.task_id, proj_id, caller_gid, self.user_id
+                )
         if completed is None:
             await interaction.followup.send(t("task_already_done", self.lang), ephemeral=True)
             return
@@ -399,7 +411,7 @@ class TemplateCreateModal(ui.Modal):
                 parts = cleaned.split(" ", 1)
                 day_str = parts[0][1:].replace("d", "")
                 try:
-                    s_days = int(day_str)
+                    s_days = max(0, min(3650, int(day_str)))
                     s_title = parts[1] if len(parts) > 1 else cleaned
                 except Exception:
                     pass

@@ -1114,15 +1114,18 @@ class TestRound4SystemWideBugfixes:
         inter.followup = MagicMock()
         inter.followup.send = AsyncMock()
 
+        from types import SimpleNamespace
         with (
             patch("handlers.tasks_cog.get_user_lang", new=AsyncMock(return_value="en")),
-            patch("collaboration.service.get_project", new=AsyncMock()) as mock_get_proj,
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(guild_id="999", owner_id="111"))) as mock_get_proj,
             patch("time_tracking.service.calculate_estimation_accuracy", new=AsyncMock(return_value={"total_analyzed": 0})) as mock_calc,
             patch("time_tracking.views.build_estimation_analytics_embed", return_value=discord.Embed(title="Est")),
         ):
             await cog.stats_estimation.callback(cog, inter, project_id=7, member=None)
             mock_get_proj.assert_awaited_once_with(7, "999")
-            mock_calc.assert_awaited_once_with(project_id=7, user_id=None, guild_id="999")
+            mock_calc.assert_awaited_once_with(
+                project_id=7, user_id=None, guild_id="999", viewer_id=None, is_guild_admin=False
+            )
 
         with patch.object(tt_service.db, "fetchall", new=AsyncMock(return_value=[])) as mock_fetchall:
             await tt_service.get_user_timesheet("target_u", period="week", guild_id="999", viewer_id="caller_u")
@@ -2291,18 +2294,21 @@ class TestRound7SystemWideBugfixes:
             mock_save.assert_not_awaited()
             assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
 
-        # 3. MonitoringCog commands & MonitoringSetupModal reject non-admin users at runtime
+        # 3. MonitoringCog commands & MonitoringSetupModal reject non-admin/non-owner users at runtime
         mcog = MonitoringCog(MagicMock())
-        inter.response.send_message.reset_mock()
+        inter.followup = MagicMock(send=AsyncMock())
+        inter.response.defer.reset_mock()
         with patch("handlers.monitoring_cog.get_user_lang", new=AsyncMock(return_value="en")):
             await _cb(mcog.health_cmd)(mcog, inter)
-            inter.response.defer.assert_not_awaited()
-            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+            inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
 
             modal = MonitoringSetupModal()
-            inter.response.send_message.reset_mock()
+            inter.followup.send.reset_mock()
+            inter.response.defer.reset_mock()
             await modal.on_submit(inter)
-            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
+            inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
 
     @pytest.mark.asyncio
     async def test_bulk_done_enforces_dod_signoff_blockers_and_formats_null_deadline(self) -> None:
@@ -2883,7 +2889,8 @@ class TestRound9SystemWideBugfixes:
         inter = MagicMock(spec=discord.Interaction)
         inter.user = MagicMock(id=20, display_name="Caller")
         inter.guild_id = 100
-        inter.response = MagicMock(send_message=AsyncMock())
+        inter.response = MagicMock(defer=AsyncMock(), send_message=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
         target = MagicMock(id=10, display_name="TargetUser")
 
         with (
@@ -2892,8 +2899,9 @@ class TestRound9SystemWideBugfixes:
             patch("time_tracking.cog.service.get_user_timesheet", new=AsyncMock(return_value=ts)),
         ):
             await _cb(cog.time_timesheet)(cog, inter, member=target, period=None)
-            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
-            view_sent = inter.response.send_message.await_args.kwargs["view"]
+            inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+            view_sent = inter.followup.send.await_args.kwargs["view"]
             assert isinstance(view_sent, TimesheetExportView)
             assert view_sent.caller_id == "20"
 
@@ -3154,12 +3162,13 @@ class TestRound9SystemWideBugfixes:
         }
         with (
             patch("core.database.db.afetchone", new=AsyncMock(return_value=proj_task_row)),
-            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(owner_id="1"))),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=SimpleNamespace(owner_id="1", guild_id="100"))),
             patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
         ):
             await select.callback(inter)
-            assert inter.response.send_message.await_args.kwargs.get("ephemeral") is True
-            assert "embed" not in inter.response.send_message.await_args.kwargs
+            inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+            assert "embed" not in inter.followup.send.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_standup_ensure_user_and_cpm_roadmap_modal_gantt_guards(self) -> None:

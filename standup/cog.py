@@ -55,7 +55,6 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     async def standup_submit(self, interaction: discord.Interaction) -> None:
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await ensure_user(uid, lang)
 
         if not interaction.guild:
             await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
@@ -78,7 +77,6 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     ) -> None:
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await ensure_user(uid, lang)
 
         if not interaction.guild:
             await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
@@ -123,7 +121,6 @@ class StandupCog(commands.Cog, name="Daily Standup"):
     async def standup_digest(self, interaction: discord.Interaction) -> None:
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await ensure_user(uid, lang)
 
         if not interaction.guild:
             await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)

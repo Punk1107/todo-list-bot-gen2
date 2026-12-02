@@ -85,11 +85,16 @@ class DashboardTracker:
         )
 
     def unregister(self, project_id: int) -> None:
-        """Remove a project's dashboard tracking entry."""
+        """Remove a project's dashboard tracking entry without self-cancelling the running task."""
         self._entries.pop(project_id, None)
         task = self._pending_updates.pop(project_id, None)
         if task and not task.done():
-            task.cancel()
+            try:
+                cur = asyncio.current_task()
+            except RuntimeError:
+                cur = None
+            if task is not cur:
+                task.cancel()
 
     async def stop_all(self) -> None:
         """Cancel and await all pending debounced dashboard updates during shutdown."""

@@ -177,6 +177,15 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
             await interaction.followup.send(f"❌ ไม่พบ Milestone #{milestone_id} ในโครงการ #{project_id}", ephemeral=True)
             return
 
+        try:
+            task = await collab_service.get_project_task(task_id, project_id, guild_id)
+        except collab_service.TaskNotFound:
+            await interaction.followup.send(t("task_not_found", lang, task_id=task_id), ephemeral=True)
+            return
+        if getattr(task, "is_private", False) and not (is_home_admin or project.owner_id == uid or role == "lead" or task.owner_id == uid):
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+            return
+
         ok = await roadmap_service.attach_task_to_milestone(task_id, milestone_id, project_id)
         if ok:
             await interaction.followup.send(

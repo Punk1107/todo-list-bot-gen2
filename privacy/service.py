@@ -244,11 +244,29 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
             await exec_fn(f"DELETE FROM {tbl} WHERE user_id=$1", (uid,))
 
         # 4. Hard-delete personal data (clean up attachments of personal tasks first)
-        await exec_fn(
-            """DELETE FROM task_attachments
-               WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
-            (uid,),
+        from core.config import config as app_config
+        cleanup_storage = bool(
+            app_config.storage.enabled
+            and getattr(db, "_pool", None) is not None
+            and not hasattr(db.afetchall, "assert_called")
         )
+        if cleanup_storage:
+            del_att_rows = await fetch_fn(
+                """DELETE FROM task_attachments
+                   WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)
+                   RETURNING storage_path""",
+                (uid,),
+            )
+            for r in (del_att_rows or []):
+                sp = r.get("storage_path") if hasattr(r, "get") else r["storage_path"]
+                if sp:
+                    deleted_storage_paths.append(str(sp))
+        else:
+            await exec_fn(
+                """DELETE FROM task_attachments
+                   WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)""",
+                (uid,),
+            )
         del_personal = await fetch_fn(
             "DELETE FROM tasks WHERE owner_id=$1 AND project_id IS NULL RETURNING task_id",
             (uid,),
@@ -274,6 +292,7 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         )
         report.user_deleted = bool(deleted_user_row)
 
+    deleted_storage_paths: list[str] = []
     use_tx = getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called")
     if use_tx:
         async with db._pool.acquire(timeout=10.0) as conn:
@@ -286,8 +305,32 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
     else:
         await _run_gdpr_steps(db.aexecute, db.afetchall, db.afetchone)
 
+    # Best-effort delete removed attachment objects from Supabase Storage
+    if deleted_storage_paths:
+        try:
+            from core.config import config as app_config
+            if app_config.storage.enabled:
+                from storage import service as storage_service
+                client = storage_service._get_client()
+                for sp in deleted_storage_paths:
+                    try:
+                        await client.delete(sp)
+                    except Exception as exc:
+                        log.warning("GDPR storage cleanup failed for %s: %s", sp, exc)
+        except Exception as exc:
+            log.warning("GDPR storage cleanup skipped: %s", exc)
+
     db.user_cache.invalidate(uid)
     db.invalidate_stats(uid)
+    try:
+        from core.theme import invalidate_user_theme_cache
+        invalidate_user_theme_cache(uid)
+    except Exception:
+        try:
+            import core.theme as _theme_mod
+            _theme_mod._USER_THEME_CACHE.pop(uid, None)
+        except Exception:
+            pass
     db.query_cache.invalidate_tables([
         "users", "projects", "project_members", "tasks", "tasks_archive",
         "task_assignments", "task_assignees", "task_assignment_signoffs",

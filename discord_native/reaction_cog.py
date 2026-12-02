@@ -155,12 +155,13 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         if isinstance(msg_author_id, int) and msg_author_id != self.bot.user.id:
             return
 
+        from core.security import rate_limiter
+        if rate_limiter.check_command(user_id):
+            log.debug("Reaction quick-complete rate-limited for user %s", user_id)
+            return
+
         message: discord.Message | None = self._get_cached_message(payload.message_id)
         if message is None:
-            from core.security import rate_limiter
-            if rate_limiter.check_command(user_id):
-                log.debug("Reaction quick-complete rate-limited for user %s", user_id)
-                return
             channel = self.bot.get_channel(payload.channel_id)
             if not channel or not hasattr(channel, "fetch_message"):
                 try:
@@ -178,9 +179,14 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
             return
 
         embed = message.embeds[0]
-        search_corpus = f"{embed.title or ''} {embed.description or ''} " + " ".join(f"{f.name} {f.value}" for f in embed.fields)
-        match = TASK_ID_RE.search(search_corpus)
+        title_text = embed.title or ""
+        # Require single-task embed: title must contain a task #ID and corpus must not list multiple distinct #IDs
+        match = TASK_ID_RE.search(title_text)
         if not match:
+            return
+        search_corpus = f"{title_text} {embed.description or ''} " + " ".join(f"{f.name} {f.value}" for f in embed.fields)
+        distinct_ids = {m.group(1) for m in TASK_ID_RE.finditer(search_corpus)}
+        if len(distinct_ids) > 1:
             return
 
         task_id = int(match.group(1))

@@ -67,22 +67,22 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         from core.database import db
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         lang = await get_user_lang(interaction.user.id)
         if not guild or not interaction.guild_id:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("monitoring_guild_only", lang), ephemeral=True
             )
             return
         perms = getattr(interaction.user, "guild_permissions", None)
         if not (perms and perms.administrator):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("permission_denied", lang), ephemeral=True
             )
             return
 
         guild_id = str(interaction.guild_id)
-        await interaction.response.defer(ephemeral=True)
         saved: list[str] = []
         errors: list[str] = []
 
@@ -189,17 +189,23 @@ class MonitoringSetupModal(ui.Modal, title="🔧 Monitoring Setup"):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.error("MonitoringSetupModal error: %s", error, exc_info=True)
-        lang = await get_user_lang(interaction.user.id)
         try:
-            await interaction.response.send_message(
-                t("monitoring_save_error", lang),
-                ephemeral=True,
-            )
-        except discord.InteractionResponded:
-            await interaction.followup.send(
-                t("monitoring_save_error", lang),
-                ephemeral=True,
-            )
+            lang = await get_user_lang(interaction.user.id)
+        except Exception:
+            lang = "en"
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    t("monitoring_save_error", lang),
+                    ephemeral=True,
+                )
+            else:
+                await interaction.response.send_message(
+                    t("monitoring_save_error", lang),
+                    ephemeral=True,
+                )
+        except Exception:
+            pass
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -214,6 +220,12 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
     def _has_admin_permission(interaction: discord.Interaction) -> bool:
         perms = getattr(interaction.user, "guild_permissions", None)
         return bool(perms and perms.administrator)
+
+    @staticmethod
+    def _is_bot_owner(interaction: discord.Interaction) -> bool:
+        from core.config import config
+        owner_ids = getattr(config.bot, "owner_ids", ()) or ()
+        return str(interaction.user.id) in {str(oid) for oid in owner_ids}
 
     # ── Group: /monitoring ────────────────────────────────────────────────────
 
@@ -321,12 +333,12 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def health_cmd(self, interaction: discord.Interaction) -> None:
-        """Display the latest health snapshot as a rich embed."""
-        lang = await get_user_lang(interaction.user.id)
-        if not self._has_admin_permission(interaction):
-            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
-            return
+        """Display the latest health snapshot as a rich embed (bot owner only)."""
         await interaction.response.defer(ephemeral=True)
+        lang = await get_user_lang(interaction.user.id)
+        if not self._is_bot_owner(interaction):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         try:
             from monitoring.health_monitor import health_monitor
             embed = health_monitor.get_health_embed(lang=lang)
@@ -347,12 +359,12 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def errors_cmd(self, interaction: discord.Interaction) -> None:
-        """Display the error tracker summary embed."""
-        lang = await get_user_lang(interaction.user.id)
-        if not self._has_admin_permission(interaction):
-            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
-            return
+        """Display the error tracker summary embed (bot owner only)."""
         await interaction.response.defer(ephemeral=True)
+        lang = await get_user_lang(interaction.user.id)
+        if not self._is_bot_owner(interaction):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         try:
             from monitoring.error_tracker import error_tracker
             embed = error_tracker.get_summary_embed(lang=lang)
@@ -373,12 +385,12 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def cmdstats_cmd(self, interaction: discord.Interaction) -> None:
-        """Display command usage statistics."""
-        lang = await get_user_lang(interaction.user.id)
-        if not self._has_admin_permission(interaction):
-            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
-            return
+        """Display command usage statistics (bot owner only)."""
         await interaction.response.defer(ephemeral=True)
+        lang = await get_user_lang(interaction.user.id)
+        if not self._is_bot_owner(interaction):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         try:
             from monitoring.commands_log import commands_logger
             embed = commands_logger.get_stats_embed(top_n=10, lang=lang)

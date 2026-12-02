@@ -22,7 +22,7 @@ def _is_guild_admin(interaction: discord.Interaction) -> bool:
     if not isinstance(interaction.user, discord.Member):
         return False
     perms = interaction.user.guild_permissions
-    return perms.administrator or perms.manage_guild
+    return bool(perms and perms.administrator)
 
 
 def _resolve_role_member_ids(guild: Optional[discord.Guild], role_ids: list[int]) -> list[str]:
@@ -131,12 +131,16 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
         role: discord.Role,
         mode: Optional[str] = None,
     ) -> None:
-        if not interaction.guild_id:
+        if not interaction.guild_id or not interaction.guild:
             return
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+
+        if role.is_default() or getattr(role, "guild", None) is None or role.guild.id != interaction.guild.id:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
 
         try:
             summary = await service.assign_role(

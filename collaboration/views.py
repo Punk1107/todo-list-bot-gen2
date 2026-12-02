@@ -470,7 +470,7 @@ class AddProjectTaskModal(ui.Modal):
     """Form for adding a new task to a shared project."""
 
     def __init__(self, project: Project, lang: str, priority: int = 0, is_private: bool = False) -> None:
-        super().__init__(title=t("proj_add_task_modal_title", lang, name=project.name[:30]))
+        super().__init__(title=t("proj_add_task_modal_title", lang, name=project.name[:30])[:45])
         self.project = project
         self.lang    = lang
         self.is_private = is_private
@@ -547,12 +547,12 @@ class AddProjectTaskModal(ui.Modal):
             return
 
         embed = discord.Embed(
-            title=t("proj_task_added", lang, task_id=task.task_id, name=task.task[:60]),
+            title=t("proj_task_added", lang, task_id=task.task_id, name=task.task[:60])[:256],
             color=0x57F287,
         )
         embed.set_footer(text=f"{self.project.emoji} {self.project.name}")
         view = ProjectDashboardView(self.project.project_id, self.project.guild_id, lang, interaction.user)
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=bool(self.is_private))
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.error("AddProjectTaskModal.on_error: %s", error, exc_info=True)
@@ -1059,9 +1059,10 @@ class ProjectDashboardView(ui.View):
             return
         embed = build_board_embed(board, lang, "pending")
         view  = ProjectBoardView(self.project_id, self.guild_id, lang, self.user, board)
+        cancelled_list = board.cancelled if isinstance(getattr(board, "cancelled", None), (list, tuple)) else []
         has_private = any(
             getattr(tk, "is_private", False)
-            for tk in (board.pending + board.in_progress + board.completed)
+            for tk in (list(board.pending) + list(board.in_progress) + list(board.completed) + list(cancelled_list))
         )
         if has_private:
             await interaction.followup.send(embed=embed, view=view, ephemeral=True)
@@ -1231,7 +1232,8 @@ class ProjectDashboardView(ui.View):
 
         actor_role = await service.get_member_role(self.project_id, actor_id)
         is_lead = actor_role == "lead" or project.owner_id == actor_id
-        if not (is_lead or is_admin):
+        is_home_admin = is_admin and str(project.guild_id) == str(self.guild_id)
+        if not (is_lead or is_home_admin):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1261,7 +1263,8 @@ class ProjectDashboardView(ui.View):
 
         actor_role = await service.get_member_role(self.project_id, actor_id)
         is_lead = actor_role == "lead" or project.owner_id == actor_id
-        if not (is_lead or is_admin):
+        is_home_admin = is_admin and str(project.guild_id) == str(self.guild_id)
+        if not (is_lead or is_home_admin):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1287,7 +1290,8 @@ class ProjectDashboardView(ui.View):
 
         actor_role = await service.get_member_role(self.project_id, actor_id)
         is_lead = actor_role == "lead" or project.owner_id == actor_id
-        if not (is_lead or is_admin):
+        is_home_admin = is_admin and str(project.guild_id) == str(self.guild_id)
+        if not (is_lead or is_home_admin):
             await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
             return
 
@@ -1410,7 +1414,18 @@ class BoardColumnSelect(ui.Select):
             return
         embed = build_board_embed(board, self.lang, col)
         view  = ProjectBoardView(self.project_id, self.guild_id, self.lang, self.user, board, current_col=col)
-        await interaction.edit_original_response(embed=embed, view=view)
+        cancelled_list = board.cancelled if isinstance(getattr(board, "cancelled", None), (list, tuple)) else []
+        has_private = any(
+            getattr(tk, "is_private", False)
+            for tk in (list(board.pending) + list(board.in_progress) + list(board.completed) + list(cancelled_list))
+        )
+        msg_flags = getattr(interaction.message, "flags", None)
+        is_ephemeral_msg = bool(msg_flags and getattr(msg_flags, "ephemeral", False))
+        if has_private and not is_ephemeral_msg:
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+        else:
+            view._message = interaction.message
+            await interaction.edit_original_response(embed=embed, view=view)
 
 
 class TaskDiscussionView(ui.View):
@@ -1486,6 +1501,20 @@ class TaskDiscussionView(ui.View):
             task = await service.get_project_task(
                 self.selected_task_id, self.project_id, self.guild_id
             )
+            if getattr(task, "is_private", False):
+                actor_role = await service.get_member_role(self.project_id, actor_id)
+                is_home_admin = is_admin and str(project.guild_id) == str(self.guild_id)
+                if not (
+                    task.owner_id == actor_id
+                    or project.owner_id == actor_id
+                    or actor_role == "lead"
+                    or is_home_admin
+                ):
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+                if thread_type == "public":
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
             channel_id = (
                 project.channel_id
                 or project.notification_channel_id
@@ -1531,9 +1560,15 @@ class TaskDiscussionView(ui.View):
                     auto_archive_duration=1440,
                     reason=f"Project task discussion for #{task.task_id}",
                 )
-                member_ids = {member.user_id for member in await service.get_project_members(
-                    self.project_id, self.guild_id
-                )}
+                all_members = await service.get_project_members(self.project_id, self.guild_id)
+                if getattr(task, "is_private", False):
+                    member_ids = {m.user_id for m in all_members if m.role == "lead"}
+                    if task.owner_id:
+                        member_ids.add(str(task.owner_id))
+                    for aid in (getattr(task, "assignee_ids", None) or []):
+                        member_ids.add(str(aid))
+                else:
+                    member_ids = {member.user_id for member in all_members}
                 member_ids.add(project.owner_id)
                 private_member_ids = sorted(member_ids)
 
@@ -1894,11 +1929,16 @@ class CompleteTaskSelect(ui.Select):
         embed.set_footer(text=t("proj_task_completed_footer", lang))
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-        # Refresh Kanban board view in original message if available
+        # Refresh Kanban board view in original message if available (never leak private tasks onto public board)
         if self.parent_board_view and hasattr(self.parent_board_view, "_message") and self.parent_board_view._message:
             try:
+                p_flags = getattr(self.parent_board_view._message, "flags", None)
+                is_ephem = bool(p_flags and getattr(p_flags, "ephemeral", False))
                 board = await service.get_project_board(
-                    self.project_id, self.guild_id, actor_id=uid, is_guild_admin=is_admin
+                    self.project_id,
+                    self.guild_id,
+                    actor_id=uid if is_ephem else None,
+                    is_guild_admin=is_admin if is_ephem else False,
                 )
                 self.parent_board_view._board = board
                 new_embed = build_board_embed(board, self.lang, self.parent_board_view.current_col)
@@ -2010,7 +2050,9 @@ class MembersView(ui.View):
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         actor_role = await service.get_member_role(self.project.project_id, actor_id)
         is_lead = actor_role == "lead" or self.project.owner_id == actor_id
-        if not (is_lead or is_admin):
+        caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+        is_home_admin = is_admin and str(self.project.guild_id) == caller_gid
+        if not (is_lead or is_home_admin):
             await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
             return
 

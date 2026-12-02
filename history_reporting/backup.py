@@ -15,10 +15,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import io
+import ipaddress
 import json
 import logging
 import re
+import time
 from typing import Any, Optional
+from urllib.parse import urlparse
 import zipfile
 
 import aiohttp
@@ -61,6 +64,32 @@ class BackupBundleResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _is_safe_attachment_url(url: str) -> bool:
+    """Validate that an attachment URL is HTTPS and does not target internal/private networks (SSRF guard)."""
+    try:
+        parsed = urlparse((url or "").strip())
+    except Exception:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().strip(".")
+    if host in ("localhost", "metadata.google.internal") or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            return False
+    except ValueError:
+        pass
+    # When Supabase Storage URL is configured, restrict public_url downloads to its host
+    supa_url = getattr(config.storage, "supabase_url", "") or ""
+    if supa_url:
+        supa_host = (urlparse(supa_url).hostname or "").lower().strip(".")
+        if supa_host and host != supa_host:
+            return False
+    return True
+
+
 async def _fetch_attachment_bytes(
     storage_path: str,
     public_url: Optional[str],
@@ -74,18 +103,22 @@ async def _fetch_attachment_bytes(
         try:
             from storage import service as storage_service
             signed_url = await storage_service._get_client().get_signed_url(storage_path, expires_in=300)
-            if signed_url:
+            if signed_url and _is_safe_attachment_url(signed_url):
                 candidate_urls.append(signed_url)
         except Exception as exc:
             log.debug("Signed URL fallback for %s: %s", storage_path, exc)
-    if public_url and public_url not in candidate_urls:
+    if public_url and public_url not in candidate_urls and _is_safe_attachment_url(public_url):
         candidate_urls.append(public_url)
     if not candidate_urls:
         return None
 
     for target_url in candidate_urls:
         try:
-            async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=15, sock_connect=5, sock_read=10)) as resp:
+            async with session.get(
+                target_url,
+                timeout=aiohttp.ClientTimeout(total=15, sock_connect=5, sock_read=10),
+                allow_redirects=False,
+            ) as resp:
                 if resp.status == 200:
                     if max_bytes is not None:
                         cl_header = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
@@ -123,55 +156,59 @@ async def build_backup_bundle(
     clean_scope = "server" if (scope == "server" and guild_id) else "me"
 
     if clean_scope == "server":
-        tasks_rows = await db.afetchall(
-            """SELECT * FROM tasks
-               WHERE guild_id=$1
-                 AND is_deleted=FALSE
-                 AND (COALESCE(is_private, FALSE)=FALSE OR owner_id=$2)
-               ORDER BY created_at DESC
-               LIMIT 5000""",
-            (str(guild_id), str(user_id)),
-        )
-        cats_rows = await db.afetchall(
-            "SELECT * FROM categories WHERE owner_id='system' OR owner_id=$1 ORDER BY name LIMIT 500",
-            (str(user_id),),
-        )
-        docs_rows = await db.afetchall(
-            """SELECT pd.* FROM project_documents pd
-               LEFT JOIN tasks t ON t.task_id = pd.task_id
-               WHERE pd.guild_id=$1
-                 AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)))
-               ORDER BY pd.updated_at DESC
-               LIMIT 500""",
-            (str(guild_id), str(user_id)),
+        tasks_rows, cats_rows, docs_rows = await asyncio.gather(
+            db.afetchall(
+                """SELECT * FROM tasks
+                   WHERE guild_id=$1
+                     AND is_deleted=FALSE
+                     AND (COALESCE(is_private, FALSE)=FALSE OR owner_id=$2)
+                   ORDER BY created_at DESC
+                   LIMIT 5000""",
+                (str(guild_id), str(user_id)),
+            ),
+            db.afetchall(
+                "SELECT * FROM categories WHERE owner_id='system' OR owner_id=$1 ORDER BY name LIMIT 500",
+                (str(user_id),),
+            ),
+            db.afetchall(
+                """SELECT pd.* FROM project_documents pd
+                   LEFT JOIN tasks t ON t.task_id = pd.task_id
+                   WHERE pd.guild_id=$1
+                     AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)))
+                   ORDER BY pd.updated_at DESC
+                   LIMIT 500""",
+                (str(guild_id), str(user_id)),
+            ),
         )
     else:
-        tasks_rows = await db.afetchall(
-            """SELECT * FROM tasks
-               WHERE owner_id=$1 AND is_deleted=FALSE
-               ORDER BY created_at DESC
-               LIMIT 5000""",
-            (str(user_id),),
-        )
-        cats_rows = await db.afetchall(
-            "SELECT * FROM categories WHERE owner_id IN ($1, 'system') ORDER BY name LIMIT 500",
-            (str(user_id),),
-        )
-        docs_rows = await db.afetchall(
-            """SELECT pd.* FROM project_documents pd
-               LEFT JOIN tasks t ON t.task_id = pd.task_id
-               WHERE (
-                   (pd.author_id=$1 AND pd.project_id IS NULL)
-                   OR pd.project_id IN (
-                       SELECT project_id FROM project_members WHERE user_id=$1
-                       UNION
-                       SELECT project_id FROM projects WHERE owner_id=$1
+        tasks_rows, cats_rows, docs_rows = await asyncio.gather(
+            db.afetchall(
+                """SELECT * FROM tasks
+                   WHERE owner_id=$1 AND is_deleted=FALSE
+                   ORDER BY created_at DESC
+                   LIMIT 5000""",
+                (str(user_id),),
+            ),
+            db.afetchall(
+                "SELECT * FROM categories WHERE owner_id IN ($1, 'system') ORDER BY name LIMIT 500",
+                (str(user_id),),
+            ),
+            db.afetchall(
+                """SELECT pd.* FROM project_documents pd
+                   LEFT JOIN tasks t ON t.task_id = pd.task_id
+                   WHERE (
+                       (pd.author_id=$1 AND pd.project_id IS NULL)
+                       OR pd.project_id IN (
+                           SELECT project_id FROM project_members WHERE user_id=$1
+                           UNION
+                           SELECT project_id FROM projects WHERE owner_id=$1
+                       )
                    )
-               )
-                 AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$1)))
-               ORDER BY pd.updated_at DESC
-               LIMIT 500""",
-            (str(user_id),),
+                     AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$1)))
+                   ORDER BY pd.updated_at DESC
+                   LIMIT 500""",
+                (str(user_id),),
+            ),
         )
 
     tasks_list = [dict(r) for r in (tasks_rows or [])]
@@ -185,33 +222,33 @@ async def build_backup_bundle(
     attachments_list: list[dict[str, Any]] = []
 
     if task_ids:
-        cl_rows = await db.afetchall(
-            "SELECT * FROM task_checklists WHERE task_id = ANY($1::int[]) ORDER BY position ASC",
-            (task_ids,),
+        cl_rows, cm_rows, as_rows, att_rows = await asyncio.gather(
+            db.afetchall(
+                "SELECT * FROM task_checklists WHERE task_id = ANY($1::int[]) ORDER BY position ASC LIMIT 25000",
+                (task_ids,),
+            ),
+            db.afetchall(
+                "SELECT * FROM task_comments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC LIMIT 25000",
+                (task_ids,),
+            ),
+            db.afetchall(
+                """SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1::int[])
+                   UNION
+                   SELECT task_id, user_id FROM task_assignments WHERE task_id = ANY($1::int[])
+                   LIMIT 25000""",
+                (task_ids,),
+            ),
+            db.afetchall(
+                "SELECT * FROM task_attachments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC LIMIT 500",
+                (task_ids,),
+            ),
         )
         for cr in (cl_rows or []):
             checklists_map.setdefault(int(cr["task_id"]), []).append(dict(cr))
-
-        cm_rows = await db.afetchall(
-            "SELECT * FROM task_comments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC",
-            (task_ids,),
-        )
         for mr in (cm_rows or []):
             comments_map.setdefault(int(mr["task_id"]), []).append(dict(mr))
-
-        as_rows = await db.afetchall(
-            """SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1::int[])
-               UNION
-               SELECT task_id, user_id FROM task_assignments WHERE task_id = ANY($1::int[])""",
-            (task_ids,),
-        )
         for ar in (as_rows or []):
             assignees_map.setdefault(int(ar["task_id"]), []).append(str(ar["user_id"]))
-
-        att_rows = await db.afetchall(
-            "SELECT * FROM task_attachments WHERE task_id = ANY($1::int[]) ORDER BY created_at ASC LIMIT 500",
-            (task_ids,),
-        )
         attachments_list = [dict(a) for a in (att_rows or [])]
 
     for tr in tasks_list:
@@ -292,43 +329,85 @@ async def build_backup_bundle(
         "",
     ]
 
-    # Download attachments incrementally with a hard cumulative RAM/ZIP budget so we never
-    # hold hundreds of MB of oversized blobs in RAM concurrently.
+    # Download attachments with bounded concurrency under a hard RAM/ZIP and total time budget.
     if attachments_list:
         used_att_paths: set[str] = set()
-        async with aiohttp.ClientSession() as session:
-            for att in attachments_list:
-                tid = att.get("task_id", 0)
-                fname = _safe_filename(str(att.get("file_name") or "attachment.bin"))
-                arc_name = f"attachments/{tid}_{fname}"
-                if arc_name in used_att_paths:
-                    att_id = att.get("attachment_id") or len(used_att_paths)
-                    arc_name = f"attachments/{tid}_{att_id}_{fname}"
-                used_att_paths.add(arc_name)
+        att_plan: list[tuple[str, dict[str, Any]]] = []
+        for att in attachments_list:
+            tid = att.get("task_id", 0)
+            fname = _safe_filename(str(att.get("file_name") or "attachment.bin"))
+            arc_name = f"attachments/{tid}_{fname}"
+            if arc_name in used_att_paths:
+                att_id = att.get("attachment_id") or len(used_att_paths)
+                arc_name = f"attachments/{tid}_{att_id}_{fname}"
+            used_att_paths.add(arc_name)
+            att_plan.append((arc_name, att))
 
-                known_size = att.get("file_size")
-                if remaining_budget <= 0 or (isinstance(known_size, int) and known_size > remaining_budget):
-                    att_manifest_only += 1
-                    url = att.get("public_url") or att.get("storage_path") or "N/A"
-                    manifest_lines.append(f"[LINK ONLY - size limit] {arc_name} -> {url}")
+        dl_sem = asyncio.Semaphore(5)
+        dl_deadline = time.monotonic() + 60.0
+
+        async with aiohttp.ClientSession() as session:
+            # Pack concurrent waves up to 5 items while respecting known_size so we never over-fetch past budget
+            idx = 0
+            while idx < len(att_plan):
+                if remaining_budget <= 0 or time.monotonic() >= dl_deadline:
+                    for arc_name, att in att_plan[idx:]:
+                        att_manifest_only += 1
+                        reason = "time limit" if remaining_budget > 0 else "size limit"
+                        url = att.get("public_url") or att.get("storage_path") or "N/A"
+                        manifest_lines.append(f"[LINK ONLY - {reason}] {arc_name} -> {url}")
+                    break
+
+                wave: list[tuple[str, dict[str, Any]]] = []
+                wave_reserved = 0
+                while idx < len(att_plan) and len(wave) < 5:
+                    arc_name, att = att_plan[idx]
+                    known_size = att.get("file_size")
+                    if isinstance(known_size, int) and known_size > remaining_budget:
+                        att_manifest_only += 1
+                        url = att.get("public_url") or att.get("storage_path") or "N/A"
+                        manifest_lines.append(f"[LINK ONLY - size limit] {arc_name} -> {url}")
+                        idx += 1
+                        continue
+                    if wave and isinstance(known_size, int) and (wave_reserved + known_size) > remaining_budget:
+                        break
+                    wave.append((arc_name, att))
+                    if isinstance(known_size, int) and known_size > 0:
+                        wave_reserved += known_size
+                    idx += 1
+
+                if not wave:
                     continue
 
-                content = await _fetch_attachment_bytes(
-                    str(att.get("storage_path") or ""),
-                    att.get("public_url"),
-                    session,
-                    max_bytes=remaining_budget,
+                async def _dl_one(
+                    arc_name: str, att: dict[str, Any], max_b: int
+                ) -> tuple[str, dict[str, Any], Optional[bytes], Optional[str]]:
+                    async with dl_sem:
+                        if time.monotonic() >= dl_deadline:
+                            return (arc_name, att, None, "time limit")
+                        data = await _fetch_attachment_bytes(
+                            str(att.get("storage_path") or ""),
+                            att.get("public_url"),
+                            session,
+                            max_bytes=max_b,
+                        )
+                        return (arc_name, att, data, None)
+
+                wave_results = await asyncio.gather(
+                    *(_dl_one(arc_name, att, remaining_budget) for arc_name, att in wave),
+                    return_exceptions=False,
                 )
-                if content is not None and len(content) <= remaining_budget:
-                    att_entries.append((arc_name, content))
-                    remaining_budget -= len(content)
-                    att_included += 1
-                    manifest_lines.append(f"[INCLUDED] {arc_name} ({len(content)} bytes)")
-                else:
-                    att_manifest_only += 1
-                    reason = "size limit" if content is not None else "storage unavailable"
-                    url = att.get("public_url") or att.get("storage_path") or "N/A"
-                    manifest_lines.append(f"[LINK ONLY - {reason}] {arc_name} -> {url}")
+                for arc_name, att, content, pre_reason in wave_results:
+                    if content is not None and len(content) <= remaining_budget:
+                        att_entries.append((arc_name, content))
+                        remaining_budget -= len(content)
+                        att_included += 1
+                        manifest_lines.append(f"[INCLUDED] {arc_name} ({len(content)} bytes)")
+                    else:
+                        att_manifest_only += 1
+                        reason = pre_reason or ("size limit" if content is not None else "storage unavailable")
+                        url = att.get("public_url") or att.get("storage_path") or "N/A"
+                        manifest_lines.append(f"[LINK ONLY - {reason}] {arc_name} -> {url}")
 
         if att_manifest_only > 0:
             warnings.append(f"{att_manifest_only} attachment(s) referenced in attachments/MANIFEST.txt")

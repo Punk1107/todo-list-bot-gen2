@@ -38,7 +38,7 @@ def build_timesheet_embed(
 ) -> discord.Embed:
     """Build summary embed for user timesheet."""
     embed = discord.Embed(
-        title=f"⏱️ {t('time_timesheet_title', lang)} — {user_name} ({timesheet.period.upper()})",
+        title=f"⏱️ {t('time_timesheet_title', lang)} — {user_name} ({timesheet.period.upper()})"[:256],
         color=0x3498DB,
     )
     embed.add_field(
@@ -61,7 +61,7 @@ def build_timesheet_embed(
         proj_lines = [f"• **{p}**: `{h:.2f}` hrs" for p, h in sorted(timesheet.project_hours.items(), key=lambda x: x[1], reverse=True)[:5]]
         embed.add_field(
             name="📁 By Project",
-            value="\n".join(proj_lines),
+            value="\n".join(proj_lines)[:1024],
             inline=False,
         )
 
@@ -135,7 +135,7 @@ def build_timer_embed(
         )
         embed.add_field(
             name="📋 Task",
-            value=f"**#{timer.task_id}**: {timer.task_title or 'Untitled Task'}",
+            value=f"**#{timer.task_id}**: {timer.task_title or 'Untitled Task'}"[:1024],
             inline=False,
         )
         embed.add_field(

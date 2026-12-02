@@ -194,8 +194,9 @@ async def award_exp(
             """,
             new_total_exp, new_level, new_title, uid,
         )
-    db.query_cache.invalidate_table("users")
-    db.invalidate_stats(uid)
+    if conn is None:
+        db.query_cache.invalidate_table("users")
+        db.invalidate_stats(uid)
 
     return {
         "user_id": uid,
@@ -214,40 +215,39 @@ async def award_exp(
 
 async def get_user_rpg_profile(user_id: str) -> dict[str, Any]:
     """Retrieves full RPG stats, level, EXP progress, and achievements for a user."""
+    import asyncio
     uid = str(user_id)
-    row = await db.fetchone(
-        """
-        SELECT user_id, total_exp, rpg_level, rpg_title, streak_days,
-               streak_freeze_tokens, vacation_until, vacation_reason
-        FROM users
-        WHERE user_id = $1
-        """,
-        (uid,),
+    row, comp_row, badges_rows = await asyncio.gather(
+        db.fetchone(
+            """
+            SELECT user_id, total_exp, rpg_level, rpg_title, streak_days,
+                   streak_freeze_tokens, vacation_until, vacation_reason
+            FROM users
+            WHERE user_id = $1
+            """,
+            (uid,),
+        ),
+        db.fetchone(
+            """
+            SELECT COUNT(*) AS total_completed,
+                   COUNT(*) FILTER (WHERE priority >= 7) AS p7_count,
+                   COUNT(*) FILTER (WHERE priority BETWEEN 5 AND 6) AS p5_p6_count,
+                   COUNT(*) FILTER (WHERE priority BETWEEN 3 AND 4) AS p3_p4_count,
+                   COUNT(*) FILTER (WHERE priority <= 2) AS p0_p2_count
+            FROM task_completion_events
+            WHERE user_id = $1
+            """,
+            (uid,),
+        ),
+        db.fetchall(
+            "SELECT type, awarded_at FROM user_achievements WHERE user_id = $1 ORDER BY awarded_at DESC",
+            (uid,),
+        ),
     )
 
     total_exp = int(row["total_exp"]) if row and row.get("total_exp") is not None else 0
     level, cur_exp, next_exp, pct = calculate_level_from_exp(total_exp)
     title = row.get("rpg_title") if row and row.get("rpg_title") else get_title_for_level(level)
-
-    # Task completion counts
-    comp_row = await db.fetchone(
-        """
-        SELECT COUNT(*) AS total_completed,
-               COUNT(*) FILTER (WHERE priority >= 7) AS p7_count,
-               COUNT(*) FILTER (WHERE priority BETWEEN 5 AND 6) AS p5_p6_count,
-               COUNT(*) FILTER (WHERE priority BETWEEN 3 AND 4) AS p3_p4_count,
-               COUNT(*) FILTER (WHERE priority <= 2) AS p0_p2_count
-        FROM task_completion_events
-        WHERE user_id = $1
-        """,
-        (uid,),
-    )
-
-    # Badges
-    badges_rows = await db.fetchall(
-        "SELECT type, awarded_at FROM user_achievements WHERE user_id = $1 ORDER BY awarded_at DESC",
-        (uid,),
-    )
     badges = [dict(b) for b in badges_rows] if badges_rows else []
 
     return {

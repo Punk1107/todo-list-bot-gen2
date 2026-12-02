@@ -166,6 +166,10 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
         lang = await get_user_lang(uid)
         gid = str(interaction.guild_id) if interaction.guild_id else None
 
+        if shared and not self._has_manage_guild_permission(interaction):
+            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
+            return
+
         if task_id is None and not items:
             modal = ChecklistTemplateCreateModal(
                 user_id=uid, lang=lang, guild_id=gid, default_name=name, is_shared=shared
@@ -408,9 +412,13 @@ class RoutineWorkflowsCog(commands.Cog, name="Routine Workflows"):
                 owner_id=uid,
                 guild_id=gid,
                 is_guild_admin=is_admin,
+                share_with_guild=self._has_manage_guild_permission(interaction),
             )
         except PermissionError:
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
         if not tmpl:
             await interaction.followup.send(
