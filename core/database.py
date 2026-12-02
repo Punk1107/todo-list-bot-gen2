@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 48   # bump when adding migrations below
+SCHEMA_VERSION = 49   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -232,6 +232,48 @@ _KNOWN_TABLES_RE = re.compile(
 )
 
 
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split SQL assignment lists on top-level commas (ignoring commas inside (...) or '...')."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_single = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    buf.append(text[i + 1])
+                    i += 1
+                else:
+                    in_single = False
+        else:
+            if ch == "'":
+                in_single = True
+                buf.append(ch)
+            elif ch == "(":
+                depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                part = "".join(buf).strip()
+                if part:
+                    parts.append(part)
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def _is_heartbeat_only_sql(sql: str) -> bool:
     """Return True only when a write solely modifies background heartbeat/reminder columns."""
     stripped = _SQL_COMMENT_RE.sub("", sql).lstrip()
@@ -242,7 +284,7 @@ def _is_heartbeat_only_sql(sql: str) -> bool:
     m = _SET_CLAUSE_RE.search(stripped)
     if not m:
         return False
-    assignments = [part.strip() for part in m.group(1).split(",") if part.strip()]
+    assignments = _split_top_level_commas(m.group(1))
     if not assignments:
         return False
     for part in assignments:
@@ -1958,6 +2000,38 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (48) ON CONFLICT (version) DO UPDATE SET version=48;
     """),
+
+    # ── v49: Performance & Stability Phase 7 — Repair v48 Saved-Filter Constraint & Streak Index ──
+    (49, """
+    -- 1. Drop legacy owner-only unique constraint (named uq_user_filter_name in v27)
+    ALTER TABLE saved_filters
+        DROP CONSTRAINT IF EXISTS uq_user_filter_name;
+    ALTER TABLE saved_filters
+        DROP CONSTRAINT IF EXISTS saved_filters_owner_id_name_key;
+
+    -- 2. Deduplicate any legacy case-insensitive collisions before ensuring the scoped unique index
+    DELETE FROM saved_filters sf
+    USING (
+        SELECT filter_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY owner_id, COALESCE(guild_id, ''), LOWER(name)
+                   ORDER BY filter_id DESC
+               ) AS rn
+        FROM saved_filters
+    ) dup
+    WHERE sf.filter_id = dup.filter_id AND dup.rn > 1;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_saved_filters_owner_guild_name
+        ON saved_filters(owner_id, COALESCE(guild_id, ''), LOWER(name));
+
+    -- 3. Recreate idx_users_streak_reminder on (streak_last_completion) instead of legacy (notify_enabled, streak_days)
+    DROP INDEX IF EXISTS idx_users_streak_reminder;
+    CREATE INDEX IF NOT EXISTS idx_users_streak_reminder
+        ON users(streak_last_completion)
+        WHERE notify_enabled = 1 AND streak_days > 0;
+
+    INSERT INTO schema_version VALUES (49) ON CONFLICT (version) DO UPDATE SET version=49;
+    """),
 ]
 
 
@@ -2206,8 +2280,9 @@ class DatabaseManager:
                                     async with conn.transaction():
                                         await conn.execute(stmt)
                                 except Exception as exc:
+                                    sqlstate = getattr(exc, "sqlstate", None)
                                     errmsg = str(exc).lower()
-                                    if "already exists" in errmsg or "duplicate" in errmsg:
+                                    if sqlstate in ("42P07", "42701", "42710") or "already exists" in errmsg:
                                         log.debug("Migration v%d: skip existing: %s", version, exc)
                                     else:
                                         log.error("Migration v%d failed on stmt: %.120s\nError: %s",

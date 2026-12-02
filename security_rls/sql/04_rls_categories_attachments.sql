@@ -72,6 +72,7 @@ CREATE POLICY attachments_insert ON task_attachments
         AND EXISTS (
             SELECT 1 FROM tasks t
             WHERE t.task_id = task_attachments.task_id
+              AND task_attachments.project_id IS NOT DISTINCT FROM t.project_id
               AND (
                   (t.project_id IS NULL AND t.owner_id = current_app_user())
                   OR

@@ -259,11 +259,14 @@ class CustomFieldsCog(commands.Cog, name="CustomFields"):
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
             return
 
-        is_admin = bool(
-            hasattr(interaction.user, "guild_permissions")
-            and interaction.user.guild_permissions.administrator
+        is_home_admin = (
+            bool(
+                hasattr(interaction.user, "guild_permissions")
+                and interaction.user.guild_permissions.administrator
+            )
+            and str(proj.guild_id) == gid
         )
-        if not is_admin and proj.owner_id != uid:
+        if not is_home_admin and proj.owner_id != uid:
             role = await collab_service.get_member_role(project_id, uid)
             if not role:
                 await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)

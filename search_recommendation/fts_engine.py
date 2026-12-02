@@ -67,7 +67,7 @@ class FtsEngine:
             return True
         if "(" in text and ")" in text:
             return True
-        if re.search(r"\b(tag|tags|priority|status|assignee|due|has|project):", text, re.IGNORECASE):
+        if re.search(r"\b(tag|tags|priority|status|assignee|owner|due|deadline|has|project):", text, re.IGNORECASE):
             return True
         return False
 

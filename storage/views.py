@@ -113,7 +113,7 @@ class AttachmentDeleteButton(ui.Button):
             and interaction.user.guild_permissions.administrator
         )
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         from storage.service import delete_attachment, get_attachments
         from storage.service import AttachmentPermissionError, AttachmentNotFoundError
@@ -206,7 +206,7 @@ class AttachmentDeleteSelect(ui.Select):
             isinstance(interaction.user, discord.Member)
             and interaction.user.guild_permissions.administrator
         )
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         from storage.service import delete_attachment, get_attachments
         from storage.service import AttachmentPermissionError, AttachmentNotFoundError
@@ -239,7 +239,6 @@ class AttachmentDeleteSelect(ui.Select):
         embed     = build_attachments_embed(self.task_id, task_name, remaining, self.lang)
         view      = TaskAttachmentsView(self.task_id, task_name, remaining, actor_id, self.lang)
 
-        await interaction.followup.send(t("storage_deleted_success", self.lang), ephemeral=True)
         try:
             await interaction.edit_original_response(embed=embed, view=view)
         except Exception:
@@ -247,6 +246,7 @@ class AttachmentDeleteSelect(ui.Select):
                 await interaction.message.edit(embed=embed, view=view)
             except Exception:
                 pass
+        await interaction.followup.send(t("storage_deleted_success", self.lang), ephemeral=True)
 
 
 class TaskAttachmentsView(ui.View):

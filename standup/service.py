@@ -50,21 +50,34 @@ async def get_standup_config(guild_id: str) -> Optional[StandupConfig]:
 
 async def get_all_active_standup_configs(
     standup_time: Optional[str] = None,
+    today_date: Optional[date] = None,
 ) -> List[StandupConfig]:
     """Retrieve active standup configs across guilds, optionally filtered by due HH:MM time."""
     if standup_time is not None:
+        target_date = today_date or datetime.now(timezone.utc).date()
         rows = await db.fetchall(
             """SELECT * FROM standup_configs
                WHERE is_active = TRUE
                  AND standup_time <= $1
-                 AND (last_sent_date IS NULL OR last_sent_date < CURRENT_DATE)
+                 AND (last_sent_date IS NULL OR last_sent_date < $2)
                ORDER BY standup_time ASC
                LIMIT 500""",
-            (standup_time,),
+            (standup_time, target_date),
         )
     else:
         rows = await db.fetchall("SELECT * FROM standup_configs WHERE is_active = TRUE LIMIT 500")
     return [StandupConfig.from_row(r) for r in rows]
+
+
+async def rollback_standup_dispatch(guild_id: str, dispatch_date: date) -> None:
+    """Release today's standup claim after a transient send error so the next tick retries."""
+    await db.execute(
+        """UPDATE standup_configs
+              SET last_sent_date = NULL
+            WHERE guild_id = $1 AND last_sent_date = $2""",
+        (guild_id, dispatch_date),
+    )
+    db.query_cache.invalidate_table("standup_configs")
 
 
 async def claim_standup_dispatch(guild_id: str, dispatch_date: date) -> bool:

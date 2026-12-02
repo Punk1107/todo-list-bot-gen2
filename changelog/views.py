@@ -33,6 +33,7 @@ class ChangelogPreviewView(ui.View):
         self.user_id = user_id
         self.lang = lang
         self.can_publish = can_publish
+        self._published = False
         self.publish_btn.disabled = (not can_publish or changelog.total_tasks == 0)
 
     def make_embed(self) -> discord.Embed:
@@ -40,11 +41,15 @@ class ChangelogPreviewView(ui.View):
 
     @ui.button(label="📢 Publish to #releases", style=discord.ButtonStyle.success, row=0)
     async def publish_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if self._published:
+            await interaction.response.send_message("✅ Changelog has already been published.", ephemeral=True)
+            return
+        if not interaction.guild:
+            await interaction.response.send_message(t("proj_guild_only", self.lang), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        if not interaction.guild:
-            await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
-            return
 
         is_admin = bool(
             hasattr(interaction.user, "guild_permissions")
@@ -61,31 +66,32 @@ class ChangelogPreviewView(ui.View):
                 caller_guild_id=str(interaction.guild.id),
             )
         except (collab_service.ProjectPermissionError, collab_service.ProjectNotFound):
-            await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         target_ch = await cl_service.resolve_releases_channel(interaction.guild, self.changelog.project_id)
         if not target_ch:
-            await interaction.response.send_message(t("changelog_no_channel", lang), ephemeral=True)
+            await interaction.followup.send(t("changelog_no_channel", lang), ephemeral=True)
             return
 
         me = interaction.guild.me
         if me:
             perms = target_ch.permissions_for(me)
             if not perms.send_messages or not perms.embed_links or not perms.attach_files:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     t("changelog_channel_no_perm", lang, channel=target_ch.mention),
                     ephemeral=True,
                 )
                 return
 
-        await interaction.response.defer(ephemeral=True)
+        self._published = True
         embed = self.make_embed()
         md_bytes = cl_service.render_markdown_changelog(self.changelog)
         file_obj = discord.File(io.BytesIO(md_bytes), filename="CHANGELOG.md")
         try:
             await target_ch.send(embed=embed, file=file_obj)
         except Exception as exc:
+            self._published = False
             log.error("Failed publishing changelog to #%s: %s", target_ch.id, exc, exc_info=True)
             await interaction.followup.send(t("err_generic", lang), ephemeral=True)
             return

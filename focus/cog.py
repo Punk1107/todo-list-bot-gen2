@@ -193,7 +193,9 @@ class FocusCog(commands.Cog, name="Focus"):
                 return
             if elapsed_seconds:
                 db.invalidate_stats(uid)
-            db.query_cache.invalidate_table("focus_sessions")
+                db.query_cache.invalidate_tables(["focus_sessions", "tasks"])
+            else:
+                db.query_cache.invalidate_table("focus_sessions")
             await self._send_reply(
                 interaction, deferred,
                 t("focus_stopped", lang, task=task_name, minutes=elapsed_seconds // 60),
@@ -323,7 +325,9 @@ class FocusCog(commands.Cog, name="Focus"):
                 except Exception as exc:
                     log.warning("Could not award pomodoro EXP: %s", exc)
                 db.invalidate_stats(changed_task[0])
-            if stopped_early or notice or changed_task:
+            if changed_task:
+                db.query_cache.invalidate_tables(["focus_sessions", "tasks"])
+            elif stopped_early or notice:
                 db.query_cache.invalidate_table("focus_sessions")
             if notice:
                 lang = await get_user_lang(notice[0])
@@ -596,7 +600,11 @@ class FocusCog(commands.Cog, name="Focus"):
                             # Transition to Break
                             bm = r["break_minutes"]
                             next_ends = now + timedelta(minutes=bm)
-                            await voice_service.update_room_phase(cid, "break", r["current_round"], next_ends)
+                            advanced = await voice_service.update_room_phase(
+                                cid, "break", r["current_round"], next_ends, expected_phase="work"
+                            )
+                            if not advanced:
+                                return
                             await self._update_room_status_if_changed(channel, f"☕ Break Time ({bm} นาที)")
                             if r.get("chime_enabled", True):
                                 self._spawn_bg(voice_service.play_chime_in_voice(channel, "break"))
@@ -605,7 +613,11 @@ class FocusCog(commands.Cog, name="Focus"):
                             next_round = r["current_round"] + 1
                             wm = r["work_minutes"]
                             next_ends = now + timedelta(minutes=wm)
-                            await voice_service.update_room_phase(cid, "work", next_round, next_ends)
+                            advanced = await voice_service.update_room_phase(
+                                cid, "work", next_round, next_ends, expected_phase=phase
+                            )
+                            if not advanced:
+                                return
                             await self._update_room_status_if_changed(
                                 channel, f"🍅 Focus Round {next_round} (เหลืออีก {wm} นาที)"
                             )

@@ -305,7 +305,7 @@ async def create_custom_template(
     if owner_id and getattr(db, "_pool", None) is not None:
         from utils.helpers import ensure_user
         await ensure_user(str(owner_id))
-    cleaned_name = name.strip()
+    cleaned_name = name.strip()[:60]
     if not cleaned_name:
         raise ValueError("Template name cannot be empty.")
     if cleaned_name.lower() in BUILT_IN_TEMPLATES:
@@ -437,9 +437,9 @@ async def create_template_from_task(
     parent_checklists = await get_checklists(task_id)
     checklist_titles = [c.title for c in parent_checklists]
 
-    # Fetch subtasks
+    # Fetch subtasks (bounded to 50 to match template limit)
     sub_rows = await db.afetchall(
-        "SELECT * FROM tasks WHERE parent_task_id=$1 AND is_deleted = FALSE ORDER BY task_id ASC",
+        "SELECT * FROM tasks WHERE parent_task_id=$1 AND is_deleted = FALSE ORDER BY task_id ASC LIMIT 50",
         (task_id,),
     )
     subtasks_data: list[dict[str, Any]] = []

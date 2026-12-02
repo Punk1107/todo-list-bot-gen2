@@ -387,17 +387,49 @@ def _parse_due_term(val: str) -> ASTNode:
         val = val[len(op):].strip()
 
     now_utc = datetime.now(timezone.utc)
-    if val.lower() == "today":
-        target = now_utc.replace(hour=23, minute=59, second=59)
-    elif val.lower() == "tomorrow":
-        target = (now_utc + timedelta(days=1)).replace(hour=23, minute=59, second=59)
+    val_low = val.lower()
+    is_date_only = False
+    if val_low == "today":
+        day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = now_utc.replace(hour=23, minute=59, second=59, microsecond=999999)
+        is_date_only = True
+    elif val_low == "tomorrow":
+        tmrw = now_utc + timedelta(days=1)
+        day_start = tmrw.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = tmrw.replace(hour=23, minute=59, second=59, microsecond=999999)
+        is_date_only = True
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+        try:
+            d = datetime.fromisoformat(val).replace(tzinfo=timezone.utc)
+            day_start = d.replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = d.replace(hour=23, minute=59, second=59, microsecond=999999)
+            is_date_only = True
+        except Exception:
+            day_start = now_utc
+            day_end = now_utc
     else:
         try:
             target = datetime.fromisoformat(val)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=timezone.utc)
         except Exception:
             target = now_utc
+        day_start = target
+        day_end = target
 
-    return TermNode(f"t.deadline {op} ?", target.isoformat())
+    if op == "=" and is_date_only:
+        return AndNode(
+            TermNode("t.deadline >= ?", day_start.isoformat()),
+            TermNode("t.deadline <= ?", day_end.isoformat()),
+        )
+    if op in ("<", "<="):
+        bound = day_start if (op == "<" and is_date_only) else day_end
+        return AndNode(
+            RawConditionNode("NULLIF(TRIM(t.deadline), '') IS NOT NULL"),
+            TermNode(f"t.deadline {op} ?", bound.isoformat()),
+        )
+    bound = day_end if (op == ">" and is_date_only) else day_start
+    return TermNode(f"t.deadline {op} ?", bound.isoformat())
 
 
 def compile_boolean_query(query_text: str, base_params: Optional[list[Any]] = None) -> tuple[str, list[Any]]:

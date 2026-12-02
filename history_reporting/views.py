@@ -330,6 +330,7 @@ class TaskRevisionDiffView(ui.View):
         if not rev:
             await interaction.response.send_message(t("rev_not_found", self.lang), ephemeral=True)
             return
+        await interaction.response.defer()
         from history_reporting import service as history_service
 
         ok, msg_key = await history_service.rollback_task_description(
@@ -340,7 +341,7 @@ class TaskRevisionDiffView(ui.View):
             guild_id=self.guild_id,
         )
         if not ok:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t(msg_key, self.lang, task_id=self.diff_result.task_id),
                 ephemeral=True,
             )
@@ -360,13 +361,13 @@ class TaskRevisionDiffView(ui.View):
                 is_guild_admin=self.is_guild_admin,
                 guild_id=self.guild_id,
             )
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 content=t("rev_rollback_success", self.lang, revision_id=rev.revision_id, task_id=self.diff_result.task_id),
                 embed=updated_view.make_embed(),
                 view=updated_view,
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("rev_rollback_success", self.lang, revision_id=rev.revision_id, task_id=self.diff_result.task_id),
                 ephemeral=True,
             )
@@ -392,6 +393,7 @@ class TaskRevisionDiffView(ui.View):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
+        await interaction.response.defer()
         from history_reporting import service as history_service
 
         rev_id = self.diff_result.selected_revision.revision_id if self.diff_result.selected_revision else None
@@ -403,7 +405,7 @@ class TaskRevisionDiffView(ui.View):
             guild_id=self.guild_id,
         )
         if not refreshed:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("history_not_found_or_denied", self.lang, task_id=self.diff_result.task_id),
                 ephemeral=True,
             )
@@ -415,7 +417,7 @@ class TaskRevisionDiffView(ui.View):
             is_guild_admin=self.is_guild_admin,
             guild_id=self.guild_id,
         )
-        await interaction.response.edit_message(embed=updated_view.make_embed(), view=updated_view)
+        await interaction.edit_original_response(embed=updated_view.make_embed(), view=updated_view)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

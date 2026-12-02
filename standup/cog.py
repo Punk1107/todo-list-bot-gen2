@@ -154,7 +154,9 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                 for g in stale_gids:
                     self._sent_dates.pop(g, None)
 
-            configs = await service.get_all_active_standup_configs(standup_time=current_hm)
+            configs = await service.get_all_active_standup_configs(
+                standup_time=current_hm, today_date=today_date
+            )
             due_configs = [
                 cfg for cfg in (configs or [])
                 if cfg.standup_time <= current_hm
@@ -189,8 +191,15 @@ class StandupCog(commands.Cog, name="Daily Standup"):
                         try:
                             await channel.send(embed=embed, view=self._standup_view)
                             self._sent_dates[gid] = today_date
+                        except (discord.Forbidden, discord.NotFound) as perm_exc:
+                            log.warning("Permanent standup send error for channel %s: %s", channel.id, perm_exc)
+                            self._sent_dates[gid] = today_date
                         except Exception as exc:
-                            log.warning("Could not dispatch standup prompt to channel %s: %s", channel.id, exc)
+                            log.warning("Transient standup send error for channel %s: %s; rolling back claim", channel.id, exc)
+                            try:
+                                await service.rollback_standup_dispatch(gid, today_date)
+                            except Exception:
+                                pass
 
             await asyncio.gather(*(_dispatch_one(cfg) for cfg in due_configs), return_exceptions=True)
         except Exception as loop_exc:

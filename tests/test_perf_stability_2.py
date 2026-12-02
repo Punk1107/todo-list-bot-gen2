@@ -1568,4 +1568,209 @@ class TestPerfStabilityPhase6:
             assert backup_mod._is_safe_attachment_url("https://evil.example.com/a.png") is False
 
 
+class TestPerfStabilityPhase7:
+    """Regression tests for Round 5 (Phase 7) Performance, Stability & Security hardening."""
+
+    @pytest.mark.asyncio
+    async def test_p1_claim_task_and_reopen_and_saved_filter_scoping(self) -> None:
+        from types import SimpleNamespace
+        from collaboration import service as collab_service
+        from organization import service as org_service
+
+        fake_proj = SimpleNamespace(project_id=7, guild_id="G1", owner_id="owner1")
+
+        # 1. claim_task rejects non-member without auto-inserting into project_members
+        fake_open_task = SimpleNamespace(
+            task_id=10, status="Pending", owner_id="owner1", task="Open", assignees=[], guild_id="G1"
+        )
+        with (
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=fake_proj)),
+            patch("collaboration.service.get_project_task", new=AsyncMock(return_value=fake_open_task)),
+            patch("collaboration.service._get_incomplete_task_blockers", new=AsyncMock(return_value=[])),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+            patch("collaboration.service.db.execute", new=AsyncMock()) as mock_exec,
+        ):
+            with pytest.raises(collab_service.ProjectPermissionError):
+                await collab_service.claim_task(task_id=10, project_id=7, guild_id="G1", claimer_id="stranger")
+            mock_exec.assert_not_awaited()
+
+        # 2. update_task_status blocks non-lead member from reopening Completed task
+        fake_done_task = SimpleNamespace(
+            task_id=10, status="Completed", owner_id="owner1", task="Done",
+            guild_id="G1", assignees=["member1"], assigned_roles=[],
+        )
+        with (
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=fake_proj)),
+            patch("collaboration.service.get_project_task", new=AsyncMock(return_value=fake_done_task)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value="member")),
+        ):
+            with pytest.raises(collab_service.ProjectPermissionError):
+                await collab_service.update_task_status(
+                    task_id=10, project_id=7, guild_id="G1", new_status="Pending", actor_id="member1"
+                )
+
+        # 3. create_saved_filter uses guild-scoped ON CONFLICT expression
+        from organization.models import SavedFilterCriteria
+        fake_row = {
+            "filter_id": 1, "owner_id": "u1", "guild_id": "G1",
+            "name": "work", "criteria": {"status": "Pending"},
+            "created_at": None, "updated_at": None,
+        }
+        with (
+            patch("organization.service.get_saved_filter_by_name", new=AsyncMock(return_value=None)),
+            patch("organization.service.db.afetchone", new=AsyncMock(side_effect=[{"cnt": 0}, fake_row])) as mock_sf,
+        ):
+            await org_service.create_saved_filter("u1", "work", SavedFilterCriteria(status="Pending"), guild_id="G1")
+            sql = mock_sf.await_args_list[-1].args[0]
+            assert "COALESCE(guild_id, ''), LOWER(name)" in sql
+
+    @pytest.mark.asyncio
+    async def test_p2_schema_v49_heartbeat_parser_and_storage_batch_delete(self) -> None:
+        from core.database import MIGRATIONS, SCHEMA_VERSION, _is_heartbeat_only_sql
+        from storage.client import SupabaseStorageClient
+
+        assert SCHEMA_VERSION >= 49
+        v49_sql = dict(MIGRATIONS)[49]
+        assert "DROP CONSTRAINT IF EXISTS uq_user_filter_name" in v49_sql
+        assert "DROP INDEX IF EXISTS idx_users_streak_reminder" in v49_sql
+        assert "ON users(streak_last_completion)" in v49_sql
+
+        # Heartbeat SQL containing COALESCE(dm_reminded, 0) must be recognized as heartbeat-only
+        assert _is_heartbeat_only_sql(
+            "UPDATE tasks SET dm_reminded = COALESCE(dm_reminded, 0) | $1 WHERE task_id=$2"
+        ) is True
+        assert _is_heartbeat_only_sql(
+            "UPDATE tasks SET status = 'Completed', dm_reminded = COALESCE(dm_reminded, 0) WHERE task_id=$1"
+        ) is False
+
+        # SupabaseStorageClient.delete_files chunks requests into batches
+        client = SupabaseStorageClient("https://example.supabase.co", "service-key", "attachments")
+        resp_cm = MagicMock()
+        resp = MagicMock(status=200, text=AsyncMock(return_value="[]"))
+        resp_cm.__aenter__ = AsyncMock(return_value=resp)
+        resp_cm.__aexit__ = AsyncMock(return_value=False)
+        fake_session = MagicMock()
+        fake_session.delete = MagicMock(return_value=resp_cm)
+        with patch.object(client, "_get_session", return_value=fake_session):
+            deleted = await client.delete_files(["a/1.png", "a/2.png", "a/3.png"], chunk_size=2)
+            assert deleted == 3
+            assert fake_session.delete.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_p3_rls_grants_search_fail_closed_metrics_proxy_and_poker_auth(self) -> None:
+        from pathlib import Path
+        from search_recommendation.models import SearchFilter
+        from search_recommendation.query_builder import SqlQueryBuilder
+        from utils.webserver import _metrics
+        from agile.views import PlanningPokerView
+
+        # 1. RLS SQL grants EXECUTE to authenticated & service_role and checks project_id on attachments_insert
+        rls_fn_sql = Path("security_rls/sql/01_rls_functions.sql").read_text(encoding="utf-8")
+        assert "TO authenticated;" in rls_fn_sql
+        assert "TO service_role;" in rls_fn_sql
+        rls_att_sql = Path("security_rls/sql/04_rls_categories_attachments.sql").read_text(encoding="utf-8")
+        assert "task_attachments.project_id IS NOT DISTINCT FROM t.project_id" in rls_att_sql
+
+        # 2. SqlQueryBuilder fails closed when guild_id is supplied without caller_id
+        clauses: list[str] = []
+        params: list[object] = []
+        SqlQueryBuilder()._apply_scope(SearchFilter(guild_id="G1", caller_id=None), clauses, params, [1])
+        assert "FALSE" in clauses
+
+        # 3. _metrics rejects proxy-forwarded requests when METRICS_AUTH_TOKEN is unset
+        fake_req = MagicMock()
+        fake_req.remote = "127.0.0.1"
+        fake_req.headers = {"X-Forwarded-For": "203.0.113.10"}
+        with patch.dict("os.environ", {"METRICS_AUTH_TOKEN": ""}):
+            resp = await _metrics(fake_req)
+            assert resp.status == 403
+
+        # 4. PlanningPokerView rejects non-member votes and partner-guild admin reveals
+        view = PlanningPokerView(task_id=42, host_id="host1", lang="en", project_id=7, project_guild_id="G_HOME")
+        non_member = MagicMock(spec=discord.Interaction)
+        non_member.user = MagicMock(spec=discord.Member, id=555)
+        non_member.user.guild_permissions = MagicMock(administrator=False)
+        non_member.guild = MagicMock(id="G_HOME")
+        non_member.response = MagicMock(send_message=AsyncMock())
+        with patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)):
+            await view._handle_vote(non_member, 5)
+            non_member.response.send_message.assert_awaited_once()
+            assert non_member.response.send_message.await_args.kwargs.get("ephemeral") is True
+
+        partner_admin = MagicMock(spec=discord.Interaction)
+        partner_admin.user = MagicMock(spec=discord.Member, id=777)
+        partner_admin.user.guild_permissions = MagicMock(administrator=True)
+        partner_admin.guild = MagicMock(id="G_PARTNER")
+        assert view._is_host_or_home_admin(partner_admin) is False
+
+    @pytest.mark.asyncio
+    async def test_p4_alert_storm_reservation_and_standup_utc_date(self) -> None:
+        from datetime import date
+        from monitoring.alert_dispatcher import AlertDispatcher
+        from standup import service as standup_service
+
+        # 1. Concurrent dispatch_error calls for same error/guild enqueue only once
+        dispatcher = AlertDispatcher(bot=MagicMock(), channel_id=999, rate_limit_sec=300)
+        with patch("core.database.db.get_guild_setting", new=AsyncMock(return_value="true")):
+            await asyncio.gather(
+                dispatcher.dispatch_error(RuntimeError("boom"), guild_id="G1"),
+                dispatcher.dispatch_error(RuntimeError("boom"), guild_id="G1"),
+                dispatcher.dispatch_error(RuntimeError("boom"), guild_id="G1"),
+            )
+        assert dispatcher._queue.qsize() == 1
+
+        # 2. get_all_active_standup_configs compares against explicit UTC today_date (not CURRENT_DATE)
+        with patch("standup.service.db.fetchall", new=AsyncMock(return_value=[])) as mock_st:
+            await standup_service.get_all_active_standup_configs(standup_time="09:00", today_date=date(2026, 6, 1))
+            sql, params = mock_st.await_args.args
+            assert "CURRENT_DATE" not in sql
+            assert params == ("09:00", date(2026, 6, 1))
+
+    @pytest.mark.asyncio
+    async def test_p5_due_range_fts_regex_kb_int4_and_vacation_clear(self) -> None:
+        from gamification import vacation
+        from knowledge_base import service as kb_service
+        from search_recommendation.boolean_parser import compile_boolean_query
+        from search_recommendation.fts_engine import FtsEngine
+
+        # 1. due:=YYYY-MM-DD compiles to full-day UTC range
+        sql, params = compile_boolean_query("due:=2026-05-01")
+        assert "t.deadline >=" in sql and "t.deadline <=" in sql
+        assert len(params) == 2
+
+        # 2. FtsEngine routes owner: and deadline: to boolean parser
+        eng = FtsEngine()
+        assert eng._is_boolean_query("owner:123") is True
+        assert eng._is_boolean_query("deadline:today") is True
+
+        # 3. Knowledge base does not cast >INT4 numeric slug to int doc_id
+        huge_slug = "999999999999999999"
+        with patch("knowledge_base.service.db.afetchone", new=AsyncMock(return_value=None)) as mock_doc:
+            with pytest.raises(kb_service.DocumentNotFound):
+                await kb_service.get_document("G1", huge_slug, "u1")
+            assert "LOWER(pd.slug)" in mock_doc.await_args.args[0]
+
+        # 4. stop_vacation clears vacation_start = NULL as well
+        with patch("gamification.vacation.db.execute", new=AsyncMock()) as mock_vac:
+            await vacation.stop_vacation("u1")
+            assert "vacation_start = NULL" in mock_vac.await_args.args[0]
+
+    def test_p6_comments_embed_places_mentions_in_value_not_name(self) -> None:
+        from datetime import datetime, timezone
+        from task_features.views import _comments_embed
+
+        embed = _comments_embed(
+            task_id=12,
+            task_name="Test Task",
+            comments=[{"comment_id": 7, "user_id": "12345", "content": "Hello", "created_at": datetime.now(timezone.utc)}],
+            total=1,
+            page=0,
+            lang="en",
+        )
+        assert len(embed.fields) == 1
+        assert "<@12345>" not in embed.fields[0].name
+        assert "<@12345>" in embed.fields[0].value
+
+
+
 

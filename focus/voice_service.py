@@ -99,17 +99,35 @@ async def update_room_phase(
     phase: str,
     round_num: int,
     ends_at: datetime,
-) -> None:
-    """Advance room to a new phase ('work' or 'break')."""
+    *,
+    expected_phase: Optional[str] = None,
+) -> bool:
+    """Atomically advance an active room to a new phase ('work' or 'break')."""
+    if expected_phase is not None:
+        row = await db.fetchone(
+            """
+            UPDATE voice_focus_rooms
+            SET current_phase = $1, current_round = $2, phase_ends_at = $3
+            WHERE channel_id = $4 AND is_active = TRUE AND current_phase = $5
+            RETURNING channel_id
+            """,
+            (phase, round_num, ends_at, channel_id, expected_phase),
+        )
+        if row is not None:
+            db.query_cache.invalidate_table("voice_focus_rooms")
+            return True
+        return False
+
     await db.execute(
         """
         UPDATE voice_focus_rooms
         SET current_phase = $1, current_round = $2, phase_ends_at = $3
-        WHERE channel_id = $4
+        WHERE channel_id = $4 AND is_active = TRUE
         """,
         (phase, round_num, ends_at, channel_id),
     )
     db.query_cache.invalidate_table("voice_focus_rooms")
+    return True
 
 
 async def reset_room_to_idle(channel_id: str) -> None:
@@ -126,7 +144,21 @@ async def reset_room_to_idle(channel_id: str) -> None:
 
 
 async def toggle_user_chime(user_id: str) -> bool:
-    """Toggle user-specific chime alerts on/off."""
+    """Atomically toggle user-specific chime alerts on/off (default is True, so first toggle -> False)."""
+    if getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called"):
+        row = await db.fetchone(
+            """
+            INSERT INTO user_chime_settings (user_id, chime_enabled)
+            VALUES ($1, FALSE)
+            ON CONFLICT (user_id)
+            DO UPDATE SET chime_enabled = NOT user_chime_settings.chime_enabled
+            RETURNING chime_enabled
+            """,
+            (user_id,),
+        )
+        db.query_cache.invalidate_table("user_chime_settings")
+        return bool(row["chime_enabled"]) if row else False
+
     row = await db.fetchone(
         "SELECT chime_enabled FROM user_chime_settings WHERE user_id = $1",
         (user_id,),

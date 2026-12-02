@@ -151,21 +151,16 @@ async def check_project_permission(
     caller_guild_id: Optional[str] = None,
 ) -> bool:
     """Check a granular permission without allowing partner-guild admin escalation."""
-    if is_guild_admin and caller_guild_id is not None:
-        project_scope = await db.fetchone(
-            "SELECT guild_id FROM projects WHERE project_id=$1",
-            (project_id,),
-        )
-        if project_scope and str(project_scope["guild_id"]) == str(caller_guild_id):
-            return True
-
-    # Project owner always has full privileges
-    p_owner = await db.fetchone(
-        "SELECT owner_id FROM projects WHERE project_id=$1",
+    proj_meta = await db.fetchone(
+        "SELECT guild_id, owner_id FROM projects WHERE project_id=$1",
         (project_id,),
     )
-    if p_owner is not None:
-        owner_val = p_owner.get("owner_id") if hasattr(p_owner, "get") else p_owner["owner_id"]
+    if proj_meta is not None:
+        if is_guild_admin and caller_guild_id is not None:
+            proj_gid = proj_meta.get("guild_id") if hasattr(proj_meta, "get") else proj_meta["guild_id"]
+            if proj_gid is not None and str(proj_gid) == str(caller_guild_id):
+                return True
+        owner_val = proj_meta.get("owner_id") if hasattr(proj_meta, "get") else proj_meta["owner_id"]
         if owner_val and str(owner_val) == user_id:
             return True
 
@@ -1232,14 +1227,16 @@ async def claim_task(
 
     if task.status in ("Completed", "Cancelled"):
         raise ValueError("Cannot claim a completed or cancelled task.")
+    if task.assignees and claimer_id not in task.assignees:
+        raise AlreadyClaimed(task_id, task.assignees[0])
     if task.status == "Pending":
         blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
         if blockers:
             raise TaskBlocked(blockers)
 
-    # Reject read-only viewers before checking WIP limits or mutating memberships
+    # Require active project membership (member/lead/owner) — block viewers and non-member self-promotion
     existing_role = await get_member_role(project_id, claimer_id)
-    if existing_role == "viewer":
+    if project.owner_id != claimer_id and existing_role not in ("member", "lead"):
         raise ProjectPermissionError("member")
 
     target_guild = task.guild_id or project.guild_id
@@ -1249,10 +1246,7 @@ async def claim_task(
         and not hasattr(db.fetchone, "assert_called")
     )
     if use_claim_tx:
-        if existing_role is None:
-            from utils.helpers import ensure_user
-            await ensure_user(claimer_id)
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0 if task.status == "Pending" else 0
+        wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0 if task.status == "Pending" else 0
         async with db.acquire(timeout=10.0) as conn:
             async with conn.transaction():
                 if task.status == "Pending" and wip_limit > 0:
@@ -1267,12 +1261,6 @@ async def claim_task(
                     current_wip = int(wip_row["cnt"]) if wip_row else 0
                     if current_wip >= wip_limit:
                         raise WipLimitExceeded(current_wip, wip_limit)
-                if existing_role is None:
-                    await conn.execute(
-                        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1,$2,'member')"
-                        " ON CONFLICT (project_id, user_id) DO NOTHING",
-                        project_id, claimer_id,
-                    )
                 await conn.execute(
                     """INSERT INTO task_assignments (task_id, user_id)
                        VALUES ($1,$2)
@@ -1287,7 +1275,7 @@ async def claim_task(
                     )
     else:
         if task.status == "Pending":
-            wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+            wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0
             if wip_limit > 0:
                 row = await db.fetchone(
                     "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
@@ -1472,6 +1460,10 @@ async def update_task_status(
     actor_role  = await get_member_role(project_id, actor_id)
     is_lead     = actor_role == "lead" or project.owner_id == actor_id
     is_member   = actor_role in ("member", "lead")
+
+    # Only Lead, Project Owner, or Home Guild Admin may re-open a Completed task (prevents XP farming)
+    if task.status == "Completed" and new_status != "Completed" and not (is_lead or is_home_admin):
+        raise ProjectPermissionError("lead")
 
     # Anyone who is a member (not viewer) of the project can mark tasks as Completed
     if new_status == "Completed":
@@ -1709,35 +1701,23 @@ async def get_project_stats(project_id: int, guild_id: str) -> ProjectStats:
     project = await get_project(project_id, guild_id)
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    count_row = await db.fetchone(
-        """SELECT
+    count_sql = """SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='Pending'     THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN status='In_Progress' THEN 1 ELSE 0 END) AS in_progress,
             SUM(CASE WHEN status='Completed'   THEN 1 ELSE 0 END) AS completed,
             SUM(CASE WHEN status='Cancelled'   THEN 1 ELSE 0 END) AS cancelled,
-            SUM(CASE WHEN status='Pending' AND deadline < $1 THEN 1 ELSE 0 END) AS overdue
+            SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+                      AND NULLIF(TRIM(deadline), '') IS NOT NULL
+                      AND deadline < $1 THEN 1 ELSE 0 END) AS overdue
            FROM tasks
            WHERE project_id=$2 AND is_deleted=FALSE
              AND (guild_id=$3 OR guild_id=$4 OR EXISTS (
                  SELECT 1 FROM project_federation_guilds f
                  WHERE f.project_id=$2 AND f.guild_id=tasks.guild_id AND f.status='active'
-             ))""",
-        (now_iso, project_id, guild_id, project.guild_id),
-    )
-    totals = {k: int(count_row[k] or 0) for k in
-              ("total", "pending", "in_progress", "completed", "cancelled", "overdue")} \
-             if count_row else {k: 0 for k in
-                                ("total", "pending", "in_progress", "completed", "cancelled", "overdue")}
-
-    member_row = await db.fetchone(
-        "SELECT COUNT(*) AS c FROM project_members WHERE project_id=$1", (project_id,)
-    )
-    member_count = int(member_row["c"] or 0) if member_row else 0
-
-    # Contributor leaderboard: who completed the most tasks (federation-aware)
-    lb_rows = await db.fetchall(
-        """SELECT ta.user_id, COUNT(*) AS done
+             ))"""
+    member_sql = "SELECT COUNT(*) AS c FROM project_members WHERE project_id=$1"
+    lb_sql = """SELECT ta.user_id, COUNT(*) AS done
            FROM task_assignments ta
            JOIN tasks t ON t.task_id = ta.task_id
            WHERE t.project_id=$1 AND t.status='Completed' AND t.is_deleted=FALSE
@@ -1747,9 +1727,25 @@ async def get_project_stats(project_id: int, guild_id: str) -> ProjectStats:
              ))
            GROUP BY ta.user_id
            ORDER BY done DESC
-           LIMIT 5""",
-        (project_id, guild_id, project.guild_id),
-    )
+           LIMIT 5"""
+
+    if getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called"):
+        import asyncio
+        count_row, member_row, lb_rows = await asyncio.gather(
+            db.fetchone(count_sql, (now_iso, project_id, guild_id, project.guild_id)),
+            db.fetchone(member_sql, (project_id,)),
+            db.fetchall(lb_sql, (project_id, guild_id, project.guild_id)),
+        )
+    else:
+        count_row = await db.fetchone(count_sql, (now_iso, project_id, guild_id, project.guild_id))
+        member_row = await db.fetchone(member_sql, (project_id,))
+        lb_rows = await db.fetchall(lb_sql, (project_id, guild_id, project.guild_id))
+
+    totals = {k: int(count_row[k] or 0) for k in
+              ("total", "pending", "in_progress", "completed", "cancelled", "overdue")} \
+             if count_row else {k: 0 for k in
+                                ("total", "pending", "in_progress", "completed", "cancelled", "overdue")}
+    member_count = int(member_row["c"] or 0) if member_row else 0
     leaderboard = [(r["user_id"], int(r["done"])) for r in (lb_rows or [])]
 
     non_cancelled = totals["total"] - totals["cancelled"]

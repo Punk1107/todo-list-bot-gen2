@@ -3052,6 +3052,8 @@ class TestRound9SystemWideBugfixes:
         fake_board = BoardData(project=proj, pending=[], in_progress=[], completed=[], cancelled=[])
         with (
             patch("collaboration.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("collaboration.cog.service.get_project", new=AsyncMock(return_value=proj)),
+            patch("collaboration.cog.service.require_role", new=AsyncMock()),
             patch("collaboration.cog.service.get_project_board", new=AsyncMock(return_value=fake_board)),
         ):
             await cog.project_board.callback(cog, inter, project_id=5, swimlane=None)
@@ -3913,7 +3915,9 @@ class TestRound12SystemWideBugfixes:
             patch("discord_native.reaction_cog.db.alog_action", new=AsyncMock()),
         ):
             await rx._handle_quick_complete(payload, "u1")
-            assert "guild_id IS NULL" in mock_elig.await_args.args[0]
+            elig_sql = mock_elig.await_args.args[0]
+            assert "owner_id = $2" in elig_sql
+            assert "NOT IN ('Completed', 'Cancelled')" in elig_sql
             mock_comp.assert_awaited_once_with(42, "u1", allow_assigned=True)
 
         # 3. BulkTaskView resets confirming_delete on page navigation

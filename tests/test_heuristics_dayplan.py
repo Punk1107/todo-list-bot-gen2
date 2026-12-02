@@ -267,7 +267,8 @@ async def test_day_plan_action_view_timer():
     # Test start timer callback
     with patch("time_tracking.service.start_timer", new=AsyncMock()) as mock_start:
         mock_inter = MagicMock(user=MagicMock(id="user_123"))
-        mock_inter.response = MagicMock(edit_message=AsyncMock())
+        mock_inter.response = MagicMock(defer=AsyncMock(), edit_message=AsyncMock())
+        mock_inter.edit_original_response = AsyncMock()
         mock_inter.followup = MagicMock(send=AsyncMock())
 
         await view.start_timer_callback(mock_inter)

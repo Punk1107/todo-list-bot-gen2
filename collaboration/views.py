@@ -284,7 +284,7 @@ def build_board_embed(board: BoardData, lang: str, column: str = "pending", swim
                 active_blockers = [
                     f"#{blocker_id} {title[:35]}"
                     for blocker_id, title, status in task.blocked_by
-                    if status != "Completed"
+                    if status not in ("Completed", "Cancelled")
                 ]
                 blocker_str = f"\n⛔ Blocked by: {', '.join(active_blockers[:3])}" if active_blockers else ""
                 deadline_str = format_deadline(task.deadline, "UTC") if task.deadline else "—"
@@ -1328,11 +1328,17 @@ class ProjectDashboardView(ui.View):
     @ui.button(label="🧩 Fields", style=discord.ButtonStyle.secondary, custom_id="proj_dash_fields", row=2)
     async def btn_fields(self, interaction: discord.Interaction, button: ui.Button) -> None:
         lang = self.lang
+        uid = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         await interaction.response.defer(ephemeral=True)
         try:
             project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, uid, "viewer", is_admin, caller_guild_id=self.guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
         from custom_fields import service as field_service
         from custom_fields.views import build_fields_list_embed
@@ -1366,7 +1372,18 @@ class ProjectDashboardView(ui.View):
     @ui.button(label="🌐 Federation", style=discord.ButtonStyle.secondary, custom_id="proj_dash_federation", row=2)
     async def btn_federation(self, interaction: discord.Interaction, button: ui.Button) -> None:
         lang = self.lang
+        uid = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         await interaction.response.defer(ephemeral=True)
+        try:
+            project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, uid, "viewer", is_admin, caller_guild_id=self.guild_id)
+        except service.ProjectNotFound:
+            await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+            return
         from federation import service as fed_service
 
         links = await fed_service.get_project_federation_links(self.project_id)
@@ -2160,8 +2177,9 @@ class ProjectPermissionsView(ui.View):
         # 2. Permission toggle buttons (row 1 & 2)
         perm_configs = [
             ("can_create_tasks", "➕", t("perm_short_create", self.lang), 1),
+            ("can_edit_tasks", "✏️", t("perm_short_edit", self.lang) if t("perm_short_edit", self.lang) != "perm_short_edit" else "Edit", 1),
             ("can_change_deadline", "📅", t("perm_short_deadline", self.lang), 1),
-            ("can_assign_tasks", "👥", t("perm_short_assign", self.lang), 1),
+            ("can_assign_tasks", "👥", t("perm_short_assign", self.lang), 2),
             ("can_delete_tasks", "🗑️", t("perm_short_delete", self.lang), 2),
             ("can_manage_dependencies", "🔗", t("perm_short_deps", self.lang), 2),
         ]
@@ -2242,7 +2260,8 @@ class ProjectPermissionsView(ui.View):
 
     async def _on_back(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        stats = await service.get_project_stats(self.project.project_id, self.project.guild_id)
+        caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+        stats = await service.get_project_stats(self.project.project_id, caller_gid)
         embed = build_project_dashboard_embed(stats, self.lang)
-        view = ProjectDashboardView(self.project.project_id, self.project.guild_id, self.lang, self.user)
+        view = ProjectDashboardView(self.project.project_id, caller_gid, self.lang, self.user)
         await interaction.edit_original_response(embed=embed, view=view)

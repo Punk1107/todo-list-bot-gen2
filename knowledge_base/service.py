@@ -107,14 +107,16 @@ async def _ensure_unique_slug(
     """Guarantee a collision-free slug within ``(guild_id, COALESCE(project_id, 0))``."""
     base = slugify_title(raw_slug)
     prefix = base[:50]
+    escaped_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = await db.afetchall(
         """SELECT doc_id, LOWER(slug) AS slug
            FROM project_documents
            WHERE COALESCE(guild_id, '') = $1
              AND COALESCE(project_id, 0) = $2
              AND slug IS NOT NULL
-             AND LOWER(slug) LIKE $3""",
-        (guild_id, project_id or 0, f"{prefix}%"),
+             AND LOWER(slug) LIKE $3 ESCAPE '\\'
+           LIMIT 200""",
+        (guild_id, project_id or 0, f"{escaped_prefix}%"),
     )
     existing = {
         str(r["slug"])
@@ -212,7 +214,8 @@ async def get_document(
 ) -> ProjectDocument:
     """Fetch a single document by numeric ``doc_id`` or ``slug`` (case-insensitive) within ``guild_id``."""
     ref_str = str(doc_ref).strip()
-    if ref_str.isdigit():
+    is_valid_int4 = ref_str.isascii() and ref_str.isdigit() and 0 < int(ref_str) <= 2_147_483_647
+    if is_valid_int4:
         row = await db.afetchone(
             """SELECT pd.doc_id, pd.guild_id, pd.project_id, pd.task_id, pd.title, pd.slug,
                       pd.doc_type, pd.content_markdown, pd.author_id, pd.created_at, pd.updated_at,

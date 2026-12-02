@@ -279,12 +279,51 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
                         claimed_uids,
                         quest.badge_reward,
                     )
-                    for uid in claimed_uids:
-                        await rpg.award_exp(
-                            uid, quest.exp_reward,
-                            reason=f"Co-op Quest '{quest.title}' Completed",
-                            conn=conn,
+                    exp_reward = max(0, int(quest.exp_reward or 0))
+                    if exp_reward > 0:
+                        await conn.execute(
+                            """
+                            INSERT INTO users (user_id)
+                            SELECT u FROM UNNEST($1::text[]) AS u
+                            ON CONFLICT (user_id) DO NOTHING
+                            """,
+                            claimed_uids,
                         )
+                        user_rows = await conn.fetch(
+                            """
+                            SELECT user_id, total_exp
+                            FROM users
+                            WHERE user_id = ANY($1::text[])
+                            ORDER BY user_id
+                            FOR UPDATE
+                            """,
+                            claimed_uids,
+                        )
+                        upd_uids: list[str] = []
+                        upd_exps: list[int] = []
+                        upd_lvls: list[int] = []
+                        upd_titles: list[str] = []
+                        for ur in (user_rows or []):
+                            u_id = str(ur["user_id"])
+                            cur_total = int(ur["total_exp"]) if ur.get("total_exp") is not None else 0
+                            new_total = cur_total + exp_reward
+                            new_lvl, _, _, _ = rpg.calculate_level_from_exp(new_total)
+                            new_title = rpg.get_title_for_level(new_lvl)
+                            upd_uids.append(u_id)
+                            upd_exps.append(new_total)
+                            upd_lvls.append(new_lvl)
+                            upd_titles.append(new_title)
+                        if upd_uids:
+                            await conn.execute(
+                                """
+                                UPDATE users AS u
+                                SET total_exp = v.exp, rpg_level = v.lvl, rpg_title = v.title
+                                FROM UNNEST($1::text[], $2::int[], $3::int[], $4::text[])
+                                     AS v(uid, exp, lvl, title)
+                                WHERE u.user_id = v.uid
+                                """,
+                                upd_uids, upd_exps, upd_lvls, upd_titles,
+                            )
                     rewarded_total += len(claimed_uids)
                     all_rewarded_uids.extend(claimed_uids)
                     if len(claimed_uids) < 50:

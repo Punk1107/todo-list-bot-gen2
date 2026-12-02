@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from day_planner.optimizer import optimize_day_schedule
 from day_planner.views import DayPlanActionView, build_day_plan_embed
+from core.security import rate_limit_check
 from utils.helpers import ensure_user, get_user_lang, get_user_timezone
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ class DayPlannerCog(commands.Cog, name="DayPlanner"):
         focus_mins="ระยะเวลาโฟกัสต่อบล็อก (นาที) ค่าเริ่มต้น 45",
         break_mins="ระยะเวลาพักสายตาต่อบล็อก (นาที) ค่าเริ่มต้น 15",
     )
+    @rate_limit_check("command")
     async def dayplan(
         self,
         interaction: discord.Interaction,

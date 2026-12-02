@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from core.config import config
 from core.database import db
+from core.security import rate_limit_check
 from calendar_feed.service import create_feed_token, hash_feed_token
 from locales.i18n import t
 from utils.helpers import ensure_user, get_user_lang
@@ -52,14 +53,17 @@ class CalendarFeedCog(commands.Cog, name="Calendar Feed"):
         )
 
     @calendar_group.command(name="link", description="Create your calendar subscription link")
+    @rate_limit_check("command")
     async def calendar_link(self, interaction: discord.Interaction) -> None:
         await self._replace_token(interaction)
 
     @calendar_group.command(name="rotate", description="Replace a compromised calendar link")
+    @rate_limit_check("command")
     async def calendar_rotate(self, interaction: discord.Interaction) -> None:
         await self._replace_token(interaction)
 
     @calendar_group.command(name="revoke", description="Disable your calendar subscription link")
+    @rate_limit_check("command")
     async def calendar_revoke(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)

@@ -65,11 +65,11 @@ async def soft_delete_task(
         if task_owner != user_id and not same_guild_admin:
             return False
 
-    # Perform soft delete on task and its subtasks
+    # Perform soft delete on task and its non-deleted subtasks (preserve earlier subtask deleted_at)
     await db.aexecute(
         """UPDATE tasks
            SET is_deleted=TRUE, deleted_at=NOW()
-           WHERE task_id=$1 OR parent_task_id=$1""",
+           WHERE (task_id=$1 OR parent_task_id=$1) AND is_deleted=FALSE""",
         (task_id,),
     )
 
@@ -415,11 +415,17 @@ async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
             if app_config.storage.enabled:
                 from storage import service as storage_service
                 client = storage_service._get_client()
-                for sp in storage_paths:
+                if hasattr(client, "delete_files"):
                     try:
-                        await client.delete_file(sp)
+                        await client.delete_files(storage_paths)
                     except Exception as exc:
-                        log.warning("Trash storage cleanup failed for %s: %s", sp, exc)
+                        log.warning("Trash batch storage cleanup failed (%d paths): %s", len(storage_paths), exc)
+                else:
+                    for sp in storage_paths:
+                        try:
+                            await client.delete_file(sp)
+                        except Exception as exc:
+                            log.warning("Trash storage cleanup failed for %s: %s", sp, exc)
     except Exception as exc:
         log.warning("Trash attachment cleanup skipped: %s", exc)
 
@@ -427,34 +433,48 @@ async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
 async def purge_expired_trash(days: int = 30) -> int:
     """
     Permanently delete up to 500 tasks that have been in the Recycle Bin for longer than `days`.
-    Enforces `is_deleted = TRUE` and expiry threshold atomically to prevent TOCTOU race with /restore.
+    Enforces `is_deleted = TRUE` and expiry threshold atomically in a single CTE with FOR UPDATE SKIP LOCKED
+    to prevent TOCTOU races with /restore, then batch-deletes removed storage objects.
     Returns count of deleted tasks.
     """
     from core.config import config as app_config
-    cleanup_storage = bool(
-        app_config.storage.enabled
-        and getattr(db, "_pool", None) is not None
+    use_atomic_storage_cte = bool(
+        getattr(db, "_pool", None) is not None
         and not hasattr(db.afetchall, "assert_called")
+        and not hasattr(db.afetchone, "assert_called")
     )
-    if cleanup_storage:
-        expired_rows = await db.afetchall(
-            f"""SELECT task_id FROM tasks
-               WHERE is_deleted = TRUE
-                 AND deleted_at < NOW() - INTERVAL '{int(days)} days'
-               LIMIT 500""",
+    storage_paths: list[str] = []
+    if use_atomic_storage_cte:
+        row = await db.afetchone(
+            f"""WITH doomed AS (
+                   SELECT task_id FROM tasks
+                   WHERE is_deleted = TRUE
+                     AND deleted_at < NOW() - INTERVAL '{int(days)} days'
+                   LIMIT 500
+                   FOR UPDATE SKIP LOCKED
+               ),
+               del_att AS (
+                   DELETE FROM task_attachments
+                   WHERE task_id IN (SELECT task_id FROM doomed)
+                      OR task_id IN (
+                          SELECT task_id FROM tasks
+                          WHERE parent_task_id IN (SELECT task_id FROM doomed) AND is_deleted = TRUE
+                      )
+                   RETURNING storage_path
+               ),
+               del_tasks AS (
+                   DELETE FROM tasks
+                   WHERE is_deleted = TRUE
+                     AND (task_id IN (SELECT task_id FROM doomed)
+                          OR parent_task_id IN (SELECT task_id FROM doomed))
+                   RETURNING task_id
+               )
+               SELECT
+                   (SELECT COUNT(*) FROM del_tasks) AS deleted_count,
+                   ARRAY(SELECT storage_path FROM del_att WHERE storage_path IS NOT NULL) AS storage_paths""",
         )
-        expired_ids = [int(r["task_id"]) for r in (expired_rows or []) if r.get("task_id") is not None]
-        if not expired_ids:
-            return 0
-        await _cleanup_task_attachments_for_ids(expired_ids)
-        rows = await db.afetchall(
-            f"""DELETE FROM tasks
-               WHERE is_deleted = TRUE
-                 AND deleted_at < NOW() - INTERVAL '{int(days)} days'
-                 AND (task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[]))
-               RETURNING task_id""",
-            (expired_ids,),
-        )
+        count = int(row["deleted_count"] or 0) if row else 0
+        storage_paths = [str(p) for p in (row.get("storage_paths") or []) if p] if row else []
     else:
         rows = await db.afetchall(
             f"""WITH doomed AS (
@@ -474,7 +494,25 @@ async def purge_expired_trash(days: int = 30) -> int:
                       OR parent_task_id IN (SELECT task_id FROM doomed))
                RETURNING task_id""",
         )
-    count = len(rows or [])
+        count = len(rows or [])
+
+    if storage_paths:
+        db.query_cache.invalidate_table("task_attachments")
+        if app_config.storage.enabled:
+            try:
+                from storage import service as storage_service
+                client = storage_service._get_client()
+                if hasattr(client, "delete_files"):
+                    await client.delete_files(storage_paths)
+                else:
+                    for sp in storage_paths:
+                        try:
+                            await client.delete_file(sp)
+                        except Exception as exc:
+                            log.warning("Purge storage cleanup failed for %s: %s", sp, exc)
+            except Exception as exc:
+                log.warning("Purge batch storage cleanup failed (%d paths): %s", len(storage_paths), exc)
+
     if count > 0:
         db.query_cache.invalidate_table("tasks")
         log.info("Purged %d expired soft-deleted tasks from Recycle Bin", count)

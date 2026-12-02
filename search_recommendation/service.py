@@ -109,6 +109,8 @@ class SearchRecommendationService:
         guild_id: str,
         text: str,
         *,
+        caller_id: Optional[str] = None,
+        is_guild_admin: bool = False,
         status: Optional[str] = None,
         priority_min: Optional[int] = None,
         priority_max: Optional[int] = None,
@@ -124,6 +126,8 @@ class SearchRecommendationService:
             text=text,
             filter=SearchFilter(
                 guild_id=guild_id,
+                caller_id=caller_id,
+                is_guild_admin=is_guild_admin,
                 status=status,
                 priority_min=priority_min,
                 priority_max=priority_max,

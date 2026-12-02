@@ -258,13 +258,6 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
 
-        if task_row.get("status") == "Completed":
-            await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
-            return
-        if task_row.get("status") == "Cancelled":
-            await interaction.followup.send(t("task_already_cancelled", lang), ephemeral=True)
-            return
-
         task_gid = task_row.get("guild_id")
         task_proj_id = task_row.get("project_id")
         if task_gid is not None:
@@ -295,6 +288,13 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
+        if task_row.get("status") == "Completed":
+            await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
+            return
+        if task_row.get("status") == "Cancelled":
+            await interaction.followup.send(t("task_already_cancelled", lang), ephemeral=True)
+            return
+
         role_authorized = bool(not is_owner and is_role_assigned and not is_direct_assigned)
 
         if task_row.get("project_id") is not None:
@@ -304,7 +304,7 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                    JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                    WHERE d.task_id=$1
                      AND bt.is_deleted=FALSE
-                     AND bt.status != 'Completed'
+                     AND bt.status NOT IN ('Completed', 'Cancelled')
                    LIMIT 1""",
                 (task_id,),
             )

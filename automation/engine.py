@@ -562,8 +562,8 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
         is_private = bool(r.get("is_private", False))
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled Task")
         priority = int(r.get("priority", 6))
-        if bot and channel_id:
-            ch = bot.get_channel(int(channel_id))
+        if bot and channel_id and str(channel_id).strip().isdigit():
+            ch = bot.get_channel(int(str(channel_id).strip()))
             if ch:
                 embed = discord.Embed(
                     title="⚠️ [Escalation Level 1] Critical Task Pending > 12h",
@@ -589,8 +589,8 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
         is_private = bool(r.get("is_private", False))
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled Task")
         priority = int(r.get("priority", 6))
-        if bot and channel_id:
-            ch = bot.get_channel(int(channel_id))
+        if bot and channel_id and str(channel_id).strip().isdigit():
+            ch = bot.get_channel(int(str(channel_id).strip()))
             if ch:
                 lead_mention = f"<@{lead_id}>" if lead_id else "Project Lead"
                 embed = discord.Embed(
@@ -871,8 +871,8 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled")
         prio = int(r.get("priority", 0))
         proj_name = r.get("project_name") or "Project"
-        if bot and channel_id:
-            ch = bot.get_channel(int(channel_id))
+        if bot and channel_id and str(channel_id).strip().isdigit():
+            ch = bot.get_channel(int(str(channel_id).strip()))
             if ch:
                 embed = discord.Embed(
                     title="🚨 [SLA BREACH ALERT] Target Deadline Missed!",
@@ -898,8 +898,8 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         task_title = "🔒 [Confidential Task]" if is_private else (r.get("task") or "Untitled")
         prio = int(r.get("priority", 0))
         proj_name = r.get("project_name") or "Project"
-        if bot and channel_id:
-            ch = bot.get_channel(int(channel_id))
+        if bot and channel_id and str(channel_id).strip().isdigit():
+            ch = bot.get_channel(int(str(channel_id).strip()))
             if ch:
                 embed = discord.Embed(
                     title="⏳ [SLA Early Warning] 75% of Allowed Time Consumed",
@@ -935,8 +935,8 @@ async def get_sla_status(project_id: int, include_private: bool = True) -> dict[
                 f"""SELECT
                         COUNT(*) AS total,
                         COUNT(*) FILTER (WHERE s.breached = TRUE) AS breached_count,
-                        COUNT(*) FILTER (WHERE s.resolved_at IS NOT NULL) AS resolved_count,
-                        COUNT(*) FILTER (WHERE s.resolved_at IS NULL) AS active_count
+                        COUNT(*) FILTER (WHERE s.resolved_at IS NOT NULL OR t.status = 'Completed') AS resolved_count,
+                        COUNT(*) FILTER (WHERE s.resolved_at IS NULL AND t.status != 'Completed') AS active_count
                     FROM task_sla_tracking s
                     JOIN tasks t ON s.task_id = t.task_id
                     WHERE s.project_id = $1 AND t.is_deleted = FALSE{private_clause}""",
@@ -970,8 +970,8 @@ async def get_sla_status(project_id: int, include_private: bool = True) -> dict[
         rows = await db.fetchall(query, int(project_id))
         total = len(rows)
         breached_count = sum(1 for r in rows if r.get("breached"))
-        resolved_count = sum(1 for r in rows if r.get("resolved_at"))
-        active_count = sum(1 for r in rows if not r.get("resolved_at"))
+        resolved_count = sum(1 for r in rows if r.get("resolved_at") or r.get("status") == "Completed")
+        active_count = sum(1 for r in rows if not r.get("resolved_at") and r.get("status") != "Completed")
 
     return {
         "policy": policy,

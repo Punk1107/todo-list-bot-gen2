@@ -883,13 +883,23 @@ async def get_weekly_retrospective_data(
         else (user_tz.localize(ref_time) if ref_time else datetime.now(user_tz))
     )
 
-    # Calculate Monday 00:00 to Sunday 23:59
-    start_of_week = (now_local - timedelta(days=now_local.weekday())).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    end_of_week = (start_of_week + timedelta(days=6)).replace(
-        hour=23, minute=59, second=59, microsecond=999999
-    )
+    # Calculate Monday 00:00 to Sunday 23:59 with DST-safe localization
+    monday_date = now_local.date() - timedelta(days=now_local.weekday())
+    sunday_date = monday_date + timedelta(days=6)
+    naive_start = datetime(monday_date.year, monday_date.month, monday_date.day, 0, 0, 0, 0)
+    naive_end = datetime(sunday_date.year, sunday_date.month, sunday_date.day, 23, 59, 59, 999999)
+    if hasattr(user_tz, "localize"):
+        try:
+            start_of_week = user_tz.localize(naive_start, is_dst=False)
+        except Exception:
+            start_of_week = user_tz.localize(naive_start + timedelta(hours=1), is_dst=True)
+        try:
+            end_of_week = user_tz.localize(naive_end, is_dst=False)
+        except Exception:
+            end_of_week = user_tz.localize(naive_end, is_dst=True)
+    else:
+        start_of_week = naive_start.replace(tzinfo=user_tz)
+        end_of_week = naive_end.replace(tzinfo=user_tz)
     week_str = start_of_week.strftime("%Y-W%W")
 
     start_utc = start_of_week.astimezone(pytz.utc)

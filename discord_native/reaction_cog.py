@@ -213,7 +213,8 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
             guild_clause = "AND (guild_id IS NULL OR guild_id = $3)"
             params: tuple = (task_id, user_id, str(guild_id_raw))
         else:
-            guild_clause = "AND guild_id IS NULL"
+            # In DM, allow quick-completing any task the user owns or is directly assigned to
+            guild_clause = ""
             params = (task_id, user_id)
 
         where_conditions = f"""
@@ -231,7 +232,7 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                   WHERE d.task_id = tasks.task_id
                     AND bt.is_deleted = FALSE
-                    AND bt.status != 'Completed'
+                    AND bt.status NOT IN ('Completed', 'Cancelled')
               )
               AND (
                   owner_id = $2

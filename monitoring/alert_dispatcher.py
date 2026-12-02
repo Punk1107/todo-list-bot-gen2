@@ -58,6 +58,7 @@ class AlertDispatcher:
         self._guild_channels_max: int = 2000
         self._guild_rate_limits: OrderedDict[str, int] = OrderedDict()  # bounded LRU: guild_id -> cooldown sec
         self._missing_guild_channels: OrderedDict[str, float] = OrderedDict()  # guild_id -> monotonic expiry
+        self._guild_mon_enabled: OrderedDict[str, tuple[bool, float]] = OrderedDict()  # guild_id -> (enabled, expiry)
         self._negative_cache_ttl: float = 60.0
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
@@ -166,26 +167,14 @@ class AlertDispatcher:
         """
         Enqueue an error alert embed for the specific guild's admin channel.
         Rate-limited: same error type per guild skipped within self._rate_limit_sec.
+        Reserves the rate-limit slot before any await so concurrent error bursts cannot storm.
         """
-        if guild_id and guild_id != "DM" and guild_id != "-":
-            try:
-                from core.database import db
-                mon_enabled = await db.get_guild_setting(guild_id, "monitoring_enabled")
-                if isinstance(mon_enabled, str) and mon_enabled.strip().lower() == "false":
-                    return
-            except Exception:
-                pass
-
-        target_ch_id = await self.get_channel_for_guild(guild_id)
-        if not target_ch_id:
-            return
-
         error_type = type(error).__name__
         rate_key = f"{error_type}:{guild_id}"
         now = time.monotonic()
         effective_limit = self.get_rate_limit_for_guild(guild_id)
 
-        # Rate limit check per error type per guild
+        # Rate limit check + synchronous reservation BEFORE any await
         last_ts = self._last_alert.get(rate_key)
         if last_ts is not None and (now - last_ts) < effective_limit:
             log.debug("AlertDispatcher: rate-limiting alert for %s in guild %s", error_type, guild_id)
@@ -201,6 +190,38 @@ class AlertDispatcher:
 
         self._last_alert[rate_key] = now
         self._last_alert.move_to_end(rate_key)
+
+        is_db_outage_err = isinstance(error, (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError)) or (
+            "postgres" in type(error).__module__.lower() or "asyncpg" in type(error).__module__.lower()
+        )
+
+        if guild_id and guild_id != "DM" and guild_id != "-":
+            cached_mon = self._guild_mon_enabled.get(guild_id)
+            if cached_mon is not None and now < cached_mon[1]:
+                self._guild_mon_enabled.move_to_end(guild_id)
+                if not cached_mon[0]:
+                    return
+            elif not is_db_outage_err:
+                try:
+                    from core.database import db
+                    mon_enabled = await db.get_guild_setting(guild_id, "monitoring_enabled")
+                    enabled_bool = not (isinstance(mon_enabled, str) and mon_enabled.strip().lower() == "false")
+                    self._guild_mon_enabled[guild_id] = (enabled_bool, now + self._negative_cache_ttl)
+                    self._guild_mon_enabled.move_to_end(guild_id)
+                    while len(self._guild_mon_enabled) > self._guild_channels_max:
+                        self._guild_mon_enabled.popitem(last=False)
+                    if not enabled_bool:
+                        return
+                except Exception:
+                    pass
+
+        if is_db_outage_err:
+            target_ch_id = self._guild_channels.get(guild_id) or self._default_channel_id
+        else:
+            target_ch_id = await self.get_channel_for_guild(guild_id)
+        if not target_ch_id:
+            return
+
         is_operator_channel = (
             self._default_channel_id is not None and target_ch_id == self._default_channel_id
         )

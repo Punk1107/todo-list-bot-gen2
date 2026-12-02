@@ -99,7 +99,11 @@ async def _metrics(request: web.Request) -> web.Response:
         provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
         if not provided or not hmac.compare_digest(provided, expected_token):
             return web.json_response({"error": "Unauthorized"}, status=401)
-    elif request.remote not in ("127.0.0.1", "::1", "localhost"):
+    elif (
+        request.remote not in ("127.0.0.1", "::1", "localhost")
+        or request.headers.get("X-Forwarded-For")
+        or request.headers.get("Forwarded")
+    ):
         return web.json_response({"error": "Metrics auth token required"}, status=403)
     try:
         from core.database import db
