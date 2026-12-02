@@ -418,20 +418,23 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         lang = await get_user_lang(uid)
         guild_id = str(interaction.guild.id)
 
-        target_uids = [str(member.id)] if member else []
-        if not target_uids and project_id:
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        if project_id is not None:
             from collaboration import service as collab_service
             try:
                 project = await collab_service.get_project(project_id, guild_id)
             except collab_service.ProjectNotFound:
                 await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
                 return
-            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
-            if not is_admin and project.owner_id != uid:
+            is_home_admin = is_admin and str(project.guild_id) == str(guild_id)
+            if not is_home_admin and project.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
                     await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                     return
+
+        target_uids = [str(member.id)] if member else []
+        if not target_uids and project_id:
             rows = await db.fetchall(
                 "SELECT user_id FROM project_members WHERE project_id = $1 LIMIT 50",
                 (project_id,),
@@ -458,7 +461,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
 
         scope_title = f"Project #{project_id}" if project_id else (f"Member: {member.display_name}" if member else interaction.guild.name)
         embed = build_capacity_embed(metrics_list, scope_title=scope_title, lang=lang)
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=(not is_admin))
 
     @workload_group.command(
         name="assign",

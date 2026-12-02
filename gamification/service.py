@@ -97,7 +97,7 @@ async def _record_completion(
 
     user = await conn.fetchrow(
         """SELECT timezone, streak_days, streak_last_completion,
-                  streak_freeze_tokens, vacation_until
+                  streak_freeze_tokens, vacation_start, vacation_until
            FROM users WHERE user_id=$1 FOR UPDATE""",
         user_id,
     )
@@ -118,6 +118,10 @@ async def _record_completion(
     except (KeyError, IndexError, TypeError):
         freeze_tokens = 0
     try:
+        vacation_start = user["vacation_start"]
+    except (KeyError, IndexError, TypeError):
+        vacation_start = None
+    try:
         vacation_until = user["vacation_until"]
     except (KeyError, IndexError, TypeError):
         vacation_until = None
@@ -129,6 +133,7 @@ async def _record_completion(
             completion_day=local_day,
             vacation_until=vacation_until,
             freeze_tokens=freeze_tokens,
+            vacation_start=vacation_start,
         )
         # Check 14-day milestone for awarding a new streak freeze token
         if streak > 0 and streak % STREAK_MILESTONE_INTERVAL == 0 and last_day != local_day:
@@ -252,6 +257,12 @@ async def complete_personal_task(
                    WHERE task_id=$1 AND status='active'""",
                 task_id,
             )
+            await conn.execute(
+                """UPDATE task_sla_tracking
+                   SET resolved_at = NOW()
+                   WHERE task_id=$1 AND resolved_at IS NULL""",
+                task_id,
+            )
             awarded = await _record_completion(conn, task, user_id, completed_at)
     await _apply_post_completion_rewards(task, user_id)
     db.invalidate_stats(user_id)
@@ -288,6 +299,12 @@ async def complete_shared_task(
                 """UPDATE focus_sessions
                    SET status='stopped', notification_pending=FALSE, updated_at=NOW()
                    WHERE task_id=$1 AND status='active'""",
+                task_id,
+            )
+            await conn.execute(
+                """UPDATE task_sla_tracking
+                   SET resolved_at = NOW()
+                   WHERE task_id=$1 AND resolved_at IS NULL""",
                 task_id,
             )
             awarded = await _record_completion(conn, task, user_id, completed_at)

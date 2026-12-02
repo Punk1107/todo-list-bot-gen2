@@ -277,9 +277,9 @@ async def create_saved_filter(
         row = await db.afetchone(
             """INSERT INTO saved_filters (owner_id, guild_id, name, criteria, created_at, updated_at)
                VALUES ($1, $2, $3, $4::jsonb, NOW(), NOW())
-               ON CONFLICT (owner_id, name) DO UPDATE
-               SET criteria = EXCLUDED.criteria,
-                   guild_id = EXCLUDED.guild_id,
+               ON CONFLICT (owner_id, COALESCE(guild_id, ''), LOWER(name)) DO UPDATE
+               SET name = EXCLUDED.name,
+                   criteria = EXCLUDED.criteria,
                    updated_at = NOW()
                RETURNING *""",
             (owner_id, guild_id, clean_name, crit_json),
@@ -349,13 +349,31 @@ async def delete_saved_filter(filter_id: int, owner_id: str) -> bool:
     return False
 
 
-async def delete_saved_filter_by_name(owner_id: str, name: str) -> bool:
-    """Delete a saved filter by name."""
+async def delete_saved_filter_by_name(
+    owner_id: str, name: str, guild_id: Optional[str] = None
+) -> bool:
+    """Delete a saved filter by name scoped to the active guild (or global when guild_id is None)."""
     clean_name = name.strip()
-    row = await db.afetchone(
-        "DELETE FROM saved_filters WHERE owner_id=$1 AND LOWER(name)=LOWER($2) RETURNING filter_id",
-        (owner_id, clean_name),
-    )
+    if guild_id is not None:
+        row = await db.afetchone(
+            """DELETE FROM saved_filters
+               WHERE filter_id = (
+                   SELECT filter_id FROM saved_filters
+                   WHERE owner_id=$1 AND LOWER(name)=LOWER($2)
+                     AND (guild_id=$3 OR guild_id IS NULL)
+                   ORDER BY (guild_id = $3) DESC NULLS LAST
+                   LIMIT 1
+               )
+               RETURNING filter_id""",
+            (owner_id, clean_name, guild_id),
+        )
+    else:
+        row = await db.afetchone(
+            """DELETE FROM saved_filters
+               WHERE owner_id=$1 AND LOWER(name)=LOWER($2) AND guild_id IS NULL
+               RETURNING filter_id""",
+            (owner_id, clean_name),
+        )
     if row:
         db.query_cache.invalidate_table("saved_filters")
         return True

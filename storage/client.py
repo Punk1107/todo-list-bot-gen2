@@ -146,6 +146,33 @@ class SupabaseStorageClient:
                 )
         log.info("Deleted storage object: %s/%s", self._bucket, object_path)
 
+    async def delete_files(self, object_paths: list[str], chunk_size: int = 100) -> int:
+        """
+        Batch-delete objects from Supabase Storage using chunked prefix payloads.
+        Returns the number of paths requested for deletion across succeeded chunks.
+        """
+        cleaned = [p for p in (object_paths or []) if p]
+        if not cleaned:
+            return 0
+        url = f"{self._base}{_STORAGE_PREFIX}/object/{self._bucket}"
+        session = self._get_session()
+        deleted = 0
+        step = max(1, int(chunk_size))
+        for i in range(0, len(cleaned), step):
+            chunk = cleaned[i:i + step]
+            async with session.delete(
+                url,
+                json={"prefixes": chunk},
+            ) as resp:
+                body = await resp.text()
+                if resp.status not in (200, 204):
+                    raise RuntimeError(
+                        f"Supabase Storage batch delete failed: HTTP {resp.status} — {body[:200]}"
+                    )
+            deleted += len(chunk)
+        log.info("Batch-deleted %d storage objects from %s", deleted, self._bucket)
+        return deleted
+
     # ── URL helpers ────────────────────────────────────────────────────────────
 
     def get_public_url(self, object_path: str) -> str:

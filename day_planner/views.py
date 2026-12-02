@@ -140,17 +140,18 @@ class DayPlanActionView(ui.View):
             )
             return
 
+        await interaction.response.defer(ephemeral=True)
         try:
             if getattr(time_service.db, "_pool", None) is not None:
                 existing_timer = await time_service.get_active_timer(self.user_id)
                 if existing_timer is not None:
                     if int(existing_timer.task_id) == int(self.first_task_id):
-                        await interaction.response.send_message(
+                        await interaction.followup.send(
                             f"⏱️ You already have an active timer running on Task **#{existing_timer.task_id}**.",
                             ephemeral=True,
                         )
                     else:
-                        await interaction.response.send_message(
+                        await interaction.followup.send(
                             f"⚠️ You already have an active timer running on Task **#{existing_timer.task_id}**. Stop it first with `/time timer stop` before starting a new Day Plan session.",
                             ephemeral=True,
                         )
@@ -168,7 +169,10 @@ class DayPlanActionView(ui.View):
             )
             # Disable button after starting
             self.start_btn.disabled = True
-            await interaction.response.edit_message(view=self)
+            try:
+                await interaction.edit_original_response(view=self)
+            except Exception:
+                pass
             await interaction.followup.send(msg, ephemeral=True)
         except Exception as exc:
             log.error("DayPlanActionView start_timer_callback error: %s", exc, exc_info=True)

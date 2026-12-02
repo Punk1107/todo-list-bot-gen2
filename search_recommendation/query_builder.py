@@ -333,6 +333,9 @@ LIMIT {limit_placeholder}
                         f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {caller_ph})"
                         f")))"
                     )
+            else:
+                # Fail closed: guild-wide search without caller identity must not leak tasks
+                clauses.append("FALSE")
         elif f.owner_id:
             clauses.append(f"t.owner_id = {p(f.owner_id)}")
             clauses.append("t.guild_id IS NULL")

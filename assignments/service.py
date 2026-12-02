@@ -120,6 +120,16 @@ async def assign_users(
 
     proj_id = task.get("project_id")
     eff_gid = guild_id or task.get("guild_id")
+    can_auto_add_member = False
+    if proj_id and guild_id:
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(int(proj_id), str(guild_id))
+            actor_role = await collab_service.get_member_role(int(proj_id), str(actor_id))
+            is_home_admin = is_guild_admin and str(proj.guild_id) == str(guild_id)
+            can_auto_add_member = (proj.owner_id == str(actor_id)) or (actor_role == "lead") or is_home_admin
+        except collab_service.ProjectNotFound:
+            can_auto_add_member = False
     if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
         async with db._pool.acquire(timeout=10.0) as conn:
             async with conn.transaction():
@@ -134,12 +144,13 @@ async def assign_users(
                     [(task_id, uid, str(actor_id), eff_gid) for uid in clean_ids],
                 )
                 if proj_id:
-                    await conn.executemany(
-                        """INSERT INTO project_members (project_id, user_id, role)
-                           VALUES ($1,$2,'member')
-                           ON CONFLICT (project_id, user_id) DO NOTHING""",
-                        [(int(proj_id), uid) for uid in clean_ids],
-                    )
+                    if can_auto_add_member:
+                        await conn.executemany(
+                            """INSERT INTO project_members (project_id, user_id, role)
+                               VALUES ($1,$2,'member')
+                               ON CONFLICT (project_id, user_id) DO NOTHING""",
+                            [(int(proj_id), uid) for uid in clean_ids],
+                        )
                     await conn.executemany(
                         """INSERT INTO task_assignments (task_id, user_id)
                            VALUES ($1,$2)
@@ -162,12 +173,13 @@ async def assign_users(
                 (task_id, uid, str(actor_id), eff_gid),
             )
             if proj_id:
-                await db.aexecute(
-                    """INSERT INTO project_members (project_id, user_id, role)
-                       VALUES ($1,$2,'member')
-                       ON CONFLICT (project_id, user_id) DO NOTHING""",
-                    (int(proj_id), uid),
-                )
+                if can_auto_add_member:
+                    await db.aexecute(
+                        """INSERT INTO project_members (project_id, user_id, role)
+                           VALUES ($1,$2,'member')
+                           ON CONFLICT (project_id, user_id) DO NOTHING""",
+                        (int(proj_id), uid),
+                    )
                 await db.aexecute(
                     """INSERT INTO task_assignments (task_id, user_id)
                        VALUES ($1,$2)

@@ -225,16 +225,18 @@ class OrganizationCog(commands.Cog):
     @app_commands.describe(name="ชื่อตัวกรองที่ต้องการลบ / Saved filter name to delete")
     @rate_limit_check("command")
     async def filter_delete_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
 
-        deleted = await service.delete_saved_filter_by_name(owner_id=uid, name=name)
+        deleted = await service.delete_saved_filter_by_name(owner_id=uid, name=name, guild_id=gid)
         if deleted:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"🗑️ {t('filter_deleted_success', lang, name=name)}", ephemeral=True
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"❌ {t('filter_not_found', lang, name=name)}", ephemeral=True
             )
 

@@ -195,4 +195,22 @@ BEGIN
         REVOKE EXECUTE ON FUNCTION get_task_owner(INTEGER) FROM anon;
         REVOKE EXECUTE ON FUNCTION get_task_project_id(INTEGER) FROM anon;
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        GRANT EXECUTE ON FUNCTION is_project_member(INTEGER, TEXT) TO authenticated;
+        GRANT EXECUTE ON FUNCTION get_project_role(INTEGER, TEXT) TO authenticated;
+        GRANT EXECUTE ON FUNCTION can_manage_project_tasks(INTEGER, TEXT) TO authenticated;
+        GRANT EXECUTE ON FUNCTION is_task_assigned(INTEGER, TEXT) TO authenticated;
+        GRANT EXECUTE ON FUNCTION get_project_owner(INTEGER) TO authenticated;
+        GRANT EXECUTE ON FUNCTION get_task_owner(INTEGER) TO authenticated;
+        GRANT EXECUTE ON FUNCTION get_task_project_id(INTEGER) TO authenticated;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT EXECUTE ON FUNCTION is_project_member(INTEGER, TEXT) TO service_role;
+        GRANT EXECUTE ON FUNCTION get_project_role(INTEGER, TEXT) TO service_role;
+        GRANT EXECUTE ON FUNCTION can_manage_project_tasks(INTEGER, TEXT) TO service_role;
+        GRANT EXECUTE ON FUNCTION is_task_assigned(INTEGER, TEXT) TO service_role;
+        GRANT EXECUTE ON FUNCTION get_project_owner(INTEGER) TO service_role;
+        GRANT EXECUTE ON FUNCTION get_task_owner(INTEGER) TO service_role;
+        GRANT EXECUTE ON FUNCTION get_task_project_id(INTEGER) TO service_role;
+    END IF;
 END $$;

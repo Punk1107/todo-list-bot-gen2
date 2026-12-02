@@ -29,33 +29,28 @@ async def get_gdpr_impact(user_id: str) -> GdprImpactSummary:
         return GdprImpactSummary(user_id=uid)
 
     if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
-        import asyncio
-        tasks_row, projs, comments, docs, time_logs, themes = await asyncio.gather(
-            db.afetchone(
-                """SELECT
-                       COUNT(*) FILTER (WHERE project_id IS NULL) AS personal_cnt,
-                       COUNT(*) FILTER (WHERE project_id IS NOT NULL) AS shared_cnt
-                   FROM tasks
-                   WHERE owner_id=$1""",
-                (uid,),
-            ),
-            db.afetchone("SELECT COUNT(*) AS c FROM projects WHERE owner_id=$1", (uid,)),
-            db.afetchone("SELECT COUNT(*) AS c FROM task_comments WHERE user_id=$1", (uid,)),
-            db.afetchone("SELECT COUNT(*) AS c FROM project_documents WHERE author_id=$1", (uid,)),
-            db.afetchone("SELECT COUNT(*) AS c FROM task_time_logs WHERE user_id=$1", (uid,)),
-            db.afetchone("SELECT COUNT(*) AS c FROM user_themes WHERE user_id=$1", (uid,)),
+        row = await db.afetchone(
+            """SELECT
+                   (SELECT COUNT(*) FROM tasks WHERE owner_id=$1 AND project_id IS NULL) AS personal_cnt,
+                   (SELECT COUNT(*) FROM tasks WHERE owner_id=$1 AND project_id IS NOT NULL) AS shared_cnt,
+                   (SELECT COUNT(*) FROM projects WHERE owner_id=$1) AS proj_cnt,
+                   (SELECT COUNT(*) FROM task_comments WHERE user_id=$1) AS comment_cnt,
+                   (SELECT COUNT(*) FROM project_documents WHERE author_id=$1) AS doc_cnt,
+                   (SELECT COUNT(*) FROM task_time_logs WHERE user_id=$1) AS timelog_cnt,
+                   (SELECT COUNT(*) FROM user_themes WHERE user_id=$1) AS theme_cnt""",
+            (uid,),
         )
         return GdprImpactSummary(
             user_id=uid,
-            personal_tasks=int(tasks_row["personal_cnt"] or 0) if tasks_row else 0,
-            shared_project_tasks=int(tasks_row["shared_cnt"] or 0) if tasks_row else 0,
-            owned_projects=int(projs["c"] or 0) if projs else 0,
+            personal_tasks=int(row["personal_cnt"] or 0) if row else 0,
+            shared_project_tasks=int(row["shared_cnt"] or 0) if row else 0,
+            owned_projects=int(row["proj_cnt"] or 0) if row else 0,
             comments_and_docs=(
-                (int(comments["c"] or 0) if comments else 0)
-                + (int(docs["c"] or 0) if docs else 0)
+                (int(row["comment_cnt"] or 0) if row else 0)
+                + (int(row["doc_cnt"] or 0) if row else 0)
             ),
-            time_logs=int(time_logs["c"] or 0) if time_logs else 0,
-            custom_themes=int(themes["c"] or 0) if themes else 0,
+            time_logs=int(row["timelog_cnt"] or 0) if row else 0,
+            custom_themes=int(row["theme_cnt"] or 0) if row else 0,
         )
 
     personal = await db.afetchone(
@@ -320,11 +315,17 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
             if app_config.storage.enabled:
                 from storage import service as storage_service
                 client = storage_service._get_client()
-                for sp in deleted_storage_paths:
+                if hasattr(client, "delete_files"):
                     try:
-                        await client.delete_file(sp)
+                        await client.delete_files(deleted_storage_paths)
                     except Exception as exc:
-                        log.warning("GDPR storage cleanup failed for %s: %s", sp, exc)
+                        log.warning("GDPR batch storage cleanup failed (%d paths): %s", len(deleted_storage_paths), exc)
+                else:
+                    for sp in deleted_storage_paths:
+                        try:
+                            await client.delete_file(sp)
+                        except Exception as exc:
+                            log.warning("GDPR storage cleanup failed for %s: %s", sp, exc)
         except Exception as exc:
             log.warning("GDPR storage cleanup skipped: %s", exc)
 

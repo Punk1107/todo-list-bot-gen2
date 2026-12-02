@@ -179,11 +179,18 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         guild_id = str(interaction.guild.id)
         try:
+            project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
             stats = await service.get_project_stats(project_id, guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         embed = build_project_dashboard_embed(stats, lang)
@@ -216,6 +223,10 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         guild_id = str(interaction.guild.id)
         try:
+            project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
             board = await service.get_project_board(
                 project_id, guild_id, actor_id=uid, is_guild_admin=_is_admin(interaction)
             )
@@ -223,6 +234,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         embed = build_board_embed(board, lang, "pending", swimlane=swimlane)
@@ -569,13 +583,14 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         async def _notify_role_members() -> None:
             sem = asyncio.Semaphore(3)
+            dm_title = "a private task" if task.is_private else f"**{task.task}**"
 
             async def _dm_one(member: discord.Member) -> None:
                 async with sem:
                     try:
                         await asyncio.wait_for(
                             member.send(
-                                f"Task #{task.task_id} **{task.task}** in project "
+                                f"Task #{task.task_id} ({dm_title}) in project "
                                 f"**{project.name}** has been assigned to your Discord role."
                             ),
                             timeout=10.0,
@@ -612,6 +627,10 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         await interaction.response.defer()
         guild_id = str(interaction.guild.id)
         try:
+            project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
             board = await service.get_project_board(
                 project_id, guild_id, actor_id=uid, is_guild_admin=_is_admin(interaction)
             )
@@ -620,6 +639,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         active_tasks = board.pending + board.in_progress
@@ -697,11 +719,17 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         guild_id = str(interaction.guild.id)
         try:
             project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
             members = await service.get_project_members(project_id, guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         embed = build_members_embed(members, project, lang)
@@ -801,11 +829,17 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         guild_id = str(interaction.guild.id)
         try:
             project    = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
             activities = await service.get_project_activity(project_id, guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         embed = build_activity_embed(activities, project, lang)
@@ -904,7 +938,10 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             )
             return
 
-        # Only lead/owner/admin can configure notification channel
+        # Only lead/owner/admin in the home guild can configure notification channel
+        if str(project.guild_id) != str(guild_id):
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+            return
         try:
             await service.require_role(
                 project, uid, "lead", is_guild_admin=is_admin, caller_guild_id=guild_id
@@ -1091,8 +1128,14 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         guild_id = str(interaction.guild.id)
         try:
             project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         from cpm_roadmap import cpm_engine
@@ -1135,8 +1178,14 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         guild_id = str(interaction.guild.id)
         try:
             project = await service.get_project(project_id, guild_id)
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=guild_id
+            )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         from cpm_roadmap import cpm_engine, gantt_renderer
@@ -1195,6 +1244,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         try:
             project = await service.get_project(project_id, str(guild.id))
+            if str(project.guild_id) != str(guild.id):
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
             await service.require_role(
                 project, uid, "lead", _is_admin(interaction), caller_guild_id=str(guild.id)
             )
@@ -1250,6 +1302,9 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         try:
             project = await service.get_project(project_id, str(guild.id))
+            if str(project.guild_id) != str(guild.id):
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
             await service.require_role(
                 project, uid, "lead", _is_admin(interaction), caller_guild_id=str(guild.id)
             )
@@ -1294,9 +1349,15 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         await ensure_user(uid, lang)
 
         try:
-            await service.get_project(project_id, str(interaction.guild.id))
+            project = await service.get_project(project_id, str(interaction.guild.id))
+            await service.require_role(
+                project, uid, "viewer", _is_admin(interaction), caller_guild_id=str(interaction.guild.id)
+            )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         from time_tracking import service as tt_service

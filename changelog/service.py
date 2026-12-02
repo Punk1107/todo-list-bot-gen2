@@ -323,6 +323,8 @@ async def set_release_channel(
     from collaboration import service as collab_service
 
     proj = await collab_service.get_project(project_id, guild_id)
+    if str(proj.guild_id) != str(guild_id):
+        raise ChangelogError("proj_no_permission")
     try:
         await collab_service.require_role(
             proj, actor_id, "lead", is_guild_admin=is_guild_admin, caller_guild_id=guild_id

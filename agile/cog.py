@@ -703,7 +703,14 @@ class AgileCog(commands.Cog, name="Agile"):
             task_id, uid, guild_id=str(interaction.guild.id), title=task_title
         )
         embed = build_poker_embed(session, lang)
-        view = PlanningPokerView(task_id, uid, lang)
+        view = PlanningPokerView(
+            task_id,
+            uid,
+            lang,
+            session=session,
+            project_id=row.get("project_id"),
+            project_guild_id=str(row.get("guild_id") or "") or str(interaction.guild.id),
+        )
         await interaction.followup.send(embed=embed, view=view)
 
     # ─────────────────────────────────────────────────────────────────────────

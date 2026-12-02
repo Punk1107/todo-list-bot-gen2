@@ -105,7 +105,7 @@ async def stop_vacation(user_id: str) -> bool:
     res = await db.execute(
         """
         UPDATE users
-        SET vacation_until = NULL, vacation_reason = NULL
+        SET vacation_start = NULL, vacation_until = NULL, vacation_reason = NULL
         WHERE user_id = $1 AND vacation_until IS NOT NULL
         """,
         uid,

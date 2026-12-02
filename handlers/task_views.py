@@ -1242,14 +1242,6 @@ class TaskActionView(ui.View):
         await interaction.response.defer(ephemeral=True)
         lang = await get_user_lang(interaction.user.id)
         actor_id = str(interaction.user.id)
-        is_role_authorized = False
-        if not self._check_owner(interaction):
-            from assignments import service as assign_service
-            actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
-            if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
-                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
-                return
-            is_role_authorized = bool(actor_roles)
         row = await db.afetchone(
             "SELECT task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
             (self.task_id,),
@@ -1257,6 +1249,22 @@ class TaskActionView(ui.View):
         if not row:
             await interaction.followup.send(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
             return
+        is_role_authorized = False
+        if not self._check_owner(interaction):
+            task_gid = row.get("guild_id")
+            if task_gid is not None and (not interaction.guild_id or str(interaction.guild_id) != str(task_gid)):
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+            from assignments import service as assign_service
+            if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, []):
+                actor_roles = [
+                    r.id for r in getattr(interaction.user, "roles", [])
+                    if not (callable(getattr(r, "is_default", None)) and r.is_default())
+                ]
+                if not actor_roles or not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                    return
+                is_role_authorized = True
         if row.get("is_deleted"):
             await interaction.followup.send(t("task_already_in_trash", lang, task_id=self.task_id), ephemeral=True)
             return
@@ -2292,14 +2300,6 @@ class _QuickActionButtons(ui.View):
     async def quick_done(self, interaction: discord.Interaction, button: ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         actor_id = str(interaction.user.id)
-        is_role_authorized = False
-        if actor_id != self.uid:
-            from assignments import service as assign_service
-            actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
-            if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
-                await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
-                return
-            is_role_authorized = bool(actor_roles)
         r = await db.afetchone(
             "SELECT task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
             (self.task_id,),
@@ -2309,6 +2309,22 @@ class _QuickActionButtons(ui.View):
                 t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True
             )
             return
+        is_role_authorized = False
+        if actor_id != self.uid:
+            task_gid = r.get("guild_id")
+            if task_gid is not None and (not interaction.guild_id or str(interaction.guild_id) != str(task_gid)):
+                await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                return
+            from assignments import service as assign_service
+            if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, []):
+                actor_roles = [
+                    role.id for role in getattr(interaction.user, "roles", [])
+                    if not (callable(getattr(role, "is_default", None)) and role.is_default())
+                ]
+                if not actor_roles or not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+                is_role_authorized = True
         if r.get("is_deleted"):
             await interaction.followup.send(
                 t("task_already_in_trash", self.lang, task_id=self.task_id), ephemeral=True

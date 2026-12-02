@@ -37,10 +37,10 @@ def _comments_embed(
             inline=False,
         )
     else:
-        for comment in comments:
+        for idx, comment in enumerate(comments, start=1):
             content = comment["content"]
-            if len(content) > 900:
-                content = content[:897] + "..."
+            if len(content) > 850:
+                content = content[:847] + "..."
             created_at = comment["created_at"]
             if isinstance(created_at, datetime):
                 if created_at.tzinfo is None:
@@ -48,9 +48,10 @@ def _comments_embed(
                 timestamp = discord.utils.format_dt(created_at, style="R")
             else:
                 timestamp = str(created_at)
+            cid = comment.get("comment_id", idx) if hasattr(comment, "get") else idx
             embed.add_field(
-                name=f"<@{comment['user_id']}> · {timestamp}",
-                value=content,
+                name=f"💬 Comment #{cid}",
+                value=f"<@{comment['user_id']}> · {timestamp}\n{content}"[:1024],
                 inline=False,
             )
     embed.set_footer(text=t("comments_page", lang, page=page + 1, total=total_pages))

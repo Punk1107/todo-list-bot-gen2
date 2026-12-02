@@ -298,16 +298,55 @@ def build_retro_embed(
 class PlanningPokerView(ui.View):
     """Interactive planning poker voting action row."""
 
-    def __init__(self, task_id: int, host_id: str, lang: str = "th") -> None:
+    def __init__(
+        self,
+        task_id: int,
+        host_id: str,
+        lang: str = "th",
+        *,
+        session: Optional[PokerSession] = None,
+        project_id: Optional[int] = None,
+        project_guild_id: Optional[str] = None,
+    ) -> None:
         super().__init__(timeout=600)
         self.task_id = task_id
         self.host_id = host_id
         self.lang = lang
+        self._session = session
+        self.project_id = project_id
+        self.project_guild_id = project_guild_id
 
     async def on_timeout(self) -> None:
-        service.close_poker_session(self.task_id)
+        current = service.get_poker_session(self.task_id)
+        if self._session is None or current is self._session:
+            service.close_poker_session(self.task_id)
+
+    def _is_host_or_home_admin(self, interaction: discord.Interaction) -> bool:
+        uid = str(interaction.user.id)
+        if uid == self.host_id:
+            return True
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        if not is_admin:
+            return False
+        if self.project_guild_id:
+            caller_gid = str(interaction.guild.id) if interaction.guild else ""
+            return caller_gid == str(self.project_guild_id)
+        return True
+
+    async def _can_vote(self, interaction: discord.Interaction) -> bool:
+        if self._is_host_or_home_admin(interaction):
+            return True
+        if self.project_id is None:
+            return True
+        uid = str(interaction.user.id)
+        from collaboration import service as collab_service
+        role = await collab_service.get_member_role(int(self.project_id), uid)
+        return role is not None
 
     async def _handle_vote(self, interaction: discord.Interaction, points: int) -> None:
+        if not await self._can_vote(interaction):
+            await interaction.response.send_message(t("proj_no_permission", self.lang), ephemeral=True)
+            return
         uid = str(interaction.user.id)
         ok = service.cast_poker_vote(self.task_id, uid, points)
         if not ok:
@@ -358,9 +397,8 @@ class PlanningPokerView(ui.View):
 
     @ui.button(label="🃏 Reveal Cards", style=discord.ButtonStyle.primary, row=2)
     async def btn_reveal(self, interaction: discord.Interaction, button: ui.Button) -> None:
-        uid = str(interaction.user.id)
-        if uid != self.host_id and not (isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator):
-            await interaction.response.send_message("❌ Only the poker host or a server admin can reveal the cards.", ephemeral=True)
+        if not self._is_host_or_home_admin(interaction):
+            await interaction.response.send_message("❌ Only the poker host or a home-server admin can reveal the cards.", ephemeral=True)
             return
 
         session = service.reveal_poker(self.task_id)
@@ -380,9 +418,8 @@ class PlanningPokerView(ui.View):
 
     @ui.button(label="💾 Save Points", style=discord.ButtonStyle.success, row=2, disabled=True)
     async def btn_save(self, interaction: discord.Interaction, button: ui.Button) -> None:
-        uid = str(interaction.user.id)
-        if uid != self.host_id and not (isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator):
-            await interaction.response.send_message("❌ Only the poker host or a server admin can save points.", ephemeral=True)
+        if not self._is_host_or_home_admin(interaction):
+            await interaction.response.send_message("❌ Only the poker host or a home-server admin can save points.", ephemeral=True)
             return
 
         session = service.get_poker_session(self.task_id)

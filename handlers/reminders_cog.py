@@ -528,6 +528,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                            WHERE status IN ('Pending', 'In_Progress')
                              AND is_deleted = FALSE
                              AND (recurring IS NOT NULL OR recurrence_rule IS NOT NULL)
+                             AND NULLIF(TRIM(deadline), '') IS NOT NULL
                              AND deadline < $1
                            ORDER BY deadline ASC
                            LIMIT 100
@@ -709,6 +710,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
             )
 
             due_items: list[tuple[str, str, str, datetime, str, discord.abc.Messageable]] = []
+            dead_digest_updates: list[tuple[str, tuple]] = []
             for user in users:
                 uid        = str(user["user_id"])
                 tz_name    = user["timezone"] or "Asia/Bangkok"
@@ -736,16 +738,22 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
                 channel = self.bot.get_channel(user["channel_id"])
                 if not channel:
+                    # Advance last_digest_date so dead channels don't head-of-line block LIMIT 500
+                    self._digest_sent_today.add(sent_key)
+                    dead_digest_updates.append((
+                        "UPDATE users SET last_digest_date=$1 WHERE user_id=$2",
+                        (today_local_str, uid),
+                    ))
                     continue
 
                 lang = user["lang"] or "th"
                 due_items.append((uid, lang, tz_name, local_now, today_local_str, channel))
 
-            if not due_items:
+            if not due_items and not dead_digest_updates:
                 return
 
             sem = asyncio.Semaphore(5)
-            digest_updates: list[tuple[str, tuple]] = []
+            digest_updates: list[tuple[str, tuple]] = list(dead_digest_updates)
 
             async def _send_one_digest(
                 uid: str,
@@ -770,13 +778,20 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         ))
                         log.info("Daily digest sent: uid=%s tz=%s local=%s",
                                  uid, tz_name, local_now.strftime("%H:%M"))
-                    except discord.Forbidden:
-                        log.warning("Digest: no send permission in channel %s for user %s",
+                    except (discord.Forbidden, discord.NotFound):
+                        # Advance last_digest_date to avoid repeatedly hitting dead/forbidden channels
+                        self._digest_sent_today.add((uid, today_local_str))
+                        digest_updates.append((
+                            "UPDATE users SET last_digest_date=$1 WHERE user_id=$2",
+                            (today_local_str, uid),
+                        ))
+                        log.warning("Digest: no send permission or missing channel %s for user %s",
                                     getattr(channel, "id", "?"), uid)
                     except Exception as exc:
                         log.error("Daily digest error uid=%s: %s", uid, exc)
 
-            await asyncio.gather(*(_send_one_digest(*item) for item in due_items), return_exceptions=True)
+            if due_items:
+                await asyncio.gather(*(_send_one_digest(*item) for item in due_items), return_exceptions=True)
             if digest_updates:
                 try:
                     await db.aexecute_batch(digest_updates)
@@ -808,15 +823,25 @@ class RemindersCog(commands.Cog, name="Reminders"):
             # when UTC weekday is Saturday (5), Sunday (6), or Monday (0).
             # On Tue-Fri UTC, skip scanning the database entirely to save thousands of queries/week.
             now_utc = datetime.now(UTC)
-            if now_utc.weekday() not in (5, 6, 0):
+            if now_utc.weekday() not in (5, 6, 0) or now_utc.minute not in (0, 15, 30, 45):
                 return
 
-            # Pre-filter IANA timezones where it is currently Sunday 20:00 (use full all_timezones)
+            # Pre-filter IANA timezones where it is currently Sunday 20:00 (cached TzInfo objects)
+            tz_cache = getattr(self, "_all_pytz_cache", None)
+            if tz_cache is None:
+                tz_cache = []
+                for tz_name in pytz.all_timezones:
+                    try:
+                        tz_cache.append((tz_name, pytz.timezone(tz_name)))
+                    except Exception:
+                        continue
+                self._all_pytz_cache = tz_cache
+
             matching_tzs: list[str] = []
             matching_weeks: set[str] = set()
-            for tz_candidate in pytz.all_timezones:
+            for tz_candidate, tz_obj in tz_cache:
                 try:
-                    l_now = now_utc.astimezone(pytz.timezone(tz_candidate))
+                    l_now = now_utc.astimezone(tz_obj)
                     if l_now.weekday() == 6 and l_now.hour == 20 and l_now.minute == 0:
                         matching_tzs.append(tz_candidate)
                         matching_weeks.add((l_now - timedelta(days=l_now.weekday())).strftime("%Y-W%W"))

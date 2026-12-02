@@ -66,8 +66,8 @@ class GamificationCog(commands.Cog, name="Gamification"):
             viz_service.get_user_365_day_completions(user_id),
         )
         streak_days = summary.get("streak_days", 0)
-        from datetime import date as _date, timedelta as _td
-        today_utc = _date.today()
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        today_utc = _dt.now(_tz.utc).date()
         activity_7d = [int(counts.get((today_utc - _td(days=d)).isoformat(), 0)) for d in range(6, -1, -1)]
         sparkline = render_block_sparkline(activity_7d) or "       "
         buf = await asyncio.to_thread(

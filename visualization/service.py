@@ -158,7 +158,7 @@ async def get_sprint_cfd_data(sprint_id: int) -> Optional[dict[str, Any]]:
         return None
 
     tasks = await db.fetchall(
-        "SELECT task_id, status, created_at, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled'",
+        "SELECT task_id, status, created_at, updated_at FROM tasks WHERE sprint_id = $1 AND is_deleted = FALSE AND status != 'Cancelled' LIMIT 1000",
         int(sprint_id),
     )
 
