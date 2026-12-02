@@ -123,6 +123,7 @@ class ProjectSelectDropdown(ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         proj_id_str = self.values[0]
         if proj_id_str == "0":
+            await interaction.response.defer()
             return
         proj_id = int(proj_id_str)
         guild_id = str(interaction.guild_id) if interaction.guild_id else ""
@@ -551,7 +552,8 @@ class AddProjectTaskModal(ui.Modal):
             color=0x57F287,
         )
         embed.set_footer(text=f"{self.project.emoji} {self.project.name}")
-        view = ProjectDashboardView(self.project.project_id, self.project.guild_id, lang, interaction.user)
+        caller_gid = str(interaction.guild.id) if interaction.guild else self.project.guild_id
+        view = ProjectDashboardView(self.project.project_id, caller_gid, lang, interaction.user)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=bool(self.is_private))
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
@@ -1565,7 +1567,7 @@ class TaskDiscussionView(ui.View):
                     member_ids = {m.user_id for m in all_members if m.role == "lead"}
                     if task.owner_id:
                         member_ids.add(str(task.owner_id))
-                    for aid in (getattr(task, "assignee_ids", None) or []):
+                    for aid in (getattr(task, "assignees", None) or []):
                         member_ids.add(str(aid))
                 else:
                     member_ids = {member.user_id for member in all_members}

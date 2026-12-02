@@ -419,10 +419,9 @@ async def on_interaction(interaction: discord.Interaction) -> None:
     while len(_last_active_cache) > _LAST_ACTIVE_MAX_SIZE:
         _last_active_cache.popitem(last=False)
 
-    # Ensure user row exists and update last_active in a single atomic UPSERT
+    # Update last_active for existing users only (never resurrect GDPR-deleted users or bypass locale auto-detect)
     db.bulk_writer.enqueue(
-        "INSERT INTO users (user_id, last_active) VALUES ($1, NOW()) "
-        "ON CONFLICT (user_id) DO UPDATE SET last_active=NOW()",
+        "UPDATE users SET last_active=NOW() WHERE user_id=$1",
         (uid,),
     )
 

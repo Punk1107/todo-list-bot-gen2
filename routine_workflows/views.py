@@ -241,7 +241,8 @@ class DoDForceConfirmView(ui.View):
             return
 
         guard_row = await db.afetchone(
-            """SELECT project_id, guild_id, COALESCE(assignment_mode, 'first_wins') AS assignment_mode
+            """SELECT project_id, guild_id, owner_id, COALESCE(is_private, FALSE) AS is_private,
+                      COALESCE(assignment_mode, 'first_wins') AS assignment_mode
                FROM tasks WHERE task_id=$1 AND is_deleted=FALSE""",
             (self.task_id,),
         )
@@ -278,14 +279,32 @@ class DoDForceConfirmView(ui.View):
         if completed is None and guard_row is not None and guard_row.get("project_id") is not None:
             from collaboration import service as collab_service
             proj_id = int(guard_row["project_id"])
-            caller_gid = str(interaction.guild_id) if interaction.guild_id else str(guard_row.get("guild_id") or "")
+            task_gid = str(guard_row.get("guild_id") or "")
+            caller_gid = str(interaction.guild_id) if interaction.guild_id else task_gid
             is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
-            if caller_gid and await collab_service.check_project_permission(
-                proj_id, self.user_id, "can_complete_tasks",
-                is_guild_admin=is_admin, caller_guild_id=caller_gid,
-            ):
+            can_force = False
+            if caller_gid:
+                if guard_row.get("is_private"):
+                    try:
+                        proj = await collab_service.get_project(proj_id, caller_gid)
+                        role = await collab_service.get_member_role(proj_id, self.user_id)
+                        is_home_admin = is_admin and str(proj.guild_id) == caller_gid
+                        can_force = (
+                            str(guard_row.get("owner_id") or "") == self.user_id
+                            or proj.owner_id == self.user_id
+                            or role == "lead"
+                            or is_home_admin
+                        )
+                    except collab_service.ProjectNotFound:
+                        can_force = False
+                else:
+                    can_force = await collab_service.check_project_permission(
+                        proj_id, self.user_id, "can_complete_tasks",
+                        is_guild_admin=is_admin, caller_guild_id=caller_gid,
+                    )
+            if can_force and task_gid:
                 completed = await gamification_service.complete_shared_task(
-                    self.task_id, proj_id, caller_gid, self.user_id
+                    self.task_id, proj_id, task_gid, self.user_id
                 )
         if completed is None:
             await interaction.followup.send(t("task_already_done", self.lang), ephemeral=True)

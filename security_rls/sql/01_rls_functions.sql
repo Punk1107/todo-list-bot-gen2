@@ -123,6 +123,11 @@ BEGIN
         FROM task_assignments
         WHERE task_id = p_task_id
           AND user_id = p_user_id
+    ) OR EXISTS (
+        SELECT 1
+        FROM task_assignees
+        WHERE task_id = p_task_id
+          AND user_id = p_user_id
     );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
@@ -170,3 +175,24 @@ BEGIN
     RETURN v_project_id;
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+
+-- Restrict SECURITY DEFINER helpers from anonymous PostgREST RPC enumeration
+REVOKE EXECUTE ON FUNCTION is_project_member(INTEGER, TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION get_project_role(INTEGER, TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION can_manage_project_tasks(INTEGER, TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION is_task_assigned(INTEGER, TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION get_project_owner(INTEGER) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION get_task_owner(INTEGER) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION get_task_project_id(INTEGER) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE EXECUTE ON FUNCTION is_project_member(INTEGER, TEXT) FROM anon;
+        REVOKE EXECUTE ON FUNCTION get_project_role(INTEGER, TEXT) FROM anon;
+        REVOKE EXECUTE ON FUNCTION can_manage_project_tasks(INTEGER, TEXT) FROM anon;
+        REVOKE EXECUTE ON FUNCTION is_task_assigned(INTEGER, TEXT) FROM anon;
+        REVOKE EXECUTE ON FUNCTION get_project_owner(INTEGER) FROM anon;
+        REVOKE EXECUTE ON FUNCTION get_task_owner(INTEGER) FROM anon;
+        REVOKE EXECUTE ON FUNCTION get_task_project_id(INTEGER) FROM anon;
+    END IF;
+END $$;

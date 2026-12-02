@@ -55,7 +55,10 @@ async def scoped_user_context(
     tx_state = is_in_tx_fn() if is_sync_callable else None
     in_tx = tx_state is True
     if tx_state is False:
-        log.warning("scoped_user_context called outside an active transaction; SET LOCAL will not persist")
+        raise RuntimeError(
+            "scoped_user_context must be entered inside an active database transaction "
+            "(SET LOCAL is discarded immediately in autocommit mode)."
+        )
 
     token = _current_user_var.set(user_id)
     try:

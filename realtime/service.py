@@ -99,15 +99,6 @@ async def stop_realtime() -> None:
             log.warning("Realtime client stop error: %s", exc)
         _client = None
 
-    if _dispatcher is not None:
-        bg_tasks = list(getattr(_dispatcher, "_bg_tasks", ()))
-        for bt in bg_tasks:
-            if not bt.done():
-                bt.cancel()
-        if bg_tasks:
-            await asyncio.gather(*bg_tasks, return_exceptions=True)
-        _dispatcher = None
-
     if _task is not None:
         task_ref = _task
         _task = None
@@ -118,6 +109,15 @@ async def stop_realtime() -> None:
             except (asyncio.CancelledError, Exception) as exc:
                 if not isinstance(exc, asyncio.CancelledError):
                     log.warning("Realtime task shutdown error: %s", exc)
+
+    if _dispatcher is not None:
+        bg_tasks = list(getattr(_dispatcher, "_bg_tasks", ()))
+        for bt in bg_tasks:
+            if not bt.done():
+                bt.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        _dispatcher = None
 
     try:
         from realtime.dashboard_tracker import dashboard_tracker

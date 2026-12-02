@@ -141,13 +141,15 @@ class TestRLSClient:
 
         # Without project_id
         await client.fetch_accessible_tasks("alice")
-        conn.fetch.assert_called_with("SELECT * FROM tasks ORDER BY task_id DESC")
+        sql_no_proj, *args_no_proj = conn.fetch.call_args.args
+        assert "FROM tasks WHERE is_deleted = FALSE ORDER BY task_id DESC LIMIT $1" in sql_no_proj
+        assert args_no_proj == [500]
 
         # With project_id
         await client.fetch_accessible_tasks("alice", project_id=10)
-        conn.fetch.assert_called_with(
-            "SELECT * FROM tasks WHERE project_id = $1 ORDER BY task_id DESC", 10
-        )
+        sql_proj, *args_proj = conn.fetch.call_args.args
+        assert "FROM tasks WHERE project_id = $1 AND is_deleted = FALSE ORDER BY task_id DESC LIMIT $2" in sql_proj
+        assert args_proj == [10, 500]
 
     @pytest.mark.asyncio
     async def test_execute_as_user(self, mock_db):

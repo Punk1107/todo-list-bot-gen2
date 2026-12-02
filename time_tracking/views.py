@@ -161,7 +161,7 @@ def build_timer_embed(
     )
     embed.add_field(
         name="📋 Task",
-        value=f"**#{timer.task_id}**: {timer.task_title or 'Untitled Task'}",
+        value=f"**#{timer.task_id}**: {timer.task_title or 'Untitled Task'}"[:1024],
         inline=False,
     )
     embed.add_field(
@@ -223,7 +223,7 @@ def build_estimation_analytics_embed(
     color = 0x2ECC71 if mean_acc >= 80.0 else (0xF1C40F if mean_acc >= 60.0 else 0xE74C3C)
 
     embed = discord.Embed(
-        title=f"🎯 {t('stats_estimation_title', lang)} — {scope_title}",
+        title=f"🎯 {t('stats_estimation_title', lang)} — {scope_title}"[:256],
         color=color,
     )
     embed.add_field(
@@ -332,7 +332,7 @@ def build_budget_embed(
         color = 0x2ECC71  # Green
 
     embed = discord.Embed(
-        title=f"💰 {t('proj_budget_title', lang)}: {metric.project_name} (#{metric.project_id})",
+        title=f"💰 {t('proj_budget_title', lang)}: {metric.project_name} (#{metric.project_id})"[:256],
         color=color,
     )
 

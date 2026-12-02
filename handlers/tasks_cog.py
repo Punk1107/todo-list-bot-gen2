@@ -349,11 +349,12 @@ class TasksCog(commands.Cog, name="Tasks"):
     @app_commands.command(name="list", description="📋 ดูรายการ Task / View your tasks")
     @rate_limit_check("command")
     async def list_tasks(self, interaction: discord.Interaction) -> None:
+        is_guild = interaction.guild is not None
+        await interaction.response.defer(ephemeral=is_guild)
         uid     = str(interaction.user.id)
         lang    = await get_user_lang(uid)
         tz_name = await get_user_timezone(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer()
 
         view = TaskListView(
             uid,
@@ -370,7 +371,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         now_iso = datetime.now(timezone.utc).isoformat()
         stats_row = await db.afetchone(
             """SELECT COUNT(*) AS total_count,
-                      COUNT(*) FILTER (WHERE status='Pending' AND deadline < $2) AS overdue_count
+                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
                FROM tasks
                WHERE (
                    owner_id=$1
@@ -390,7 +391,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         )
         view._update_nav_buttons(page, tot)
         view._update_quickaction(tasks)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=is_guild)
         # Store message so on_timeout can edit it with disabled buttons
         try:
             view._message = await interaction.original_response()
@@ -404,13 +405,14 @@ class TasksCog(commands.Cog, name="Tasks"):
     @app_commands.command(name="today", description="📅 ดู Task วันนี้ / Tasks due today")
     @rate_limit_check("command")
     async def today(self, interaction: discord.Interaction) -> None:
+        is_guild = interaction.guild is not None
+        await interaction.response.defer(ephemeral=is_guild)
         uid     = str(interaction.user.id)
         lang    = await get_user_lang(uid)
         tz_name = await get_user_timezone(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer()
         embed, view = await _build_today_embed_and_view(uid, lang, tz_name)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=is_guild)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /overdue
@@ -419,13 +421,14 @@ class TasksCog(commands.Cog, name="Tasks"):
     @app_commands.command(name="overdue", description="🚨 Task เกินกำหนด / Overdue tasks")
     @rate_limit_check("command")
     async def overdue(self, interaction: discord.Interaction) -> None:
+        is_guild = interaction.guild is not None
+        await interaction.response.defer(ephemeral=is_guild)
         uid     = str(interaction.user.id)
         lang    = await get_user_lang(uid)
         tz_name = await get_user_timezone(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer()
         embed, view = await _build_overdue_embed_and_view(uid, lang, tz_name)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=is_guild)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /task — detail view by ID
@@ -473,6 +476,7 @@ class TasksCog(commands.Cog, name="Tasks"):
             categories=list(categories),
             current_cat_id=row["category_id"],
             current_priority=row["priority"] if "priority" in row.keys() else 0,
+            timeout=900.0,
         )
         await interaction.followup.send(embed=embed, view=view)
 
@@ -1143,8 +1147,13 @@ class TaskStatsView(discord.ui.View):
         self.btn_speed.label    = t("btn_speed_tab", lang)
         self.btn_refresh.label  = t("btn_stats_refresh", lang)
 
-    @discord.ui.button(label="📊 Overview", style=discord.ButtonStyle.primary,
-                       custom_id="stats_overview")
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self._owner_id is not None and str(interaction.user.id) != self._owner_id:
+            await interaction.response.send_message(t("permission_denied", self._lang), ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="📊 Overview", style=discord.ButtonStyle.primary)
     async def btn_overview(self, interaction: discord.Interaction,
                            button: discord.ui.Button) -> None:
         button.label = t("btn_overview_tab", self._lang)
@@ -1156,8 +1165,7 @@ class TaskStatsView(discord.ui.View):
         await interaction.response.edit_message(embed=embed, view=self)
 
     @discord.ui.button(label="⏱️ Speed & Timeliness",
-                       style=discord.ButtonStyle.secondary,
-                       custom_id="stats_speed")
+                       style=discord.ButtonStyle.secondary)
     async def btn_speed(self, interaction: discord.Interaction,
                         button: discord.ui.Button) -> None:
         button.label = t("btn_speed_tab", self._lang)
@@ -1168,8 +1176,7 @@ class TaskStatsView(discord.ui.View):
         )
         await interaction.response.edit_message(embed=embed, view=self)
 
-    @discord.ui.button(label="🔄 Refresh", style=discord.ButtonStyle.secondary,
-                       custom_id="stats_refresh")
+    @discord.ui.button(label="🔄 Refresh", style=discord.ButtonStyle.secondary)
     async def btn_refresh(self, interaction: discord.Interaction,
                           button: discord.ui.Button) -> None:
         uid = str(interaction.user.id)

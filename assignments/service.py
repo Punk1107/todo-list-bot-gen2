@@ -47,20 +47,25 @@ async def _require_manage_permission(
     guild_id: Optional[str] = None,
     is_guild_admin: bool = False,
 ) -> None:
-    if str(task_row.get("owner_id")) == str(actor_id):
-        return
     is_private = bool(task_row.get("is_private"))
     proj_id = task_row.get("project_id")
-    if proj_id and guild_id:
+    if proj_id is not None:
+        if not guild_id:
+            raise AssignmentPermissionError("Project task assignments must be managed from an authorized server.")
         from collaboration import service as collab_service
         try:
             project = await collab_service.get_project(int(proj_id), str(guild_id))
         except collab_service.ProjectNotFound:
             raise AssignmentPermissionError("You do not have permission to manage assignees for this task.")
+        is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
         if is_private:
-            is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
             actor_role = await collab_service.get_member_role(int(proj_id), str(actor_id))
-            if project.owner_id == str(actor_id) or actor_role == "lead" or is_home_admin:
+            if (
+                project.owner_id == str(actor_id)
+                or actor_role == "lead"
+                or is_home_admin
+                or (str(task_row.get("owner_id")) == str(actor_id) and actor_role in ("member", "lead"))
+            ):
                 return
             raise AssignmentPermissionError("You do not have permission to manage assignees for this private task.")
         if (
@@ -74,9 +79,12 @@ async def _require_manage_permission(
             )
         ):
             return
-    elif (
-        proj_id is None
-        and not is_private
+        raise AssignmentPermissionError("You do not have permission to manage assignees for this task.")
+
+    if str(task_row.get("owner_id")) == str(actor_id):
+        return
+    if (
+        not is_private
         and is_guild_admin
         and guild_id
         and str(task_row.get("guild_id") or "") == str(guild_id)

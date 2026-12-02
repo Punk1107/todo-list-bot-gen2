@@ -790,12 +790,56 @@ async def convert_action_items_to_tasks(
     project_id: int,
     user_id: str,
 ) -> int:
-    """Convert top-voted Action Items from retrospective to backlog tasks."""
+    """Atomically claim unconverted Action Items from retrospective and convert them to backlog tasks."""
+    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
+        async with db._pool.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                claimed = await conn.fetch(
+                    """
+                    UPDATE sprint_retros
+                    SET converted_at = NOW()
+                    WHERE retro_id IN (
+                        SELECT retro_id FROM sprint_retros
+                        WHERE sprint_id = $1
+                          AND column_type = 'action'
+                          AND converted_at IS NULL
+                        ORDER BY votes DESC, retro_id ASC
+                        LIMIT 50
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING content
+                    """,
+                    sprint_id,
+                )
+                if not claimed:
+                    return 0
+                proj_row = await conn.fetchrow(
+                    "SELECT guild_id FROM projects WHERE project_id = $1",
+                    project_id,
+                )
+                guild_id = str(proj_row["guild_id"]) if proj_row and proj_row.get("guild_id") else None
+                insert_params = [
+                    (str(r["content"])[:200], project_id, guild_id, str(user_id))
+                    for r in claimed
+                ]
+                await conn.executemany(
+                    """
+                    INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
+                    VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
+                    """,
+                    insert_params,
+                )
+        count = len(insert_params)
+        db.invalidate_stats(str(user_id))
+        db.query_cache.invalidate_tables(["tasks", "sprint_retros"])
+        return count
+
     rows = await db.afetchall(
         """
         SELECT content FROM sprint_retros
-        WHERE sprint_id = $1 AND column_type = 'action'
+        WHERE sprint_id = $1 AND column_type = 'action' AND converted_at IS NULL
         ORDER BY votes DESC, retro_id ASC
+        LIMIT 50
         """,
         (sprint_id,),
     )
@@ -812,29 +856,17 @@ async def convert_action_items_to_tasks(
         (str(r["content"])[:200], project_id, guild_id, str(user_id))
         for r in rows
     ]
-    if getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
-        async with db._pool.acquire(timeout=10.0) as conn:
-            async with conn.transaction():
-                await conn.executemany(
-                    """
-                    INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
-                    VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
-                    """,
-                    insert_params,
-                )
-        count = len(insert_params)
-    else:
-        count = 0
-        for params in insert_params:
-            await db.aexecute(
-                """
-                INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
-                VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
-                """,
-                params,
-            )
-            count += 1
+    count = 0
+    for params in insert_params:
+        await db.aexecute(
+            """
+            INSERT INTO tasks (task, project_id, guild_id, owner_id, status, priority, is_deleted, created_at)
+            VALUES ($1, $2, $3, $4, 'Pending', 2, FALSE, NOW())
+            """,
+            params,
+        )
+        count += 1
     db.invalidate_stats(str(user_id))
-    db.query_cache.invalidate_table("tasks")
+    db.query_cache.invalidate_tables(["tasks", "sprint_retros"])
     return count
 

@@ -167,6 +167,15 @@ class AlertDispatcher:
         Enqueue an error alert embed for the specific guild's admin channel.
         Rate-limited: same error type per guild skipped within self._rate_limit_sec.
         """
+        if guild_id and guild_id != "DM" and guild_id != "-":
+            try:
+                from core.database import db
+                mon_enabled = await db.get_guild_setting(guild_id, "monitoring_enabled")
+                if isinstance(mon_enabled, str) and mon_enabled.strip().lower() == "false":
+                    return
+            except Exception:
+                pass
+
         target_ch_id = await self.get_channel_for_guild(guild_id)
         if not target_ch_id:
             return
@@ -192,8 +201,14 @@ class AlertDispatcher:
 
         self._last_alert[rate_key] = now
         self._last_alert.move_to_end(rate_key)
-        embed = self._build_error_embed(error, level=level, command=command,
-                                        user_id=user_id, guild_id=guild_id)
+        is_operator_channel = (
+            self._default_channel_id is not None and target_ch_id == self._default_channel_id
+        )
+        embed = self._build_error_embed(
+            error, level=level, command=command,
+            user_id=user_id, guild_id=guild_id,
+            include_traceback=is_operator_channel,
+        )
         await self._enqueue(target_ch_id, embed)
 
 
@@ -278,6 +293,7 @@ class AlertDispatcher:
         command: str,
         user_id: str,
         guild_id: str,
+        include_traceback: bool = True,
     ) -> discord.Embed:
         import traceback
 
@@ -288,21 +304,26 @@ class AlertDispatcher:
         }
         title, color = level_meta.get(level, ("⚠️ Bot Alert", 0xF39C12))
 
-        tb = "".join(traceback.format_exception(type(error), error, error.__traceback__))
-        # Truncate to fit Discord's 1024 char field limit
-        if len(tb) > 900:
-            tb = "...\n" + tb[-900:]
+        if include_traceback:
+            tb = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+            if len(tb) > 900:
+                tb = "...\n" + tb[-900:]
+            desc = f"**`{type(error).__name__}`**: {str(error)[:300]}"
+        else:
+            tb = ""
+            desc = f"**`{type(error).__name__}`** occurred while executing `{command}`."
 
         embed = discord.Embed(
             title=title,
-            description=f"**`{type(error).__name__}`**: {str(error)[:300]}",
+            description=desc,
             color=color,
             timestamp=discord.utils.utcnow(),
         )
         embed.add_field(name="📌 Command", value=f"`{command}`", inline=True)
         embed.add_field(name="👤 User ID", value=f"`{user_id}`", inline=True)
         embed.add_field(name="🏠 Guild ID", value=f"`{guild_id}`", inline=True)
-        embed.add_field(name="🔍 Traceback", value=f"```py\n{tb}\n```", inline=False)
+        if include_traceback and tb:
+            embed.add_field(name="🔍 Traceback", value=f"```py\n{tb}\n```", inline=False)
         embed.set_footer(text="monitoring/alert_dispatcher.py")
         return embed
 

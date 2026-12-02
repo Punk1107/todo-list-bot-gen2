@@ -178,11 +178,6 @@ class PhoenixWSClient:
             ) as ws:
                 self._ws = ws
                 self._connected = True
-                self._connect_attempts = 0
-                if self._has_connected_once:
-                    self._reconnects += 1
-                else:
-                    self._has_connected_once = True
                 log.info("Realtime WS connected to %s", self._url)
 
                 # Join all-tables channel ("realtime:*") and specific table channels
@@ -301,7 +296,15 @@ class PhoenixWSClient:
         if event == "phx_reply":
             payload = data.get("payload") or {}
             status = payload.get("status", "") if isinstance(payload, dict) else ""
-            if status != "ok":
+            if status == "ok":
+                if data.get("topic") != "phoenix":
+                    # Reset backoff only after a real channel join succeeds (prevents reconnect storms)
+                    self._connect_attempts = 0
+                    if self._has_connected_once:
+                        self._reconnects += 1
+                    else:
+                        self._has_connected_once = True
+            else:
                 log.warning("Realtime channel join/reply failed (%s) — closing WS to reconnect", payload)
                 if self._ws and not self._ws.closed:
                     try:

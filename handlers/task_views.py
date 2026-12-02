@@ -2437,7 +2437,7 @@ class _QuickActionButtons(ui.View):
         if actor_id != self.uid:
             await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
             return
-        r = await db.afetchone("SELECT owner_id, deadline, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,))
+        r = await db.afetchone("SELECT owner_id, status, deadline, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,))
         if not r:
             await interaction.followup.send(t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True)
             return
@@ -2449,9 +2449,15 @@ class _QuickActionButtons(ui.View):
         if r.get("owner_id") is not None and str(r["owner_id"]) != actor_id:
             await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
             return
+        if r.get("status") == "Completed":
+            await interaction.followup.send(t("task_already_done", self.lang), ephemeral=True)
+            return
+        if r.get("status") == "Cancelled":
+            await interaction.followup.send(t("task_already_cancelled", self.lang), ephemeral=True)
+            return
         new_dl = calculate_defensive_snooze(r["deadline"])
         await db.aexecute(
-            "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE",
+            "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE",
             (new_dl, self.task_id, actor_id),
         )
         await db.alog_action(self.uid, "task_snoozed", str(self.task_id))
@@ -2552,11 +2558,11 @@ async def _build_today_embed_and_view(uid: str, lang: str, tz_name: str):
 
     tasks, overdue_row = await asyncio.gather(
         db.afetchall(
-            "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC LIMIT 100",
+            "SELECT * FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC LIMIT 100",
             (uid, start, end),
         ),
         db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline < $2",
+            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2",
             (uid, now_utc.isoformat()),
         ),
     )

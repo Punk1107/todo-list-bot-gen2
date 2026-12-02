@@ -83,6 +83,10 @@ CREATE POLICY tasks_group_insert ON tasks
     WITH CHECK (
         project_id IS NOT NULL
         AND can_manage_project_tasks(project_id, current_app_user())
+        AND (
+            owner_id = current_app_user()
+            OR get_project_role(project_id, current_app_user()) = 'lead'
+        )
     );
 
 DROP POLICY IF EXISTS tasks_group_update ON tasks;
