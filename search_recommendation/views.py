@@ -336,13 +336,14 @@ class TaskSelectFromSearch(ui.Select):
         if task_id_str == "0":
             await interaction.response.defer()
             return
+        await interaction.response.defer(ephemeral=True)
         task_id = int(task_id_str)
         from core.database import db
         from handlers.task_views import TaskActionView
         from handlers.tasks_cog import _async_build_task_embed
         row = await db.afetchone("SELECT * FROM tasks WHERE task_id=$1 AND is_deleted=FALSE", (task_id,))
         if not row:
-            await interaction.response.send_message(t("task_not_found", self.lang, task_id=task_id), ephemeral=True)
+            await interaction.followup.send(t("task_not_found", self.lang, task_id=task_id), ephemeral=True)
             return
         task_owner = str(row["owner_id"]) if "owner_id" in row.keys() and row["owner_id"] else self.uid
         is_private = bool(row["is_private"]) if "is_private" in row.keys() else False
@@ -351,22 +352,26 @@ class TaskSelectFromSearch(ui.Select):
         inter_guild = str(interaction.guild.id) if interaction.guild else None
         if task_owner != self.uid:
             if is_private or not task_guild or task_guild != inter_guild:
-                await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
                 return
-            if task_proj is not None:
-                is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            if task_proj is None:
                 if not is_admin:
-                    from collaboration import service as collab_service
-                    try:
-                        proj = await collab_service.get_project(int(task_proj), task_guild)
-                    except collab_service.ProjectNotFound:
-                        await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+            else:
+                from collaboration import service as collab_service
+                try:
+                    proj = await collab_service.get_project(int(task_proj), task_guild)
+                except collab_service.ProjectNotFound:
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+                is_home_admin = is_admin and str(proj.guild_id) == str(inter_guild)
+                if not is_home_admin and proj.owner_id != self.uid:
+                    role = await collab_service.get_member_role(int(task_proj), self.uid)
+                    if role is None:
+                        await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
                         return
-                    if proj.owner_id != self.uid:
-                        role = await collab_service.get_member_role(int(task_proj), self.uid)
-                        if role is None:
-                            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
-                            return
         categories = await db.afetchall(
             "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
             (task_owner,),
@@ -380,7 +385,7 @@ class TaskSelectFromSearch(ui.Select):
             current_priority=row["priority"] if "priority" in row.keys() else 0,
             timeout=900.0,
         )
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -568,13 +573,14 @@ class TaskQuickActionFromRecommend(ui.Select):
         if task_id_str == "0":
             await interaction.response.defer()
             return
+        await interaction.response.defer(ephemeral=True)
         task_id = int(task_id_str)
         from core.database import db
         from handlers.task_views import TaskActionView
         from handlers.tasks_cog import _async_build_task_embed
         row = await db.afetchone("SELECT * FROM tasks WHERE task_id=$1 AND is_deleted=FALSE", (task_id,))
         if not row:
-            await interaction.response.send_message(t("task_not_found", self.lang, task_id=task_id), ephemeral=True)
+            await interaction.followup.send(t("task_not_found", self.lang, task_id=task_id), ephemeral=True)
             return
         task_owner = str(row["owner_id"]) if "owner_id" in row.keys() and row["owner_id"] else self.uid
         is_private = bool(row["is_private"]) if "is_private" in row.keys() else False
@@ -583,22 +589,26 @@ class TaskQuickActionFromRecommend(ui.Select):
         inter_guild = str(interaction.guild.id) if interaction.guild else None
         if task_owner != self.uid:
             if is_private or not task_guild or task_guild != inter_guild:
-                await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
                 return
-            if task_proj is not None:
-                is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            if task_proj is None:
                 if not is_admin:
-                    from collaboration import service as collab_service
-                    try:
-                        proj = await collab_service.get_project(int(task_proj), task_guild)
-                    except collab_service.ProjectNotFound:
-                        await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+            else:
+                from collaboration import service as collab_service
+                try:
+                    proj = await collab_service.get_project(int(task_proj), task_guild)
+                except collab_service.ProjectNotFound:
+                    await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                    return
+                is_home_admin = is_admin and str(proj.guild_id) == str(inter_guild)
+                if not is_home_admin and proj.owner_id != self.uid:
+                    role = await collab_service.get_member_role(int(task_proj), self.uid)
+                    if role is None:
+                        await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
                         return
-                    if proj.owner_id != self.uid:
-                        role = await collab_service.get_member_role(int(task_proj), self.uid)
-                        if role is None:
-                            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
-                            return
         categories = await db.afetchall(
             "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
             (task_owner,),
@@ -612,4 +622,4 @@ class TaskQuickActionFromRecommend(ui.Select):
             current_priority=row["priority"] if "priority" in row.keys() else 0,
             timeout=900.0,
         )
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)

@@ -10,6 +10,7 @@ Maintains long-term database health via three scheduled & on-demand operations:
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -403,23 +404,25 @@ async def get_janitor_stats(
     safe_archive = max(1, int(archive_days))
     safe_trash = max(1, int(trash_days))
     safe_audit = max(1, int(audit_days))
-    archived_row = await db.afetchone("SELECT COUNT(*) AS c FROM tasks_archive")
-    cand_archive = await db.afetchone(
-        f"""SELECT COUNT(*) AS c FROM tasks
-            WHERE status IN ('Completed', 'Cancelled')
-              AND is_deleted = FALSE
-              AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_archive} days'"""
-    )
-    cand_trash = await db.afetchone(
-        f"""SELECT COUNT(*) AS c FROM tasks
-            WHERE is_deleted = TRUE
-              AND deleted_at < NOW() - INTERVAL '{safe_trash} days'"""
-    )
-    cand_audit = await db.afetchone(
-        f"SELECT COUNT(*) AS c FROM audit_log WHERE created_at < NOW() - INTERVAL '{safe_audit} days'"
-    )
-    summary_row = await db.afetchone(
-        "SELECT COALESCE(SUM(event_count), 0) AS c FROM audit_log_summary"
+    archived_row, cand_archive, cand_trash, cand_audit, summary_row = await asyncio.gather(
+        db.afetchone("SELECT COUNT(*) AS c FROM tasks_archive"),
+        db.afetchone(
+            f"""SELECT COUNT(*) AS c FROM tasks
+                WHERE status IN ('Completed', 'Cancelled')
+                  AND is_deleted = FALSE
+                  AND COALESCE(completed_at, updated_at) < NOW() - INTERVAL '{safe_archive} days'"""
+        ),
+        db.afetchone(
+            f"""SELECT COUNT(*) AS c FROM tasks
+                WHERE is_deleted = TRUE
+                  AND deleted_at < NOW() - INTERVAL '{safe_trash} days'"""
+        ),
+        db.afetchone(
+            f"SELECT COUNT(*) AS c FROM audit_log WHERE created_at < NOW() - INTERVAL '{safe_audit} days'"
+        ),
+        db.afetchone(
+            "SELECT COALESCE(SUM(event_count), 0) AS c FROM audit_log_summary"
+        ),
     )
     return {
         "tasks_archive_total": int(archived_row["c"] or 0) if archived_row else 0,
@@ -437,19 +440,24 @@ async def run_janitor_cycle(
     dry_run: bool = False,
 ) -> JanitorReport:
     """Execute one full Smart Janitor maintenance cycle (or dry-run preview)."""
-    archived = await archive_completed_tasks(days=archive_days, dry_run=dry_run)
     if dry_run:
         stats = await get_janitor_stats(
             archive_days=archive_days, trash_days=trash_days, audit_days=audit_days
         )
-        purged = stats["eligible_trash"]
-    else:
-        purged = await recovery_service.purge_expired_trash(days=trash_days)
-    compacted = await compact_old_audit_logs(days=audit_days, dry_run=dry_run)
+        return JanitorReport(
+            archived_tasks=stats["eligible_archive"],
+            purged_trash=stats["eligible_trash"],
+            compacted_audit_logs=stats["eligible_audit"],
+            dry_run=True,
+        )
+
+    archived = await archive_completed_tasks(days=archive_days, dry_run=False)
+    purged = await recovery_service.purge_expired_trash(days=trash_days)
+    compacted = await compact_old_audit_logs(days=audit_days, dry_run=False)
 
     return JanitorReport(
         archived_tasks=archived,
         purged_trash=purged,
         compacted_audit_logs=compacted,
-        dry_run=dry_run,
+        dry_run=False,
     )

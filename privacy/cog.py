@@ -28,9 +28,9 @@ class PrivacyCog(commands.Cog, name="Privacy"):
     )
     @rate_limit_check("command")
     async def privacy_delete_my_data(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
-        await interaction.response.defer(ephemeral=True)
 
         impact = await service.get_gdpr_impact(uid)
         view = PrivacyDeleteView(user_id=uid, lang=lang, impact=impact)

@@ -248,6 +248,7 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
 
     if getattr(db, "_pool", None) is not None and not hasattr(db.execute, "assert_called"):
         rewarded_total = 0
+        all_rewarded_uids: list[str] = []
         # Process rewards in bounded atomic transactions so EXP/badge errors roll back reward_claimed
         for _ in range(50):
             async with db.acquire(timeout=10.0) as conn:
@@ -266,7 +267,7 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
                         """,
                         quest.quest_id, quest.min_tasks_per_member,
                     )
-                    claimed_uids = [str(r["user_id"]) for r in (claimed_rows or [])]
+                    claimed_uids = sorted(str(r["user_id"]) for r in (claimed_rows or []))
                     if not claimed_uids:
                         break
                     await conn.execute(
@@ -291,9 +292,12 @@ async def _complete_quest_and_award_rewards(quest: GuildQuest) -> None:
                                 reason=f"Co-op Quest '{quest.title}' Completed",
                             )
                     rewarded_total += len(claimed_uids)
+                    all_rewarded_uids.extend(claimed_uids)
                     if len(claimed_uids) < 50:
                         break
         db.query_cache.invalidate_tables(["guild_quests", "guild_quest_participants", "user_achievements", "users"])
+        for uid in all_rewarded_uids:
+            db.invalidate_stats(uid)
         log.info("Quest #%d '%s' successfully completed by guild %s! Rewarded %d participants.",
                  quest.quest_id, quest.title, quest.guild_id, rewarded_total)
         return

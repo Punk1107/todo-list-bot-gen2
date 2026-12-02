@@ -138,7 +138,8 @@ class KudosCog(commands.Cog, name="Kudos"):
         await interaction.response.defer(ephemeral=True)
         target = member or interaction.user
         uid = str(target.id)
-        await ensure_user(uid)
+        if uid == str(interaction.user.id) and not getattr(target, "bot", False):
+            await ensure_user(uid)
 
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
         recent = await service.get_user_recent_kudos(uid, days=30, limit=10, guild_id=guild_id)

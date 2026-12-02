@@ -419,6 +419,7 @@ async def create_template_from_task(
     guild_id: Optional[str] = None,
     *,
     is_guild_admin: bool = False,
+    share_with_guild: bool = False,
 ) -> Optional[TaskTemplate]:
     """Generate a template from an existing task (including its subtasks and checklists)."""
     parent = await db.afetchone("SELECT * FROM tasks WHERE task_id=$1 AND is_deleted = FALSE", (task_id,))
@@ -501,8 +502,8 @@ async def create_template_from_task(
         "subtasks": subtasks_data,
     }
 
-    # Never expose private source tasks as guild-shared templates
-    effective_guild_id = None if parent.get("is_private") else guild_id
+    # Never expose private source tasks or unprivileged member templates as guild-shared templates
+    effective_guild_id = guild_id if (share_with_guild and not parent.get("is_private")) else None
 
     return await create_custom_template(
         name=name,
@@ -576,9 +577,11 @@ async def apply_template(
     parent_desc_raw = items.get("description") or tmpl.description
     parent_desc = resolve_template_variables(parent_desc_raw, var_context, tz_name) if parent_desc_raw else None
     parent_tags = items.get("category") or tmpl.category
-    parent_rel_days = int(items.get("relative_days", 3))
+    parent_rel_days = max(0, min(3650, int(items.get("relative_days", 3))))
 
     parent_deadline_dt = now_local + timedelta(days=parent_rel_days)
+    if hasattr(user_tz, "normalize"):
+        parent_deadline_dt = user_tz.normalize(parent_deadline_dt)
     parent_deadline_iso = parent_deadline_dt.astimezone(timezone.utc).isoformat()
 
     parent_checklists: list[str] = items.get("checklists") or []
@@ -620,8 +623,10 @@ async def apply_template(
                 s_prio = max(0, min(7, int(s.get("priority", parent_priority))))
                 s_desc_raw = s.get("description")
                 s_desc = resolve_template_variables(s_desc_raw, var_context, tz_name) if s_desc_raw else None
-                s_rel_days = int(s.get("relative_days", 1))
+                s_rel_days = max(0, min(3650, int(s.get("relative_days", 1))))
                 s_dl_dt = now_local + timedelta(days=s_rel_days)
+                if hasattr(user_tz, "normalize"):
+                    s_dl_dt = user_tz.normalize(s_dl_dt)
                 s_dl_iso = s_dl_dt.astimezone(timezone.utc).isoformat()
 
                 s_row = await conn.fetchrow(

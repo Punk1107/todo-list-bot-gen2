@@ -384,16 +384,18 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
             )
             return
 
+        is_private_task = bool(getattr(task, "is_private", False))
+        task_display = "🔒 [Private Task]" if is_private_task else task.task
         embed = discord.Embed(
-            title=f"🎉 {t('proj_task_completed_title', lang)}",
+            title=f"🎉 {t('proj_task_completed_title', lang)}"[:256],
             description=t(
                 "proj_task_completed_desc", lang,
-                user=interaction.user.mention, task_id=task.task_id, name=task.task
-            ),
+                user=interaction.user.mention, task_id=task.task_id, name=task_display
+            )[:4096],
             color=0x57F287,
         )
         embed.set_footer(text=f"{project.emoji} {project.name} · #{project.project_id}")
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=is_private_task)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /project my-tasks

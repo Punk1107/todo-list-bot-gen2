@@ -1027,7 +1027,7 @@ class TestPerfStabilityPhase4:
         from core.database import SCHEMA_VERSION, MIGRATIONS
         from focus.cog import FocusCog
 
-        assert SCHEMA_VERSION == 46
+        assert SCHEMA_VERSION >= 46
         v46_sql = next(sql for v, sql in MIGRATIONS if v == 46)
         assert "uq_project_scheduled_events_entity" in v46_sql
         assert "exp_awarded" in v46_sql
@@ -1169,4 +1169,228 @@ class TestPerfStabilityPhase4:
             res = await forum_service.sync_task_to_forum(1, 2, bot2)
             assert res is None
             bot2.fetch_channel.assert_awaited_once_with(12345)
+
+
+class TestPerfStabilityPhase5:
+    """Round 3 (Phase 5) regression tests for performance, stability, security & bug fixes."""
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_check_uses_config_bot_default_lang(self) -> None:
+        """@rate_limit_check must not raise AttributeError when rate-limited."""
+        import discord
+        from core.security import rate_limit_check, rate_limiter
+
+        @rate_limit_check("command")
+        async def dummy_cmd(inter: discord.Interaction) -> str:
+            return "ok"
+
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=777111)
+        inter.response = MagicMock()
+        inter.response.is_done.return_value = False
+        inter.response.send_message = AsyncMock()
+
+        with (
+            patch.object(rate_limiter, "check_command", return_value=True),
+            patch.object(rate_limiter, "remaining_block_seconds", return_value=30),
+        ):
+            res = await dummy_cmd(inter)
+            assert res is None
+            inter.response.send_message.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_monitoring_modal_defers_thinking_and_owner_guards_global_cmds(self) -> None:
+        """MonitoringSetupModal defers with thinking=True; /health, /errors, /cmdstats require bot owner."""
+        import discord
+        from handlers.monitoring_cog import MonitoringCog, MonitoringSetupModal
+
+        modal = MonitoringSetupModal()
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=12345)
+        inter.guild = None
+        inter.guild_id = None
+        inter.response = MagicMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
+
+        with patch("handlers.monitoring_cog.get_user_lang", new=AsyncMock(return_value="en")):
+            await modal.on_submit(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+
+        # Non-owner guild admin must be denied on /health
+        cog = MonitoringCog(MagicMock())
+        inter2 = MagicMock(spec=discord.Interaction)
+        inter2.user = MagicMock(id=99999)
+        inter2.user.guild_permissions = MagicMock(administrator=True)
+        inter2.response = MagicMock()
+        inter2.response.defer = AsyncMock()
+        inter2.followup = MagicMock()
+        inter2.followup.send = AsyncMock()
+        with (
+            patch("handlers.monitoring_cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch.object(MonitoringCog, "_is_bot_owner", return_value=False),
+        ):
+            await cog.health_cmd.callback(cog, inter2)
+        inter2.followup.send.assert_awaited_once()
+        assert "embed" not in (inter2.followup.send.call_args.kwargs or {})
+
+    def test_rls_sql_no_projects_recursion_and_rollback_drops_helpers(self) -> None:
+        """RLS SQL uses SECURITY DEFINER get_project_owner/get_task_owner and ROLLBACK_SQL drops all helpers."""
+        from pathlib import Path
+        from security_rls.migration_runner import ROLLBACK_SQL
+
+        sql_dir = Path(__file__).resolve().parent.parent / "security_rls" / "sql"
+        fn_sql = (sql_dir / "01_rls_functions.sql").read_text(encoding="utf-8")
+        task_sql = (sql_dir / "02_rls_tasks.sql").read_text(encoding="utf-8")
+        proj_sql = (sql_dir / "03_rls_projects_and_members.sql").read_text(encoding="utf-8")
+
+        assert "CREATE OR REPLACE FUNCTION get_project_owner(" in fn_sql
+        assert "CREATE OR REPLACE FUNCTION get_task_owner(" in fn_sql
+        assert "CREATE OR REPLACE FUNCTION get_task_project_id(" in fn_sql
+        assert "get_project_owner(projects.project_id)" in proj_sql
+        assert "FROM projects p WHERE p.project_id = projects.project_id" not in proj_sql
+        assert "get_task_owner(tasks.task_id)" in task_sql
+        assert "get_task_project_id(tasks.task_id)" in task_sql
+        for fn in ("is_task_assigned", "get_project_owner", "get_task_owner", "get_task_project_id"):
+            assert fn in ROLLBACK_SQL
+
+    @pytest.mark.asyncio
+    async def test_dashboard_tracker_unregister_does_not_self_cancel(self) -> None:
+        """unregister() called from inside the running update task must not cancel current_task."""
+        import asyncio
+        from realtime.dashboard_tracker import DashboardTracker
+
+        tracker = DashboardTracker(debounce_sec=0.01)
+        cleaned = False
+
+        async def runner() -> None:
+            nonlocal cleaned
+            tracker._pending_updates[42] = asyncio.current_task()
+            tracker.unregister(42)
+            await asyncio.sleep(0)
+            cleaned = True
+
+        await asyncio.create_task(runner())
+        assert cleaned is True
+        assert 42 not in tracker._pending_updates
+
+    def test_schema_v47_migration_and_ssrf_url_guard(self) -> None:
+        """SCHEMA_VERSION is 47 with Janitor indexes + converted_at; backup SSRF guard blocks private URLs."""
+        from core.database import SCHEMA_VERSION, MIGRATIONS, _split_sql_statements
+        from history_reporting.backup import _is_safe_attachment_url
+
+        assert SCHEMA_VERSION >= 47
+        v47_sql = dict(MIGRATIONS)[47]
+        assert "idx_tasks_deleted_at" in v47_sql
+        assert "idx_tasks_archive_eligible" in v47_sql
+        assert "idx_task_attachments_task_id" in v47_sql
+        assert "converted_at" in v47_sql
+        assert len(_split_sql_statements(v47_sql)) >= 4
+
+        assert _is_safe_attachment_url("http://169.254.169.254/latest/meta-data/") is False
+        assert _is_safe_attachment_url("https://127.0.0.1/secret") is False
+        assert _is_safe_attachment_url("https://localhost/admin") is False
+        assert _is_safe_attachment_url("https://10.0.0.1/internal") is False
+
+    @pytest.mark.asyncio
+    async def test_automation_assign_role_fail_closed_and_allowed_mentions_none(self) -> None:
+        """assign_role fails closed if creator cannot be resolved; notify_channel disables mentions."""
+        import discord
+        from automation import engine
+
+        guild = MagicMock(id=100, owner_id=999)
+        role = MagicMock(id=50, position=5, managed=False)
+        role.is_default.return_value = False
+        member = MagicMock(id=200, display_name="User")
+        member.add_roles = AsyncMock()
+        guild.get_role.return_value = role
+        guild.get_member.side_effect = lambda uid: member if uid == 200 else None
+        guild.fetch_member = AsyncMock(side_effect=Exception("not found"))
+        guild.me = MagicMock(top_role=MagicMock(position=10))
+
+        ch = MagicMock(guild=guild)
+        ch.send = AsyncMock()
+        bot = MagicMock()
+        bot.get_channel.return_value = ch
+
+        res = await engine.execute_actions(
+            bot,
+            {
+                "notify_channel": {"channel_id": 777, "message": "Hello @everyone"},
+                "assign_role": {"role_id": 50, "target_user_id": "200"},
+            },
+            {"task_id": 1, "task": "Ping @everyone", "rule_created_by": "888"},
+            guild=guild,
+        )
+        member.add_roles.assert_not_awaited()
+        ch.send.assert_awaited_once()
+        am = ch.send.call_args.kwargs.get("allowed_mentions")
+        assert isinstance(am, discord.AllowedMentions)
+        assert am.everyone is False and am.roles is False and am.users is False
+        assert any("Notified channel" in r for r in res)
+
+    def test_westward_timezone_shift_preserves_streak(self) -> None:
+        """Completing a task after moving to an earlier-date timezone must not reset streak."""
+        from datetime import date
+        from gamification.vacation import evaluate_streak_update
+
+        new_streak, freeze_used, vac_shielded, tokens = evaluate_streak_update(
+            current_streak=12,
+            last_day=date(2026, 5, 10),
+            completion_day=date(2026, 5, 9),
+            vacation_until=None,
+            freeze_tokens=1,
+        )
+        assert new_streak == 12
+        assert freeze_used is False
+        assert vac_shielded is False
+        assert tokens == 1
+
+    @pytest.mark.asyncio
+    async def test_weekly_retro_does_not_rollback_on_forbidden(self) -> None:
+        """Permanent discord.Forbidden on retrospective DM must not roll back last_retrospective_date."""
+        import discord
+        from history_reporting import service as hr_service
+        from history_reporting.models import WeeklyRetrospectiveData
+
+        resp = MagicMock(status=403, reason="Forbidden")
+        user_obj = MagicMock(spec=discord.User)
+        user_obj.send = AsyncMock(side_effect=discord.Forbidden(resp, "Cannot send messages to this user"))
+        bot = MagicMock()
+        bot.get_user.return_value = user_obj
+
+        from datetime import datetime, timedelta, timezone
+        now_utc = datetime.now(timezone.utc)
+        fake_retro = WeeklyRetrospectiveData(
+            user_id="42",
+            start_date=now_utc - timedelta(days=7),
+            end_date=now_utc,
+            week_str="2026-W20",
+            total_tasks=4,
+            completed_tasks=3,
+            completion_rate=75.0,
+            snooze_count_total=1,
+            coaching_tip="Keep going!",
+        )
+        exec_calls: list[str] = []
+
+        async def _fake_exec(sql: str, *args, **kwargs):
+            exec_calls.append(sql)
+
+        async def _fake_fetchone(sql: str, *args, **kwargs):
+            if "SELECT" in sql:
+                return {"user_id": "42", "timezone": "UTC", "lang": "en", "weekly_retrospective": 1, "last_retrospective_date": "2026-W19"}
+            return {"user_id": "42"}
+
+        with (
+            patch.object(hr_service, "get_weekly_retrospective_data", new=AsyncMock(return_value=fake_retro)),
+            patch.object(hr_service.db, "_pool", new=MagicMock()),
+            patch.object(hr_service.db, "afetchone", new=_fake_fetchone),
+            patch.object(hr_service.db, "aexecute", new=_fake_exec),
+        ):
+            ok = await hr_service.send_weekly_retrospective_dm(bot, "42")
+            assert ok is False
+            assert not any("last_retrospective_date = $1" in s for s in exec_calls)
+
 

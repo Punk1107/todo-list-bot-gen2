@@ -52,6 +52,10 @@ async def _verify_scope_access(
         if not t_row or t_row.get("is_deleted"):
             if not allow_deleted_task:
                 raise DocumentValidationError("doc_task_not_found")
+            # Preserve privacy/owner metadata even when the linked task was soft-deleted
+            if t_row is not None:
+                task_owner_id = str(t_row["owner_id"]) if t_row.get("owner_id") is not None else None
+                task_is_private = bool(t_row.get("is_private"))
             t_row = None
         if t_row is not None:
             t_guild = t_row.get("guild_id")
@@ -63,7 +67,7 @@ async def _verify_scope_access(
                 # Personal DM task: strictly accessible only by its owner (never guild admins)
                 if task_owner_id != user_id:
                     raise DocumentAccessDenied("permission_denied")
-            elif str(t_guild) != guild_id:
+            elif t_proj is None and str(t_guild) != guild_id:
                 raise DocumentAccessDenied("permission_denied")
 
             if t_proj is not None:
@@ -72,6 +76,8 @@ async def _verify_scope_access(
                 resolved_project_id = int(t_proj)
             elif task_owner_id != user_id and (task_is_private or not is_guild_admin):
                 raise DocumentAccessDenied("permission_denied")
+        elif task_is_private and resolved_project_id is None and task_owner_id != user_id:
+            raise DocumentAccessDenied("permission_denied")
 
     if resolved_project_id is not None:
         from collaboration import service as collab_service
@@ -213,7 +219,14 @@ async def get_document(
                       p.name AS project_name
                FROM project_documents pd
                LEFT JOIN projects p ON p.project_id = pd.project_id
-               WHERE pd.doc_id = $1 AND (pd.guild_id = $2 OR p.guild_id = $2)""",
+               WHERE pd.doc_id = $1 AND (
+                   pd.guild_id = $2
+                   OR p.guild_id = $2
+                   OR EXISTS (
+                       SELECT 1 FROM project_federation_guilds pfg
+                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $2
+                   )
+               )""",
             (int(ref_str), guild_id),
         )
     else:
@@ -223,7 +236,14 @@ async def get_document(
                       p.name AS project_name
                FROM project_documents pd
                LEFT JOIN projects p ON p.project_id = pd.project_id
-               WHERE (pd.guild_id = $1 OR p.guild_id = $1)
+               WHERE (
+                   pd.guild_id = $1
+                   OR p.guild_id = $1
+                   OR EXISTS (
+                       SELECT 1 FROM project_federation_guilds pfg
+                       WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1
+                   )
+               )
                  AND LOWER(pd.slug) = LOWER($2)
                ORDER BY pd.updated_at DESC
                LIMIT 1""",
@@ -355,7 +375,10 @@ async def list_or_search_documents(
             is_guild_admin=is_guild_admin,
         )
 
-    where = ["(pd.guild_id = $1 OR p.guild_id = $1)"]
+    where = [
+        "(pd.guild_id = $1 OR p.guild_id = $1 OR EXISTS ("
+        "SELECT 1 FROM project_federation_guilds pfg WHERE pfg.project_id = pd.project_id AND pfg.guild_id = $1))"
+    ]
     params: list[object] = [guild_id]
     idx = 2
 
@@ -375,7 +398,9 @@ async def list_or_search_documents(
     # Protect docs linked to personal/DM or confidential tasks from leaking via list/search
     if is_guild_admin:
         where.append(
-            f"(pd.task_id IS NULL OR (t.is_deleted = FALSE AND (t.guild_id IS NOT NULL OR t.owner_id = ${idx})))"
+            f"(pd.task_id IS NULL OR (t.is_deleted = FALSE "
+            f"AND (t.guild_id IS NOT NULL OR t.owner_id = ${idx}) "
+            f"AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = ${idx} OR (pd.project_id IS NOT NULL AND p.guild_id = $1))))"
         )
         params.append(user_id)
         idx += 1

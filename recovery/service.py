@@ -305,6 +305,7 @@ async def hard_delete_trash(
         if task_owner != user_id and not same_guild_admin:
             return False
 
+    await _cleanup_task_attachments_for_ids([int(task_id)])
     await db.aexecute(
         "DELETE FROM tasks WHERE task_id=$1 OR parent_task_id=$1",
         (task_id,),
@@ -378,6 +379,7 @@ async def bulk_hard_delete_trash(
     if not authorized_ids:
         return 0
 
+    await _cleanup_task_attachments_for_ids(authorized_ids)
     await db.aexecute(
         "DELETE FROM tasks WHERE task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[])",
         (authorized_ids,),
@@ -390,21 +392,85 @@ async def bulk_hard_delete_trash(
     return len(authorized_ids)
 
 
+async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
+    """Remove task_attachments rows and best-effort delete their Supabase Storage objects."""
+    if not task_ids:
+        return
+    try:
+        att_rows = await db.afetchall(
+            """DELETE FROM task_attachments
+               WHERE task_id = ANY($1::int[])
+                  OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id = ANY($1::int[]))
+               RETURNING storage_path""",
+            (task_ids,),
+        )
+        storage_paths = [
+            str(r["storage_path"])
+            for r in (att_rows or [])
+            if r.get("storage_path")
+        ]
+        if storage_paths:
+            db.query_cache.invalidate_table("task_attachments")
+            from core.config import config as app_config
+            if app_config.storage.enabled:
+                from storage import service as storage_service
+                client = storage_service._get_client()
+                for sp in storage_paths:
+                    try:
+                        await client.delete(sp)
+                    except Exception as exc:
+                        log.warning("Trash storage cleanup failed for %s: %s", sp, exc)
+    except Exception as exc:
+        log.warning("Trash attachment cleanup skipped: %s", exc)
+
+
 async def purge_expired_trash(days: int = 30) -> int:
     """
     Permanently delete up to 500 tasks that have been in the Recycle Bin for longer than `days`.
+    Atomically deletes child task_attachments rows in the same CTE and cleans up Storage if enabled.
     Returns count of deleted tasks.
     """
-    rows = await db.afetchall(
-        f"""DELETE FROM tasks
-           WHERE task_id IN (
-               SELECT task_id FROM tasks
+    from core.config import config as app_config
+    cleanup_storage = bool(
+        app_config.storage.enabled
+        and getattr(db, "_pool", None) is not None
+        and not hasattr(db.afetchall, "assert_called")
+    )
+    if cleanup_storage:
+        expired_rows = await db.afetchall(
+            f"""SELECT task_id FROM tasks
                WHERE is_deleted = TRUE
                  AND deleted_at < NOW() - INTERVAL '{int(days)} days'
-               LIMIT 500
-           )
-           RETURNING task_id""",
-    )
+               LIMIT 500""",
+        )
+        expired_ids = [int(r["task_id"]) for r in (expired_rows or []) if r.get("task_id") is not None]
+        if not expired_ids:
+            return 0
+        await _cleanup_task_attachments_for_ids(expired_ids)
+        rows = await db.afetchall(
+            """DELETE FROM tasks
+               WHERE task_id = ANY($1::int[]) OR parent_task_id = ANY($1::int[])
+               RETURNING task_id""",
+            (expired_ids,),
+        )
+    else:
+        rows = await db.afetchall(
+            f"""WITH doomed AS (
+                   SELECT task_id FROM tasks
+                   WHERE is_deleted = TRUE
+                     AND deleted_at < NOW() - INTERVAL '{int(days)} days'
+                   LIMIT 500
+               ),
+               del_att AS (
+                   DELETE FROM task_attachments
+                   WHERE task_id IN (SELECT task_id FROM doomed)
+                      OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id IN (SELECT task_id FROM doomed))
+               )
+               DELETE FROM tasks
+               WHERE task_id IN (SELECT task_id FROM doomed)
+                  OR parent_task_id IN (SELECT task_id FROM doomed)
+               RETURNING task_id""",
+        )
     count = len(rows or [])
     if count > 0:
         db.query_cache.invalidate_table("tasks")

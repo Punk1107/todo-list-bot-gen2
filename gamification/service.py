@@ -122,7 +122,7 @@ async def _record_completion(
     except (KeyError, IndexError, TypeError):
         vacation_until = None
 
-    if last_day != local_day:
+    if last_day is None or local_day > last_day:
         streak, freeze_used, vacation_shielded, remaining_tokens = evaluate_streak_update(
             current_streak=streak,
             last_day=last_day,
@@ -276,7 +276,7 @@ async def complete_shared_task(
                      AND status IN ('Pending','In_Progress')
                      AND is_deleted = FALSE
                    RETURNING task_id, task, priority, deadline, project_id, guild_id,
-                             completed_at""",
+                             owner_id, completed_at""",
                 task_id, project_id, guild_id,
             )
             if task is None:
@@ -293,6 +293,9 @@ async def complete_shared_task(
             awarded = await _record_completion(conn, task, user_id, completed_at)
     await _apply_post_completion_rewards(task, user_id)
     db.invalidate_stats(user_id)
+    task_owner_id = str(task.get("owner_id") or "") if hasattr(task, "get") else str(task["owner_id"] or "")
+    if task_owner_id and task_owner_id != str(user_id):
+        db.invalidate_stats(task_owner_id)
     db.query_cache.invalidate_tables([
         "tasks", "users", "task_completion_events", "user_achievements", "focus_sessions",
     ])
@@ -440,15 +443,18 @@ async def get_habit_summary(user_id: str) -> dict[str, Any]:
     end = user_tz.localize(
         datetime.combine(today + timedelta(days=1), time.min)
     ).astimezone(pytz.UTC)
-    completions = await db.afetchone(
-        """SELECT COUNT(*) AS count FROM task_completion_events
-           WHERE user_id=$1 AND guild_id IS NULL
-             AND completed_at >= $2 AND completed_at < $3""",
-        (user_id, start, end),
-    )
-    achievements = await db.afetchall(
-        "SELECT type, awarded_at FROM user_achievements WHERE user_id=$1 ORDER BY awarded_at DESC",
-        (user_id,),
+    import asyncio
+    completions, achievements = await asyncio.gather(
+        db.afetchone(
+            """SELECT COUNT(*) AS count FROM task_completion_events
+               WHERE user_id=$1 AND guild_id IS NULL
+                 AND completed_at >= $2 AND completed_at < $3""",
+            (user_id, start, end),
+        ),
+        db.afetchall(
+            "SELECT type, awarded_at FROM user_achievements WHERE user_id=$1 ORDER BY awarded_at DESC",
+            (user_id,),
+        ),
     )
     return {
         "streak_days": streak,

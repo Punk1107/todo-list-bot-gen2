@@ -286,14 +286,14 @@ class TaskRevisionDiffView(ui.View):
     def make_embed(self) -> discord.Embed:
         d = self.diff_result
         embed = discord.Embed(
-            title=f"🔀 {t('rev_diff_title', self.lang, task_id=d.task_id)}",
+            title=f"🔀 {t('rev_diff_title', self.lang, task_id=d.task_id)}"[:256],
             color=0x5865F2 if d.selected_revision else 0x99AAB5,
         )
         if not d.selected_revision:
             embed.description = (
                 f"**#{d.task_id} — {d.task_title}**\n\n"
                 f"> {t('rev_diff_empty', self.lang)}"
-            )
+            )[:4096]
             embed.set_footer(text=t("footer_text", self.lang))
             return embed
 
@@ -308,8 +308,10 @@ class TaskRevisionDiffView(ui.View):
             f"📌 **Revision #{rev.revision_id}** (`{rev.change_source}`) · <@{rev.edited_by}> · `{ts}`\n"
             f"`+{d.added_lines}` / `-{d.removed_lines}` · {t('rev_diff_count', self.lang, count=len(d.revisions))}"
         )
-        diff_body = d.unified_diff_preview or "(no changes)"
-        embed.description = f"{meta}\n```diff\n{diff_body}\n```"
+        raw_diff = (d.unified_diff_preview or "(no changes)").replace("```", "`\u200b``")
+        max_diff_len = max(64, 4096 - len(meta) - 20)
+        diff_body = raw_diff[:max_diff_len]
+        embed.description = f"{meta}\n```diff\n{diff_body}\n```"[:4096]
         if d.truncated:
             embed.add_field(
                 name="📎 Note",

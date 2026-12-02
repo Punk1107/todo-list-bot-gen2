@@ -282,11 +282,13 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         member: Optional[discord.Member] = None,
         period: Optional[app_commands.Choice[str]] = None,
     ) -> None:
+        await interaction.response.defer(ephemeral=True)
         target_user = member or interaction.user
         uid = str(target_user.id)
         caller_uid = str(interaction.user.id)
         lang = await get_user_lang(caller_uid)
-        await ensure_user(uid, lang)
+        if uid == caller_uid and not getattr(target_user, "bot", False):
+            await ensure_user(uid, lang)
 
         gid = str(interaction.guild_id) if interaction.guild_id else None
         period_key = period.value if period else "week"
@@ -299,7 +301,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         )
         embed = build_timesheet_embed(target_user.display_name, timesheet, lang=lang)
         view = TimesheetExportView(timesheet, target_user.display_name, lang=lang, caller_id=caller_uid)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /time estimation
@@ -378,12 +380,17 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         interaction: discord.Interaction,
         hours: float,
     ) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
 
-        saved = await service.set_user_capacity(uid, hours)
-        await interaction.response.send_message(
+        try:
+            saved = await service.set_user_capacity(uid, hours)
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+        await interaction.followup.send(
             f"✅ {t('workload_capacity_set', lang, hours=f'{saved:.1f}')}",
             ephemeral=True,
         )

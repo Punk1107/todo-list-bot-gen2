@@ -46,6 +46,7 @@ CREATE POLICY tasks_personal_update ON tasks
     )
     WITH CHECK (
         project_id IS NULL
+        AND owner_id IS NOT DISTINCT FROM get_task_owner(tasks.task_id)
         AND (
             owner_id = current_app_user()
             OR is_task_assigned(tasks.task_id, current_app_user())
@@ -98,7 +99,17 @@ CREATE POLICY tasks_group_update ON tasks
     )
     WITH CHECK (
         project_id IS NOT NULL
+        AND project_id IS NOT DISTINCT FROM get_task_project_id(tasks.task_id)
+        AND (
+            owner_id IS NOT DISTINCT FROM get_task_owner(tasks.task_id)
+            OR get_project_role(project_id, current_app_user()) = 'lead'
+        )
         AND can_manage_project_tasks(project_id, current_app_user())
+        AND (
+            NOT COALESCE(is_private, FALSE)
+            OR owner_id = current_app_user()
+            OR get_project_role(project_id, current_app_user()) = 'lead'
+        )
     );
 
 DROP POLICY IF EXISTS tasks_group_delete ON tasks;

@@ -95,8 +95,14 @@ async def sync_project_events(
     mapping_by_entity: Dict[tuple[str, int], str] = {
         (m["entity_type"], m["entity_id"]): m["event_id"] for m in synced_mappings
     }
+    raw_events = list(getattr(guild, "scheduled_events", []) or [])
+    if not raw_events and hasattr(guild, "fetch_scheduled_events"):
+        try:
+            raw_events = list(await guild.fetch_scheduled_events())
+        except Exception:
+            raw_events = []
     guild_events: Dict[str, discord.ScheduledEvent] = {
-        str(ev.id): ev for ev in guild.scheduled_events
+        str(ev.id): ev for ev in raw_events
     }
 
     # 3. Fetch Milestones

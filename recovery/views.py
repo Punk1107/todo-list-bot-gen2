@@ -244,11 +244,13 @@ class TrashPaginationView(ui.View):
         count = await service.bulk_hard_delete_trash(
             task_ids, self.uid, is_guild_admin=is_admin, guild_id=self.guild_id
         )
-        self.all_tasks = []
+        remaining_tasks = await service.list_trash(self.uid, guild_id=self.guild_id, limit=50)
+        self.all_tasks = remaining_tasks
         self.selected_task_id = None
         self.current_page = 1
         self._sync_components()
-        embed = build_trash_embed([], 1, 1, self.lang)
+        tot_pages = max(1, (len(remaining_tasks) + self.per_page - 1) // self.per_page)
+        embed = build_trash_embed(remaining_tasks[:self.per_page], 1, tot_pages, self.lang)
         await interaction.edit_original_response(
             content=f"🧹 {t('trash_purged_all', self.lang, count=count)}",
             embed=embed,

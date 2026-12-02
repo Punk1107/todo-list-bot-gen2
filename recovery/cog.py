@@ -31,10 +31,10 @@ class RecoveryCog(commands.Cog, name="Recovery"):
     )
     @rate_limit_check("command")
     async def trash_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer(ephemeral=True)
 
         guild_id = str(interaction.guild.id) if interaction.guild else None
         tasks = await service.list_trash(uid, guild_id)
@@ -55,10 +55,10 @@ class RecoveryCog(commands.Cog, name="Recovery"):
     @app_commands.describe(task_id="รหัสงานที่ต้องการกู้คืน / Task ID to restore")
     @rate_limit_check("command")
     async def restore_cmd(self, interaction: discord.Interaction, task_id: int) -> None:
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
-        await interaction.response.defer(ephemeral=True)
 
         is_admin = interaction.user.guild_permissions.administrator if interaction.guild else False
         guild_id = str(interaction.guild.id) if interaction.guild else None

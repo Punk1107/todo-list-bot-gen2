@@ -107,7 +107,7 @@ def build_sla_status_embed(project_name: str, status_data: dict[str, Any]) -> di
     color = discord.Color.green() if compliance >= 95 else (discord.Color.orange() if compliance >= 80 else discord.Color.red())
 
     embed = discord.Embed(
-        title=f"📊 Service Level Agreement (SLA) — {project_name}",
+        title=f"📊 Service Level Agreement (SLA) — {project_name}"[:256],
         description=f"อัตราการปฏิบัติตามข้อตกลง SLA (Compliance Rate): **{compliance:.1f}%**",
         color=color,
     )

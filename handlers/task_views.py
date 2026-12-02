@@ -364,7 +364,7 @@ class EditTaskModal(ui.Modal):
     """Modal for editing an existing task — pre-fills current values."""
 
     def __init__(self, task_row, lang: str, tz_name: str = "Asia/Bangkok") -> None:
-        super().__init__(title=t("task_edit_title", lang, task_id=task_row["task_id"]))
+        super().__init__(title=t("task_edit_title", lang, task_id=task_row["task_id"])[:45])
         self.lang    = lang
         self.task_id           = task_row["task_id"]
         self.uid               = task_row["owner_id"]
@@ -1242,13 +1242,18 @@ class TaskActionView(ui.View):
         await interaction.response.defer(ephemeral=True)
         lang = await get_user_lang(interaction.user.id)
         actor_id = str(interaction.user.id)
+        is_role_authorized = False
         if not self._check_owner(interaction):
             from assignments import service as assign_service
             actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
             if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
                 await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                 return
-        row = await db.afetchone("SELECT task, status, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,))
+            is_role_authorized = bool(actor_roles)
+        row = await db.afetchone(
+            "SELECT task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
+            (self.task_id,),
+        )
         if not row:
             await interaction.followup.send(t("task_not_found", lang, task_id=self.task_id), ephemeral=True)
             return
@@ -1261,6 +1266,25 @@ class TaskActionView(ui.View):
         if row["status"] == "Cancelled":
             await interaction.followup.send(t("task_already_cancelled", lang), ephemeral=True)
             return
+
+        if row.get("project_id") is not None:
+            blocker_row = await db.afetchone(
+                """SELECT d.blocked_by_task_id, bt.task
+                   FROM project_task_dependencies d
+                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                   WHERE d.task_id=$1
+                     AND bt.is_deleted=FALSE
+                     AND bt.status != 'Completed'
+                   LIMIT 1""",
+                (self.task_id,),
+            )
+            if blocker_row is not None:
+                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_row['task']}"
+                await interaction.followup.send(
+                    t("proj_task_blocked", lang, blockers=blocker_label),
+                    ephemeral=True,
+                )
+                return
 
         from routine_workflows import service as routine_service
         from routine_workflows.views import DoDForceConfirmView
@@ -1286,10 +1310,22 @@ class TaskActionView(ui.View):
         from assignments.cog import _resolve_role_member_ids
 
         summary_pre = await assign_service.get_assignment_summary(self.task_id)
-        role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
-        signoff_res = await assign_service.handle_task_completion_attempt(
-            self.task_id, actor_id, role_member_ids=role_members, summary=summary_pre
-        )
+        target_guild = interaction.guild
+        task_gid = row.get("guild_id")
+        if summary_pre.role_ids and (target_guild is None or (task_gid and str(target_guild.id) != str(task_gid))):
+            if task_gid and str(task_gid).isdigit() and getattr(interaction, "client", None):
+                target_guild = interaction.client.get_guild(int(task_gid))
+            if target_guild is None and summary_pre.assignment_mode == "all_signoff":
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+        role_members = _resolve_role_member_ids(target_guild, summary_pre.role_ids)
+        try:
+            signoff_res = await assign_service.handle_task_completion_attempt(
+                self.task_id, actor_id, role_member_ids=role_members, summary=summary_pre
+            )
+        except assign_service.AssignmentPermissionError:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
         if not signoff_res.completed:
             waiting = ", ".join(f"<@{u}>" for u in signoff_res.pending_users) or "—"
             await interaction.followup.send(
@@ -1299,7 +1335,7 @@ class TaskActionView(ui.View):
             return
 
         completed = await gamification_service.complete_personal_task(
-            self.task_id, actor_id, allow_assigned=True
+            self.task_id, actor_id, allow_assigned=True, role_authorized=is_role_authorized
         )
         if completed is None:
             await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
@@ -2256,13 +2292,18 @@ class _QuickActionButtons(ui.View):
     async def quick_done(self, interaction: discord.Interaction, button: ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         actor_id = str(interaction.user.id)
+        is_role_authorized = False
         if actor_id != self.uid:
             from assignments import service as assign_service
             actor_roles = [r.id for r in getattr(interaction.user, "roles", [])]
             if not await assign_service.is_user_assigned_to_task(self.task_id, actor_id, actor_roles):
                 await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
                 return
-        r = await db.afetchone("SELECT task, status, is_deleted FROM tasks WHERE task_id=$1", (self.task_id,))
+            is_role_authorized = bool(actor_roles)
+        r = await db.afetchone(
+            "SELECT task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
+            (self.task_id,),
+        )
         if not r:
             await interaction.followup.send(
                 t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True
@@ -2279,6 +2320,25 @@ class _QuickActionButtons(ui.View):
         if r["status"] == "Cancelled":
             await interaction.followup.send(t("task_already_cancelled", self.lang), ephemeral=True)
             return
+
+        if r.get("project_id") is not None:
+            blocker_row = await db.afetchone(
+                """SELECT d.blocked_by_task_id, bt.task
+                   FROM project_task_dependencies d
+                   JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+                   WHERE d.task_id=$1
+                     AND bt.is_deleted=FALSE
+                     AND bt.status != 'Completed'
+                   LIMIT 1""",
+                (self.task_id,),
+            )
+            if blocker_row is not None:
+                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_row['task']}"
+                await interaction.followup.send(
+                    t("proj_task_blocked", self.lang, blockers=blocker_label),
+                    ephemeral=True,
+                )
+                return
 
         from routine_workflows import service as routine_service
         from routine_workflows.views import DoDForceConfirmView
@@ -2304,10 +2364,22 @@ class _QuickActionButtons(ui.View):
         from assignments.cog import _resolve_role_member_ids
 
         summary_pre = await assign_service.get_assignment_summary(self.task_id)
-        role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
-        signoff_res = await assign_service.handle_task_completion_attempt(
-            self.task_id, actor_id, role_member_ids=role_members, summary=summary_pre
-        )
+        target_guild = interaction.guild
+        task_gid = r.get("guild_id")
+        if summary_pre.role_ids and (target_guild is None or (task_gid and str(target_guild.id) != str(task_gid))):
+            if task_gid and str(task_gid).isdigit() and getattr(interaction, "client", None):
+                target_guild = interaction.client.get_guild(int(task_gid))
+            if target_guild is None and summary_pre.assignment_mode == "all_signoff":
+                await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+                return
+        role_members = _resolve_role_member_ids(target_guild, summary_pre.role_ids)
+        try:
+            signoff_res = await assign_service.handle_task_completion_attempt(
+                self.task_id, actor_id, role_member_ids=role_members, summary=summary_pre
+            )
+        except assign_service.AssignmentPermissionError:
+            await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
+            return
         if not signoff_res.completed:
             waiting = ", ".join(f"<@{u}>" for u in signoff_res.pending_users) or "—"
             await interaction.followup.send(
@@ -2317,7 +2389,7 @@ class _QuickActionButtons(ui.View):
             return
 
         completed = await gamification_service.complete_personal_task(
-            self.task_id, actor_id, allow_assigned=True
+            self.task_id, actor_id, allow_assigned=True, role_authorized=is_role_authorized
         )
         if completed is None:
             await interaction.followup.send(t("task_already_done", self.lang), ephemeral=True)
@@ -2409,7 +2481,8 @@ class _QuickActionButtons(ui.View):
         embed = build_task_embed(r, self.lang, self.tz_name)
         view  = TaskActionView(self.task_id, owner_uid, self.lang,
                                is_pinned=bool(r.get("is_pinned", 0)),
-                               current_priority=r.get("priority", 0))
+                               current_priority=r.get("priority", 0),
+                               timeout=900.0)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 
@@ -2456,8 +2529,8 @@ class TodayView(ui.View):
                                       display_mode=display_mode)
         view._update_nav_buttons(page, tot)
         view._update_quickaction(tasks)
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
-        view._message = await interaction.original_response()
+        sent_msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
+        view._message = sent_msg
 
     async def on_timeout(self) -> None:
         _disable_all(self)
@@ -2577,8 +2650,8 @@ class OverdueView(ui.View):
                                       display_mode=display_mode)
         view._update_nav_buttons(page, tot)
         view._update_quickaction(tasks)
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
-        view._message = await interaction.original_response()
+        sent_msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
+        view._message = sent_msg
 
     async def on_timeout(self) -> None:
         _disable_all(self)

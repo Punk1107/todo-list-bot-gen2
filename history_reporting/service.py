@@ -1196,13 +1196,9 @@ async def send_weekly_retrospective_dm(
                 )
             return False
         await user_obj.send(embed=embed, view=view)
-    except discord.Forbidden:
-        log.warning("Cannot send weekly retrospective DM to user %s: DMs closed", user_id)
-        if use_atomic_claim:
-            await db.aexecute(
-                "UPDATE users SET last_retrospective_date = $1 WHERE user_id = $2 AND last_retrospective_date = $3",
-                (prev_retro_date, user_id, retro_data.week_str),
-            )
+    except (discord.Forbidden, discord.NotFound):
+        # Permanent delivery failure (DMs closed / deleted user): keep claim so we don't spam retries all evening
+        log.warning("Cannot send weekly retrospective DM to user %s: DMs closed or user not found", user_id)
         return False
     except Exception as exc:
         log.error("Failed to send weekly retrospective DM to user %s: %s", user_id, exc)

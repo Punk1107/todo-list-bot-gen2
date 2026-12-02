@@ -17,6 +17,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 import discord
 from discord.ext import commands
@@ -454,7 +455,11 @@ async def on_app_command_error(
         return   # Silently ignore — can happen during deploy
     else:
         # ── Record & dispatch unhandled errors ──────────────────────────────
-        cmd_name = interaction.command.name if interaction.command else "-"
+        if interaction.command:
+            qname = getattr(interaction.command, "qualified_name", None)
+            cmd_name = qname if isinstance(qname, str) and qname else str(getattr(interaction.command, "name", "-"))
+        else:
+            cmd_name = "-"
         uid      = str(interaction.user.id)
         gid      = str(interaction.guild_id or "DM")
 

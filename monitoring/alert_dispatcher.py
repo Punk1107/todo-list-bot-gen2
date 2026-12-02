@@ -233,6 +233,8 @@ class AlertDispatcher:
 
     def _evict_dead_channel(self, channel_id: int) -> None:
         now = time.monotonic()
+        if self._default_channel_id == channel_id:
+            self._default_channel_id = None
         dead_guilds = [gid for gid, cid in list(self._guild_channels.items()) if cid == channel_id]
         for gid in dead_guilds:
             self._guild_channels.pop(gid, None)

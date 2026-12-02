@@ -288,9 +288,9 @@ async def set_project_wip_limit(
     await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
 
     val = max(0, int(limit))
-    await db.set_guild_setting(guild_id, f"proj_wip_{project_id}", str(val))
+    await db.set_guild_setting(project.guild_id, f"proj_wip_{project_id}", str(val))
     await log_activity(
-        project_id, guild_id, actor_id, "wip_limit_updated",
+        project_id, project.guild_id, actor_id, "wip_limit_updated",
         f"In_Progress WIP limit set to {val}"
     )
     return val
@@ -998,13 +998,11 @@ async def _get_incomplete_task_blockers(
            JOIN tasks blocker ON blocker.task_id = dependency.blocked_by_task_id
            WHERE dependency.task_id=$1
              AND dependency.project_id=$2
-             AND dependency.guild_id=$3
              AND blocker.project_id=$2
-             AND blocker.guild_id=$3
              AND blocker.status <> 'Completed'
              AND blocker.is_deleted = FALSE
            ORDER BY blocker.task_id""",
-        (task_id, project_id, guild_id),
+        (task_id, project_id),
     )
     return [(int(row["task_id"]), row["task"]) for row in (rows or [])]
 
@@ -1444,6 +1442,7 @@ async def update_task_status(
     task_id: int, project_id: int, guild_id: str,
     new_status: str, actor_id: str, is_guild_admin: bool = False,
     actor_role_ids: list[int] | None = None,
+    role_member_ids: list[str] | None = None,
 ) -> ProjectTask:
     """
     Change a task's status. Valid transitions:
@@ -1535,10 +1534,15 @@ async def update_task_status(
         if task.status != "Completed":
             if getattr(task, "assignment_mode", "first_wins") == "all_signoff":
                 from assignments import service as assign_service
-                signoff = await assign_service.handle_task_completion_attempt(task_id, actor_id)
+                try:
+                    signoff = await assign_service.handle_task_completion_attempt(
+                        task_id, actor_id, role_member_ids=role_member_ids
+                    )
+                except assign_service.AssignmentPermissionError as exc:
+                    raise ProjectPermissionError(str(exc)) from exc
                 if not signoff.completed:
                     await log_activity(
-                        project_id, guild_id, actor_id, "task_signoff",
+                        project_id, target_guild, actor_id, "task_signoff",
                         f"#{task_id} ({len(signoff.signed_users)}/{len(signoff.signed_users) + len(signoff.pending_users)})",
                     )
                     return await get_project_task(task_id, project_id, guild_id)

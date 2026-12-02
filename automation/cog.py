@@ -171,6 +171,10 @@ class AutomationCog(commands.Cog, name="Automation"):
         # Guard against privilege escalation via assign_role ECA actions
         role_act = act_dict.get("assign_role")
         if role_act is not None:
+            perms = getattr(interaction.user, "guild_permissions", None)
+            if not (perms and (perms.administrator or perms.manage_roles)):
+                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+                return
             if not isinstance(role_act, dict) or not interaction.guild:
                 await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
                 return

@@ -300,12 +300,25 @@ async def get_saved_filter(filter_id: int, owner_id: str) -> Optional[SavedFilte
 async def get_saved_filter_by_name(
     owner_id: str, name: str, guild_id: Optional[str] = None
 ) -> Optional[SavedFilter]:
-    """Retrieve a saved filter by exact name for the given owner."""
+    """Retrieve a saved filter by exact name scoped to the active guild (or global)."""
     clean_name = name.strip()
-    row = await db.afetchone(
-        "SELECT * FROM saved_filters WHERE owner_id=$1 AND LOWER(name)=LOWER($2)",
-        (owner_id, clean_name),
-    )
+    if guild_id is not None:
+        row = await db.afetchone(
+            """SELECT * FROM saved_filters
+               WHERE owner_id=$1 AND LOWER(name)=LOWER($2)
+                 AND (guild_id=$3 OR guild_id IS NULL)
+               ORDER BY (guild_id = $3) DESC NULLS LAST
+               LIMIT 1""",
+            (owner_id, clean_name, guild_id),
+        )
+    else:
+        row = await db.afetchone(
+            """SELECT * FROM saved_filters
+               WHERE owner_id=$1 AND LOWER(name)=LOWER($2)
+                 AND guild_id IS NULL
+               LIMIT 1""",
+            (owner_id, clean_name),
+        )
     return SavedFilter.from_record(row) if row else None
 
 
@@ -317,7 +330,8 @@ async def list_saved_filters(
         """SELECT * FROM saved_filters
            WHERE owner_id=$1
              AND (guild_id=$2 OR guild_id IS NULL OR $2 IS NULL)
-           ORDER BY updated_at DESC, name ASC""",
+           ORDER BY updated_at DESC, name ASC
+           LIMIT 50""",
         (owner_id, guild_id),
     )
     return [SavedFilter.from_record(r) for r in (rows or [])]
@@ -387,7 +401,8 @@ async def execute_saved_filter(
         user_ph = f"${idx}"
         guild_ph = f"${idx + 1}"
         where_clauses.append(
-            f"(t.owner_id = {user_ph} OR (t.guild_id = {guild_ph} AND COALESCE(t.is_private, FALSE) = FALSE "
+            f"((t.owner_id = {user_ph} AND (t.guild_id = {guild_ph} OR t.guild_id IS NULL)) "
+            f"OR (t.guild_id = {guild_ph} AND COALESCE(t.is_private, FALSE) = FALSE "
             f"AND t.project_id IS NOT NULL AND EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id "
             f"AND (p.owner_id = {user_ph} OR EXISTS ("
             f"SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = {user_ph})))))"

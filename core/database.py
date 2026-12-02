@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 46   # bump when adding migrations below
+SCHEMA_VERSION = 47   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1892,6 +1892,27 @@ MIGRATIONS: list[tuple[int, str]] = [
         WHERE is_active = TRUE;
 
     INSERT INTO schema_version VALUES (46) ON CONFLICT (version) DO UPDATE SET version=46;
+    """),
+
+    # ── v47: Performance & Stability Phase 5 — Janitor Indexes, Attachment Index & Retro Idempotency ──
+    (47, """
+    -- 1. Partial indexes for Janitor trash cleanup & archival scans
+    CREATE INDEX IF NOT EXISTS idx_tasks_deleted_at
+        ON tasks(deleted_at)
+        WHERE is_deleted = TRUE;
+    CREATE INDEX IF NOT EXISTS idx_tasks_archive_eligible
+        ON tasks((COALESCE(completed_at, updated_at)))
+        WHERE status IN ('Completed', 'Cancelled') AND is_deleted = FALSE;
+
+    -- 2. Attachment lookup index for permanent delete & GDPR erasure cleanup
+    CREATE INDEX IF NOT EXISTS idx_task_attachments_task_id
+        ON task_attachments(task_id);
+
+    -- 3. Idempotent retro action-item conversion timestamp
+    ALTER TABLE sprint_retros
+        ADD COLUMN IF NOT EXISTS converted_at TIMESTAMPTZ;
+
+    INSERT INTO schema_version VALUES (47) ON CONFLICT (version) DO UPDATE SET version=47;
     """),
 ]
 

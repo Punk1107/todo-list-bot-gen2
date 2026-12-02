@@ -143,10 +143,25 @@ class QuestsCog(commands.Cog, name="Quests"):
             title="📜 ประวัติภารกิจ Server Co-op Quests",
             color=discord.Color.purple(),
         )
+        now_utc = datetime.now(timezone.utc)
         for q in quests:
-            status_icon = "✅ สำเร็จแล้ว" if q.is_completed else ("⏳ กำลังดำเนินอยู่" if q.status == "active" else "❌ หมดเวลา")
+            end_dt = q.end_date
+            if isinstance(end_dt, str):
+                try:
+                    end_dt = datetime.fromisoformat(end_dt)
+                except ValueError:
+                    end_dt = None
+            if end_dt is not None and end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=timezone.utc)
+            is_expired = bool(end_dt is not None and end_dt <= now_utc)
+            if q.is_completed:
+                status_icon = "✅ สำเร็จแล้ว"
+            elif q.status == "active" and not is_expired:
+                status_icon = "⏳ กำลังดำเนินอยู่"
+            else:
+                status_icon = "❌ หมดเวลา"
             embed.add_field(
-                name=f"#{q.quest_id} {q.title}",
+                name=f"#{q.quest_id} {q.title}"[:256],
                 value=(
                     f"• สถานะ: **{status_icon}**\n"
                     f"• ความคืบหน้า: `{q.completed_tasks:,}/{q.target_tasks:,}` ({q.progress_pct}%)\n"

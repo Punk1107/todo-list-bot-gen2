@@ -38,7 +38,7 @@ CREATE POLICY projects_update ON projects
         owner_id = current_app_user()
         OR (
             get_project_role(project_id, current_app_user()) = 'lead'
-            AND owner_id = (SELECT p.owner_id FROM projects p WHERE p.project_id = projects.project_id)
+            AND owner_id IS NOT DISTINCT FROM get_project_owner(projects.project_id)
         )
     );
 

@@ -151,7 +151,7 @@ async def execute_actions(
         try:
             channel = bot.get_channel(int(ch_id)) if bot else None
             if channel and _channel_belongs_to_guild(channel, guild):
-                await channel.send(msg_text)
+                await channel.send(msg_text, allowed_mentions=discord.AllowedMentions.none())
                 results.append(f"Notified channel {ch_id}")
             elif channel:
                 log.warning("Blocked cross-guild automation notify_channel to %s", ch_id)
@@ -164,6 +164,7 @@ async def execute_actions(
         new_tag = (add_tag_act.get("tag") if isinstance(add_tag_act, dict) else str(add_tag_act)).strip()
         if new_tag:
             try:
+                tag_updated = False
                 if getattr(db, "_pool", None) is not None and not hasattr(db.fetchone, "assert_called"):
                     async with db.acquire(timeout=10.0) as conn:
                         async with conn.transaction():
@@ -181,7 +182,9 @@ async def execute_actions(
                                     updated_tags,
                                     int(task_id),
                                 )
-                                db.query_cache.invalidate_table("tasks")
+                                tag_updated = True
+                    if tag_updated:
+                        db.query_cache.invalidate_table("tasks")
                 else:
                     row = await db.fetchone("SELECT tags FROM tasks WHERE task_id = $1", int(task_id))
                     curr_tags = (row.get("tags") or "") if row else ""
@@ -248,23 +251,39 @@ async def execute_actions(
                     creator_id = context.get("rule_created_by")
                     if not blocked and creator_id is not None:
                         try:
-                            creator = guild.get_member(int(creator_id))
+                            creator_int = int(creator_id)
+                            creator = guild.get_member(creator_int)
+                            if creator is None and hasattr(guild, "fetch_member"):
+                                try:
+                                    creator = await guild.fetch_member(creator_int)
+                                except Exception:
+                                    creator = None
                         except (ValueError, TypeError):
                             creator = None
-                        is_owner = (
-                            getattr(guild, "owner_id", None) is not None
-                            and creator is not None
-                            and guild.owner_id == creator.id
-                        )
-                        creator_top_pos = getattr(getattr(creator, "top_role", None), "position", None)
-                        if (
-                            creator is not None
-                            and not is_owner
-                            and isinstance(role_pos, int)
-                            and isinstance(creator_top_pos, int)
-                            and role_pos >= creator_top_pos
-                        ):
+                        if creator is None:
+                            # Fail-closed: creator left guild or cannot be verified
                             blocked = True
+                        else:
+                            is_owner = (
+                                getattr(guild, "owner_id", None) is not None
+                                and guild.owner_id == creator.id
+                            )
+                            creator_perms = getattr(creator, "guild_permissions", None)
+                            has_role_perm = is_owner or (
+                                creator_perms is not None
+                                and (
+                                    getattr(creator_perms, "administrator", False) is True
+                                    or getattr(creator_perms, "manage_roles", False) is True
+                                )
+                            )
+                            creator_top_pos = getattr(getattr(creator, "top_role", None), "position", None)
+                            if not has_role_perm or (
+                                not is_owner
+                                and isinstance(role_pos, int)
+                                and isinstance(creator_top_pos, int)
+                                and role_pos >= creator_top_pos
+                            ):
+                                blocked = True
                     if blocked:
                         log.warning("Blocked unsafe automation assign_role role_id=%s in guild=%s", role_id, getattr(guild, "id", None))
                     else:
@@ -305,7 +324,8 @@ async def dispatch_event(
     rows = await db.fetchall(
         """SELECT * FROM automation_rules
            WHERE guild_id = $1 AND trigger_event = $2 AND is_active = TRUE
-           ORDER BY rule_id ASC""",
+           ORDER BY rule_id ASC
+           LIMIT 100""",
         str(guild_id),
         str(trigger_event),
     )
@@ -339,7 +359,13 @@ async def create_rule(
     action_json: dict[str, Any],
     created_by: Optional[str] = None,
 ) -> int:
-    """Inserts a new ECA automation rule."""
+    """Inserts a new ECA automation rule (capped at 50 active rules per guild)."""
+    count_row = await db.fetchone(
+        "SELECT COUNT(*) AS cnt FROM automation_rules WHERE guild_id = $1",
+        str(guild_id),
+    )
+    if count_row and int(count_row.get("cnt") or 0) >= 50:
+        raise ValueError("Maximum of 50 automation rules per server reached.")
     row = await db.fetchone(
         """INSERT INTO automation_rules
            (guild_id, name, trigger_event, condition_json, action_json, is_active, created_by, created_at)
@@ -554,7 +580,7 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
         if bot and channel_id:
             ch = bot.get_channel(int(channel_id))
             if ch:
-                lead_mention = f"<@{lead_id}>" if lead_id else "@here"
+                lead_mention = f"<@{lead_id}>" if lead_id else "Project Lead"
                 embed = discord.Embed(
                     title="🚨 [Escalation Level 2] Critical Task Pending > 18h!",
                     description=(
@@ -567,7 +593,14 @@ async def check_and_escalate_tasks(bot: Any) -> list[dict[str, Any]]:
                     )[:4096],
                     color=discord.Color.red(),
                 )
-                send_coros.append(_send_channel_bounded(ch, content=lead_mention, embed=embed))
+                send_coros.append(
+                    _send_channel_bounded(
+                        ch,
+                        content=f"<@{lead_id}>" if lead_id else None,
+                        embed=embed,
+                        allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+                    )
+                )
         escalations.append({"task_id": task_id, "level": 2, "task": task_title})
 
     if send_coros:
