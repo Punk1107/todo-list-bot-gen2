@@ -914,7 +914,7 @@ class TestCommandDoneDeadlockAndResilienceFixes:
         assert mock_conn.execute.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_done_command_in_dm_does_not_send_duplicate_dm_and_reuses_summary(self) -> None:
+    async def test_done_command_in_dm_sends_both_ephemeral_and_persistent_message_and_reuses_summary(self) -> None:
         from assignments.models import AssignmentSummary
         from handlers.tasks_cog import TasksCog
 
@@ -948,8 +948,11 @@ class TestCommandDoneDeadlockAndResilienceFixes:
 
         # get_assignment_summary called only once (reused by handle_task_completion_attempt)
         assert mock_sum.await_count == 1
+        # Sends both the ephemeral slash-command followup AND the persistent non-ephemeral DM embed
+        dm_inter.response.defer.assert_awaited_once_with(ephemeral=True)
         dm_inter.followup.send.assert_awaited_once()
-        mock_send_dm.assert_not_awaited()
+        mock_send_dm.assert_awaited_once()
+        assert mock_send_dm.call_args.kwargs["embed"].title.startswith("✅")
 
     @pytest.mark.asyncio
     async def test_quick_action_buttons_prevent_assignee_from_pinning_or_snoozing_owners_task(self) -> None:
