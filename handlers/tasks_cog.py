@@ -617,13 +617,12 @@ class TasksCog(commands.Cog, name="Tasks"):
         )
         embed.set_footer(text=t("footer_text", lang))
         await interaction.followup.send(embed=embed)
-        if interaction.guild is not None:
-            dm_embed = discord.Embed(
-                title=done_msg,
-                color=0x57F287,
-            )
-            dm_embed.set_footer(text=t("footer_text", lang))
-            await _send_dm(interaction.user, embed=dm_embed)
+        dm_embed = discord.Embed(
+            title=done_msg,
+            color=0x57F287,
+        )
+        dm_embed.set_footer(text=t("footer_text", lang))
+        await _send_dm(interaction.user, embed=dm_embed)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /delete
