@@ -811,6 +811,23 @@ STRINGS = {
     "habit2_calendar_title":     "Матрица привычек за месяц",
     "habit2_empty":              "ℹ️ У вас ещё нет активных привычек. Создайте первую с помощью `/habit create`!",
     "analytics_wrapped_title":   "Постер Productivity Wrapped",
+    "boss_spawned_title":        "Появился еженедельный босс гильдии!",
+    "boss_no_active":            "ℹ️ Сейчас в этом сервере нет активного босса. Админ может призвать его через `/quest boss action:spawn`.",
+    "boss_strike_hit":           "⚔️ Нанесено **{damage:,} урона** боссу **{boss}**! Осталось HP: `{hp:,}/{max_hp:,}`.",
+    "boss_defeated_msg":         "**{boss}** ПОВЕРЖЕН! Награды по Шепли распределены между **{raiders}** участниками!",
+    "trophy_roles_synced":       "🎖️ Автоматически выданы трофейные роли: **{roles}**!",
+    "trophy_roles_none_new":     "ℹ️ У вас уже есть все доступные трофейные роли.",
+    "trophy_roles_empty":        "ℹ️ На этом сервере пока нет настроек трофейных ролей.",
+    "trophy_role_removed":       "🗑️ Привязка трофейной роли удалена.",
+    "trophy_role_saved":         "✅ Привязано `{trigger}` ➔ {role} для автовыдачи ролей!",
+    "shop_title":                "Магазин наград Focus Coins",
+    "shop_purchased":            "🎉 Куплено **{item}** за `🪙 {price:,} Focus Coins`! Остаток: `{balance:,}`.",
+    "shop_item_added":           "✅ Добавлен товар **#{item_id} {name}** (`🪙 {price:,} Focus Coins`).",
+    "shop_inventory_title":      "Ваш инвентарь наград",
+    "league_title":              "Сезонная лига гильдии",
+    "league_advanced":           "🏆 Старт **Сезона #{season}**! Повышено: `{promoted}` · Понижено: `{demoted}` · Выполнен мягкий сброс.",
+    "duel_opponent_only":        "⛔ Только вызванный соперник может принять или отклонить дуэль.",
+    "duel_none":                 "ℹ️ У вас сейчас нет активных или ожидающих дуэлей.",
 
 
     # --- Project Dashboard Button Labels ---

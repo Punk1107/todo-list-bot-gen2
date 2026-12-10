@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 55   # bump when adding migrations below
+SCHEMA_VERSION = 56   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -217,6 +217,12 @@ _KNOWN_TABLES = {
     # Gen 6.0 Pillar 6
     "goal_objectives", "goal_key_results", "goal_kr_history",
     "user_habits", "habit_logs",
+    # Gen 6.0 Pillar 7
+    "guild_boss_raids", "guild_boss_damage_log",
+    "guild_shop_items", "user_shop_purchases", "coin_transactions",
+    "user_rpg_talents", "user_bounty_claims",
+    "guild_league_seasons", "guild_league_entries",
+    "guild_trophy_roles", "productivity_duels", "duel_ratings",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2383,6 +2389,178 @@ MIGRATIONS: list[tuple[int, str]] = [
         ON habit_logs (habit_id, log_date DESC);
 
     INSERT INTO schema_version VALUES (55) ON CONFLICT (version) DO UPDATE SET version=55;
+    """),
+
+    # ── v56: Gen 6.0 Pillar 7 — Gamification 3.0 (Boss Raids, Economy, Talents, Leagues, Duels) ──
+    (56, """
+    -- Focus Coins & Custom RPG Title on users
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS focus_coins INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_rpg_title TEXT;
+
+    -- F36: Turn-Based Guild Boss Raids
+    CREATE TABLE IF NOT EXISTS guild_boss_raids (
+        boss_id          SERIAL PRIMARY KEY,
+        guild_id         TEXT NOT NULL,
+        name             TEXT NOT NULL,
+        archetype        TEXT NOT NULL DEFAULT 'dragon',
+        max_hp           INTEGER NOT NULL CHECK (max_hp > 0),
+        current_hp       INTEGER NOT NULL CHECK (current_hp >= 0),
+        weakness_tags    JSONB NOT NULL DEFAULT '[]'::jsonb,
+        reward_coins     INTEGER NOT NULL DEFAULT 500,
+        reward_exp       INTEGER NOT NULL DEFAULT 600,
+        status           TEXT NOT NULL DEFAULT 'active'
+                         CHECK (status IN ('active', 'defeated', 'expired')),
+        spawned_by       TEXT NOT NULL,
+        ends_at          TIMESTAMPTZ NOT NULL,
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_boss_active
+        ON guild_boss_raids (guild_id, status);
+
+    CREATE TABLE IF NOT EXISTS guild_boss_damage_log (
+        hit_id      BIGSERIAL PRIMARY KEY,
+        boss_id     INTEGER NOT NULL REFERENCES guild_boss_raids(boss_id) ON DELETE CASCADE,
+        user_id     TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        damage      INTEGER NOT NULL CHECK (damage > 0),
+        is_crit     BOOLEAN NOT NULL DEFAULT FALSE,
+        reason      TEXT NOT NULL DEFAULT '',
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_boss_dmg_boss
+        ON guild_boss_damage_log (boss_id, created_at DESC);
+
+    -- F37: Focus Coins Economy & Guild Reward Store
+    CREATE TABLE IF NOT EXISTS guild_shop_items (
+        item_id     SERIAL PRIMARY KEY,
+        guild_id    TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        price       INTEGER NOT NULL CHECK (price > 0),
+        item_kind   TEXT NOT NULL DEFAULT 'ticket'
+                    CHECK (item_kind IN ('streak_freeze', 'custom_title', 'ticket', 'role_perk')),
+        payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
+        stock       INTEGER,
+        is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+        created_by  TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_items_guild
+        ON guild_shop_items (guild_id, is_active);
+
+    CREATE TABLE IF NOT EXISTS user_shop_purchases (
+        purchase_id  BIGSERIAL PRIMARY KEY,
+        guild_id     TEXT NOT NULL,
+        user_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        item_id      INTEGER REFERENCES guild_shop_items(item_id) ON DELETE SET NULL,
+        item_name    TEXT NOT NULL,
+        item_kind    TEXT NOT NULL,
+        price_paid   INTEGER NOT NULL,
+        purchased_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_purchases_user
+        ON user_shop_purchases (user_id, purchased_at DESC);
+
+    CREATE TABLE IF NOT EXISTS coin_transactions (
+        tx_id      BIGSERIAL PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        amount     INTEGER NOT NULL,
+        reason     TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_coin_tx_user_time
+        ON coin_transactions (user_id, created_at DESC);
+
+    -- F38: RPG Talent Skill Tree (4 Branches)
+    CREATE TABLE IF NOT EXISTS user_rpg_talents (
+        user_id        TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        sprinter       INTEGER NOT NULL DEFAULT 0 CHECK (sprinter BETWEEN 0 AND 5),
+        deep_monk      INTEGER NOT NULL DEFAULT 0 CHECK (deep_monk BETWEEN 0 AND 5),
+        guild_paladin  INTEGER NOT NULL DEFAULT 0 CHECK (guild_paladin BETWEEN 0 AND 5),
+        knowledge_sage INTEGER NOT NULL DEFAULT 0 CHECK (knowledge_sage BETWEEN 0 AND 5),
+        updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- F39: Procedural Daily & Weekly Bounty Board Claims
+    CREATE TABLE IF NOT EXISTS user_bounty_claims (
+        user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        bounty_key    TEXT NOT NULL,
+        period_key    TEXT NOT NULL,
+        exp_awarded   INTEGER NOT NULL DEFAULT 0,
+        coins_awarded INTEGER NOT NULL DEFAULT 0,
+        claimed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, bounty_key, period_key)
+    );
+
+    -- F40: Seasonal Guild Leagues & Soft-Reset Divisions
+    CREATE TABLE IF NOT EXISTS guild_league_seasons (
+        season_id  SERIAL PRIMARY KEY,
+        guild_id   TEXT NOT NULL,
+        season_num INTEGER NOT NULL DEFAULT 1,
+        starts_at  TIMESTAMPTZ NOT NULL,
+        ends_at    TIMESTAMPTZ NOT NULL,
+        status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_league_seasons_guild
+        ON guild_league_seasons (guild_id, status);
+
+    CREATE TABLE IF NOT EXISTS guild_league_entries (
+        season_id    INTEGER NOT NULL REFERENCES guild_league_seasons(season_id) ON DELETE CASCADE,
+        user_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        division     TEXT NOT NULL DEFAULT 'Bronze'
+                     CHECK (division IN ('Bronze', 'Silver', 'Gold', 'Platinum', 'Mythic')),
+        points       DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        wins_or_hits INTEGER NOT NULL DEFAULT 0,
+        total_trials INTEGER NOT NULL DEFAULT 0,
+        wilson_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (season_id, user_id)
+    );
+
+    -- F41: Guild Trophy Discord Role Auto-Sync
+    CREATE TABLE IF NOT EXISTS guild_trophy_roles (
+        mapping_id    SERIAL PRIMARY KEY,
+        guild_id      TEXT NOT NULL,
+        trigger_type  TEXT NOT NULL CHECK (trigger_type IN ('rpg_level', 'achievement_badge')),
+        trigger_value TEXT NOT NULL,
+        role_id       BIGINT NOT NULL,
+        created_by    TEXT NOT NULL,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (guild_id, trigger_type, trigger_value)
+    );
+
+    -- F43: Opt-In Productivity Duels & Glicko-2 Ratings
+    CREATE TABLE IF NOT EXISTS productivity_duels (
+        duel_id          SERIAL PRIMARY KEY,
+        guild_id         TEXT NOT NULL,
+        channel_id       TEXT NOT NULL,
+        challenger_id    TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        opponent_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        duration_hours   INTEGER NOT NULL DEFAULT 24 CHECK (duration_hours IN (24, 72)),
+        status           TEXT NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending', 'active', 'completed', 'declined', 'cancelled')),
+        challenger_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        opponent_score   DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        winner_id        TEXT,
+        started_at       TIMESTAMPTZ,
+        ends_at          TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_duels_active
+        ON productivity_duels (status, ends_at)
+        WHERE status = 'active';
+
+    CREATE TABLE IF NOT EXISTS duel_ratings (
+        user_id    TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        rating     DOUBLE PRECISION NOT NULL DEFAULT 1500.0,
+        rd         DOUBLE PRECISION NOT NULL DEFAULT 350.0,
+        volatility DOUBLE PRECISION NOT NULL DEFAULT 0.06,
+        wins       INTEGER NOT NULL DEFAULT 0,
+        losses     INTEGER NOT NULL DEFAULT 0,
+        draws      INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    INSERT INTO schema_version VALUES (56) ON CONFLICT (version) DO UPDATE SET version=56;
     """),
 ]
 

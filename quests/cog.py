@@ -3,6 +3,7 @@ quests/cog.py — Discord Slash Command Cog for Server Co-op Quests and Guild Ra
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Optional
@@ -11,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from locales.i18n import t
-from quests import service
+from quests import boss_renderer, boss_service, service
 from quests.views import build_quest_embed
 from utils.helpers import ensure_user, get_user_lang
 
@@ -171,6 +172,126 @@ class QuestsCog(commands.Cog, name="Quests"):
                 inline=False,
             )
         await interaction.response.send_message(embed=embed)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 36: Turn-Based Weekly Guild Boss Raids (/quest boss)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @quest.command(
+        name="boss",
+        description="🐉 Turn-based Weekly Guild Boss Raid with HP phases, 2x Crits & Battle Card PNG",
+    )
+    @app_commands.describe(
+        action="View live boss battle card, spawn a new weekly boss (Admin), or strike now",
+        name="Optional custom boss name (when spawning)",
+        archetype="Boss archetype: dragon, golem, hydra, or leviathan",
+        hp="Boss max HP (200-50000, default: 2500)",
+        weakness_tags="Comma-separated weakness tags for 2x Critical hits (e.g. urgent,backend)",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="⚔️ View Boss Battle Card", value="view"),
+            app_commands.Choice(name="🔥 Strike Active Boss", value="attack"),
+            app_commands.Choice(name="🐉 Spawn Weekly Boss (Admin)", value="spawn"),
+        ],
+        archetype=[
+            app_commands.Choice(name="🐉 Procrastination Dragon", value="dragon"),
+            app_commands.Choice(name="🗿 Tech-Debt Golem", value="golem"),
+            app_commands.Choice(name="🐍 Scope-Creep Hydra", value="hydra"),
+            app_commands.Choice(name="🦑 Deadline Leviathan", value="leviathan"),
+        ],
+    )
+    async def quest_boss(
+        self,
+        interaction: discord.Interaction,
+        action: str = "view",
+        name: Optional[str] = None,
+        archetype: str = "dragon",
+        hp: int = 2500,
+        weakness_tags: str = "urgent,backend,bugfix",
+    ) -> None:
+        if not interaction.guild_id:
+            await interaction.response.send_message(
+                "❌ คำสั่งนี้ใช้งานได้เฉพาะในเซิร์ฟเวอร์เท่านั้น / Server only.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        gid = str(interaction.guild_id)
+
+        if action == "spawn":
+            perms = interaction.permissions if interaction.permissions else None
+            if not (perms and (perms.administrator or perms.manage_guild)):
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+            boss = await boss_service.spawn_boss(
+                gid,
+                uid,
+                name=name,
+                archetype=archetype,
+                max_hp=hp,
+                weakness_tags_csv=weakness_tags,
+            )
+            png = await asyncio.to_thread(boss_renderer.render_boss_battle_card, boss)
+            embed = discord.Embed(
+                title=f"🐉 {t('boss_spawned_title', lang)} — {boss.name}",
+                description=(
+                    f"**HP:** `{boss.current_hp:,}/{boss.max_hp:,}` · **{boss.phase_label}**\n"
+                    f"**Weaknesses (2x CRIT):** `{', '.join(boss.weakness_tags) or 'P5-P7'}`\n"
+                    f"**Bounty Pool (Shapley F123):** `+{boss.reward_coins:,} Coins` + `+{boss.reward_exp:,} EXP`"
+                ),
+                color=0xED4245,
+            )
+            embed.set_image(url="attachment://boss_battle.png")
+            await interaction.followup.send(embed=embed, file=discord.File(png, filename="boss_battle.png"))
+            return
+
+        if action == "attack":
+            hit = await boss_service.strike_active_boss(
+                gid,
+                uid,
+                priority=4,
+                task_tags="",
+                reason=f"Direct Raid Strike by {interaction.user.display_name}",
+            )
+            if hit is None:
+                await interaction.followup.send(t("boss_no_active", lang), ephemeral=True)
+                return
+            crit_s = " 💥 **CRITICAL 2x!**" if hit["is_crit"] else ""
+            msg = t(
+                "boss_strike_hit",
+                lang,
+                boss=hit["boss_name"],
+                damage=hit["damage"],
+                hp=hit["remaining_hp"],
+                max_hp=hit["max_hp"],
+            ) + crit_s
+            if hit["defeated"]:
+                msg += "\n🏆 " + t("boss_defeated_msg", lang, boss=hit["boss_name"], raiders=len(hit["payouts"]))
+            await interaction.followup.send(msg)
+            return
+
+        # Default: view live Boss Battle Card PNG
+        boss = await boss_service.get_active_boss(gid)
+        if not boss:
+            await interaction.followup.send(t("boss_no_active", lang), ephemeral=True)
+            return
+        png = await asyncio.to_thread(boss_renderer.render_boss_battle_card, boss)
+        embed = discord.Embed(
+            title=f"🐉 {boss.name} — {boss.phase_label}",
+            description=(
+                f"**HP:** `{boss.current_hp:,} / {boss.max_hp:,}` ({boss.hp_pct:.1f}%)\n"
+                f"**Ends:** <t:{int(boss.ends_at.timestamp())}:R> · "
+                f"**Shapley Bounty Pool:** `{boss.reward_coins:,} Coins` + `{boss.reward_exp:,} EXP`"
+            ),
+            color=0xED4245 if boss.phase >= 2 else 0x9B59B6,
+        )
+        embed.set_image(url="attachment://boss_battle.png")
+        await interaction.followup.send(embed=embed, file=discord.File(png, filename="boss_battle.png"))
 
 
 async def setup(bot: commands.Bot) -> None:

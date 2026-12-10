@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from core.database import db
-from gamification import rpg, service, vacation
+from gamification import card_renderer, economy, rpg, service, vacation, views as gamify_views
 from locales.i18n import t
 from utils.helpers import get_user_lang, ensure_user
 from visualization import render_block_sparkline, render_braille_wave, render_streak_heatmap
@@ -27,9 +27,11 @@ class GamificationCog(commands.Cog, name="Gamification"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.streak_reminder_loop.start()
+        self.duel_settlement_loop.start()
 
     def cog_unload(self) -> None:
         self.streak_reminder_loop.cancel()
+        self.duel_settlement_loop.cancel()
 
     @app_commands.command(
         name="streak",
@@ -223,6 +225,563 @@ class GamificationCog(commands.Cog, name="Gamification"):
             embed.description = t("leaderboard_empty", lang)
 
         await interaction.response.send_message(embed=embed)
+
+    # ── Feature 38: /rpg talents ──────────────────────────────────────────────
+
+    @rpg_group.command(
+        name="talents",
+        description="🌟 View & allocate RPG Talent Points across 4 specialization skill branches",
+    )
+    async def rpg_talents(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        tal = await economy.get_user_talents(uid)
+        view = gamify_views.TalentTreeView(uid, tal)
+        await interaction.followup.send(embed=gamify_views.build_talent_embed(tal), view=view, ephemeral=True)
+
+    # ── Feature 42: /rpg card (Pillow 6-Axis Character Card PNG) ──────────────
+
+    @rpg_group.command(
+        name="card",
+        description="🃏 Render your shareable Pillow RPG Character & 6-Axis Radar Stats Card PNG",
+    )
+    @app_commands.describe(member="Optional server member whose RPG card to display")
+    async def rpg_card(
+        self,
+        interaction: discord.Interaction,
+        member: Optional[discord.Member] = None,
+    ) -> None:
+        await interaction.response.defer(thinking=True)
+        target = member or interaction.user
+        uid = str(target.id)
+        caller = str(interaction.user.id)
+        if uid == caller and not getattr(target, "bot", False):
+            await ensure_user(uid)
+
+        profile = await rpg.get_user_rpg_profile(uid)
+        tal = await economy.get_user_talents(uid)
+        coins = await economy.get_user_coin_balance(uid)
+        duel_r = await economy.get_duel_rating(uid)
+
+        u_extra = await db.fetchone(
+            "SELECT custom_rpg_title FROM users WHERE user_id = $1",
+            (uid,),
+        )
+        display_title = (
+            str(u_extra["custom_rpg_title"])
+            if (u_extra and u_extra.get("custom_rpg_title"))
+            else str(profile.get("title") or "Task Initiate")
+        )
+        f_row = await db.fetchone(
+            "SELECT COALESCE(total_focus_seconds, 0) AS secs FROM user_focus_milestones WHERE user_id = $1",
+            (uid,),
+        )
+        k_row = await db.fetchone(
+            "SELECT COUNT(*) AS cnt FROM peer_kudos WHERE from_user_id = $1 OR to_user_id = $1",
+            (uid,),
+        )
+        b_row = await db.fetchone(
+            "SELECT COALESCE(SUM(damage), 0) AS dmg FROM guild_boss_damage_log WHERE user_id = $1",
+            (uid,),
+        )
+
+        tot_comp = int(profile.get("total_completed") or 0)
+        high_comp = int(profile.get("p7_count") or 0) + int(profile.get("p5_p6_count") or 0)
+        focus_hrs = float((f_row or {}).get("secs") or 0) / 3600.0
+        kudos_cnt = int((k_row or {}).get("cnt") or 0)
+        boss_dmg = int((b_row or {}).get("dmg") or 0)
+
+        stats_6axis = {
+            "Speed": min(100.0, 20.0 + tot_comp * 1.5),
+            "Focus": min(100.0, 18.0 + focus_hrs * 4.0),
+            "Consistency": min(100.0, 18.0 + int(profile.get("streak_days") or 0) * 4.5),
+            "Teamwork": min(100.0, 18.0 + kudos_cnt * 6.0),
+            "Quality": min(100.0, 25.0 + high_comp * 3.5),
+            "Boss": min(100.0, 15.0 + boss_dmg / 40.0),
+        }
+        badge_names = [str(b.get("type") if isinstance(b, dict) else b) for b in (profile.get("badges") or [])]
+
+        png_buf = await asyncio.to_thread(
+            card_renderer.render_rpg_character_card,
+            username=target.display_name,
+            title=display_title,
+            level=int(profile["level"]),
+            total_exp=int(profile["total_exp"]),
+            current_level_exp=int(profile["current_level_exp"]),
+            next_level_exp=int(profile["next_level_exp"]),
+            progress_pct=float(profile["progress_pct"]),
+            focus_coins=coins,
+            streak_days=int(profile["streak_days"]),
+            duel_rating=duel_r.rating,
+            stats_6axis=stats_6axis,
+            talents={
+                "sprinter": tal.sprinter,
+                "deep_monk": tal.deep_monk,
+                "guild_paladin": tal.guild_paladin,
+                "knowledge_sage": tal.knowledge_sage,
+            },
+            badges=badge_names,
+        )
+        embed = discord.Embed(
+            title=f"🃏 {target.display_name} — Lv.{profile['level']} {display_title}",
+            description=f"🪙 `{coins:,} Focus Coins` · 🔥 `{profile['streak_days']}d Streak` · ⚔️ `{duel_r.rating:.0f} Duel Elo`",
+            color=0x5865F2,
+        )
+        embed.set_image(url="attachment://rpg_card.png")
+        await interaction.followup.send(embed=embed, file=discord.File(png_buf, filename="rpg_card.png"))
+
+    # ── Feature 41: /rpg trophy-role (Guild Trophy Role Auto-Sync) ────────────
+
+    @rpg_group.command(
+        name="trophy-role",
+        description="🎖️ Map RPG Levels or Achievement Badges to auto-synced Discord Roles (Admin)",
+    )
+    @app_commands.describe(
+        action="Set mapping, list mappings, remove mapping, or sync your roles now",
+        trigger_type="Unlock condition type: rpg_level or achievement_badge",
+        trigger_value="Required level number (e.g. 10) or badge name (e.g. 100h)",
+        role="Discord role to grant automatically",
+        mapping_id="Mapping ID to remove (when action is remove)",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="➕ Set Trophy Role Mapping (Admin)", value="set"),
+            app_commands.Choice(name="📋 List Server Trophy Roles", value="list"),
+            app_commands.Choice(name="🗑️ Remove Mapping (Admin)", value="remove"),
+            app_commands.Choice(name="🔄 Sync My Trophy Roles Now", value="sync"),
+        ],
+        trigger_type=[
+            app_commands.Choice(name="RPG Level Threshold", value="rpg_level"),
+            app_commands.Choice(name="Achievement / Focus Badge", value="achievement_badge"),
+        ],
+    )
+    @app_commands.guild_only()
+    async def rpg_trophy_role(
+        self,
+        interaction: discord.Interaction,
+        action: str = "list",
+        trigger_type: Optional[str] = None,
+        trigger_value: Optional[str] = None,
+        role: Optional[discord.Role] = None,
+        mapping_id: Optional[int] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
+            return
+
+        gid = str(interaction.guild.id)
+        if action == "sync":
+            granted = await economy.sync_member_trophy_roles(interaction.guild, interaction.user)
+            if granted:
+                await interaction.followup.send(
+                    t("trophy_roles_synced", lang, roles=", ".join(granted)),
+                    ephemeral=True,
+                )
+            else:
+                await interaction.followup.send(t("trophy_roles_none_new", lang), ephemeral=True)
+            return
+
+        if action == "list":
+            rows = await economy.list_trophy_role_mappings(gid)
+            if not rows:
+                await interaction.followup.send(t("trophy_roles_empty", lang), ephemeral=True)
+                return
+            lines = [
+                f"`#{r['mapping_id']}` **{r['trigger_type']}** = `{r['trigger_value']}` ➔ <@&{r['role_id']}>"
+                for r in rows
+            ]
+            embed = discord.Embed(title="🎖️ Guild Trophy Role Mappings", description="\n".join(lines), color=0xF0B232)
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            return
+
+        perms = interaction.user.guild_permissions
+        if not (perms.administrator or perms.manage_roles):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+
+        if action == "remove":
+            if mapping_id is None:
+                await interaction.followup.send("❌ Please specify `mapping_id`.", ephemeral=True)
+                return
+            ok = await economy.remove_trophy_role_mapping(gid, mapping_id)
+            await interaction.followup.send(
+                t("trophy_role_removed" if ok else "trophy_roles_empty", lang),
+                ephemeral=True,
+            )
+            return
+
+        if not trigger_type or not trigger_value or role is None:
+            await interaction.followup.send(
+                "❌ Please specify `trigger_type`, `trigger_value`, and `role`.",
+                ephemeral=True,
+            )
+            return
+        try:
+            row = await economy.set_trophy_role_mapping(gid, trigger_type, trigger_value, role.id, uid)
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+        await interaction.followup.send(
+            t("trophy_role_saved", lang, trigger=f"{row['trigger_type']}={row['trigger_value']}", role=role.mention),
+            ephemeral=True,
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 37: Focus Coins Economy & Guild Reward Store (/shop Group)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    shop_group = app_commands.Group(
+        name="shop",
+        description="🪙 Focus Coins economy & server reward store (Sigmoid Anti-Inflation)",
+    )
+
+    @shop_group.command(
+        name="browse",
+        description="🛒 Browse Focus Coins store items and check your coin balance",
+    )
+    async def shop_browse(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        gid = str(interaction.guild_id) if interaction.guild_id else "global"
+
+        bal = await economy.get_user_coin_balance(uid)
+        items = await economy.list_shop_items(gid)
+        lines = []
+        for it in items:
+            stock_s = f" · Stock `{it['stock']}`" if it.get("stock") is not None else ""
+            lines.append(
+                f"**ID `{it['item_id']}`** — **{it['name']}** (`🪙 {int(it['price']):,}`{stock_s})\n"
+                f"   └ _{it.get('description') or 'Server Reward'}_"
+            )
+        embed = discord.Embed(
+            title=f"🛒 {t('shop_title', lang)}",
+            description=f"🪙 **Your Balance:** `{bal:,} Focus Coins`\n\n" + "\n\n".join(lines),
+            color=0xF0B232,
+        )
+        embed.set_footer(text="Use /shop buy item_id:<id> to redeem rewards!")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @shop_group.command(
+        name="buy",
+        description="💳 Purchase an item from the Guild Reward Store using Focus Coins",
+    )
+    @app_commands.describe(
+        item_id="Store Item ID to purchase (use -1 for Streak Freeze, -2 for Custom Title)",
+        custom_title="Custom RPG Title text (required when buying item -2)",
+    )
+    async def shop_buy(
+        self,
+        interaction: discord.Interaction,
+        item_id: int,
+        custom_title: Optional[str] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        gid = str(interaction.guild_id) if interaction.guild_id else "global"
+        try:
+            res = await economy.purchase_shop_item(uid, gid, item_id, custom_title=custom_title)
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        await interaction.followup.send(
+            t(
+                "shop_purchased",
+                lang,
+                item=res["item_name"],
+                price=res["price_paid"],
+                balance=res["remaining_coins"],
+            ),
+            ephemeral=True,
+        )
+
+    @shop_group.command(
+        name="add-item",
+        description="➕ Add a custom reward item to this server's Focus Coins store (Admin)",
+    )
+    @app_commands.describe(
+        name="Reward item display name",
+        price="Cost in Focus Coins (1-100000)",
+        description="Short reward description",
+        stock="Optional limited stock count",
+    )
+    @app_commands.guild_only()
+    async def shop_add_item(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        price: int,
+        description: str = "",
+        stock: Optional[int] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
+            return
+        if not (interaction.user.guild_permissions.administrator or interaction.user.guild_permissions.manage_guild):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+        try:
+            row = await economy.add_guild_shop_item(
+                str(interaction.guild.id),
+                uid,
+                name,
+                price,
+                description=description,
+                stock=stock,
+            )
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+        await interaction.followup.send(
+            t("shop_item_added", lang, item_id=row["item_id"], name=row["name"], price=row["price"]),
+            ephemeral=True,
+        )
+
+    @shop_group.command(
+        name="inventory",
+        description="🎒 View your purchased store rewards & Focus Coins balance",
+    )
+    async def shop_inventory(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        bal = await economy.get_user_coin_balance(uid)
+        rows = await economy.get_user_inventory(uid)
+        lines = [
+            f"• **{r['item_name']}** (`-{r['price_paid']} Coins`)"
+            for r in rows
+        ] or ["_No purchased rewards yet._"]
+        embed = discord.Embed(
+            title=f"🎒 {t('shop_inventory_title', lang)}",
+            description=f"🪙 **Balance:** `{bal:,} Focus Coins`\n\n" + "\n".join(lines),
+            color=0x5865F2,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 39: Procedural Daily & Weekly Bounty Board (/bounty)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @app_commands.command(
+        name="bounty",
+        description="📜 Open your procedural Daily & Weekly Bounty Board to earn EXP + Focus Coins",
+    )
+    async def bounty(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        board = await economy.get_user_bounty_board(uid)
+        bal = await economy.get_user_coin_balance(uid)
+        can_claim = any(b.is_complete and not b.claimed for b in board)
+        view = gamify_views.BountyBoardView(uid, can_claim)
+        await interaction.followup.send(
+            embed=gamify_views.build_bounty_embed(board, bal),
+            view=view,
+            ephemeral=True,
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 40: Seasonal Guild Leagues & Soft-Reset Divisions (/league Group)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    league_group = app_commands.Group(
+        name="league",
+        description="🏆 Seasonal 4-week Guild Leagues & Divisions ranked by Wilson Score (F113)",
+    )
+
+    @league_group.command(
+        name="standings",
+        description="📊 View current Season Guild League divisions & Wilson Score standings",
+    )
+    @app_commands.guild_only()
+    async def league_standings(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        if not interaction.guild_id:
+            await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
+            return
+        season, standings = await economy.refresh_guild_league_standings(str(interaction.guild_id))
+        lines = []
+        for idx, row in enumerate(standings[:15], start=1):
+            div = str(row["division"])
+            d_em = economy.DIVISION_EMOJI.get(div, "🥉")
+            lines.append(
+                f"`#{idx}` {d_em} **{div}** <@{row['user_id']}> — "
+                f"**{float(row['points']):.1f} pts** (Wilson `{float(row['wilson_score']):.2f}`, "
+                f"`{row['wins_or_hits']}/{row['total_trials']}`)"
+            )
+        ends_ts = int(season["ends_at"].timestamp()) if hasattr(season["ends_at"], "timestamp") else 0
+        embed = discord.Embed(
+            title=f"🏆 {t('league_title', lang)} — Season #{season['season_num']}",
+            description=(
+                (f"Ends <t:{ends_ts}:R> · Ranked via Wilson Score Lower Bound (F113)\n\n" if ends_ts else "")
+                + ("\n".join(lines) if lines else "_No activity in this season yet._")
+            ),
+            color=0xF0B232,
+        )
+        await interaction.followup.send(embed=embed)
+
+    @league_group.command(
+        name="advance",
+        description="🔄 Run weekly Promotion/Demotion & Soft-Reset into next Season (Admin)",
+    )
+    @app_commands.guild_only()
+    async def league_advance(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
+            return
+        if not (interaction.user.guild_permissions.administrator or interaction.user.guild_permissions.manage_guild):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+        res = await economy.advance_league_season_soft_reset(str(interaction.guild.id))
+        await interaction.followup.send(
+            t(
+                "league_advanced",
+                lang,
+                season=res["new_season_num"],
+                promoted=res["promoted"],
+                demoted=res["demoted"],
+            ),
+            ephemeral=True,
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 43: Opt-In Productivity Duels & Glicko-2 Ratings (/duel Group)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    duel_group = app_commands.Group(
+        name="duel",
+        description="⚔️ Opt-in Productivity Duels (24h/72h) with Glicko-2 Skill Ratings (F114)",
+    )
+
+    @duel_group.command(
+        name="challenge",
+        description="⚔️ Challenge another member to a 24h or 72h Opt-In Productivity Duel",
+    )
+    @app_commands.describe(
+        opponent="Server member to challenge",
+        duration="Duel duration: 24 hours or 72 hours",
+    )
+    @app_commands.choices(
+        duration=[
+            app_commands.Choice(name="⚡ 24-Hour Blitz Duel", value=24),
+            app_commands.Choice(name="🔥 72-Hour Endurance Duel", value=72),
+        ]
+    )
+    @app_commands.guild_only()
+    async def duel_challenge(
+        self,
+        interaction: discord.Interaction,
+        opponent: discord.Member,
+        duration: int = 24,
+    ) -> None:
+        await interaction.response.defer()
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        if not interaction.guild or interaction.channel is None:
+            await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
+            return
+        if opponent.bot:
+            await interaction.followup.send("❌ You cannot challenge a bot to a duel!", ephemeral=True)
+            return
+        try:
+            duel = await economy.create_duel_challenge(
+                str(interaction.guild.id),
+                str(interaction.channel.id),
+                uid,
+                str(opponent.id),
+                duration_hours=duration,
+            )
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        view = gamify_views.DuelChallengeView(int(duel["duel_id"]), uid, str(opponent.id), duration)
+        embed = discord.Embed(
+            title=f"⚔️ Productivity Duel Challenge #{duel['duel_id']}",
+            description=(
+                f"{interaction.user.mention} challenges {opponent.mention} to a **{duration}-hour Productivity Duel**!\n"
+                f"Compete on Weighted Score (`10 + 5×Priority` + `0.5×Focus Min`) for **Glicko-2 Rating** & `+80 Focus Coins`."
+            ),
+            color=0xED4245,
+        )
+        await interaction.followup.send(content=opponent.mention, embed=embed, view=view)
+
+    @duel_group.command(
+        name="view",
+        description="📊 View your active Productivity Duels & live weighted scores",
+    )
+    async def duel_view(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        rows = await db.fetchall(
+            """
+            SELECT * FROM productivity_duels
+             WHERE (challenger_id = $1 OR opponent_id = $1)
+               AND status IN ('pending', 'active')
+             ORDER BY duel_id DESC
+             LIMIT 5
+            """,
+            (uid,),
+        )
+        if not rows:
+            await interaction.followup.send(t("duel_none", lang), ephemeral=True)
+            return
+        now = datetime.now(timezone.utc)
+        lines = []
+        for d in rows:
+            if d["status"] == "active" and d.get("started_at"):
+                c_sc = await economy.compute_weighted_duel_score(str(d["challenger_id"]), d["started_at"], now)
+                o_sc = await economy.compute_weighted_duel_score(str(d["opponent_id"]), d["started_at"], now)
+                ends_ts = int(d["ends_at"].timestamp())
+                lines.append(
+                    f"⚔️ **Duel #{d['duel_id']}** (LIVE · ends <t:{ends_ts}:R>)\n"
+                    f"   <@{d['challenger_id']}> **`{c_sc}`** vs **`{o_sc}`** <@{d['opponent_id']}>"
+                )
+            else:
+                lines.append(
+                    f"⏳ **Duel #{d['duel_id']}** (Pending) — <@{d['challenger_id']}> vs <@{d['opponent_id']}> (`{d['duration_hours']}h`)"
+                )
+        embed = discord.Embed(title="⚔️ Your Active Productivity Duels", description="\n\n".join(lines), color=0x5865F2)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @duel_group.command(
+        name="leaderboard",
+        description="🏆 View Glicko-2 Productivity Duel rating rankings",
+    )
+    async def duel_leaderboard(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        rows = await economy.get_duel_leaderboard(limit=10)
+        lines = [
+            f"`#{i}` <@{r['user_id']}> — **{float(r['rating']):.0f} Elo** (±{float(r['rd']):.0f}) · "
+            f"`{r['wins']}W-{r['losses']}L-{r['draws']}D`"
+            for i, r in enumerate(rows, start=1)
+        ] or ["_No completed duels yet — start one with `/duel challenge`!_"]
+        embed = discord.Embed(
+            title="🏆 Productivity Duel Leaderboard (Glicko-2 F114)",
+            description="\n".join(lines),
+            color=0xF0B232,
+        )
+        await interaction.followup.send(embed=embed)
 
     def _build_rpg_embed(self, profile: dict, name: str, lang: str) -> discord.Embed:
         title = t("rpg_status_title", lang, user=name)
@@ -422,6 +981,34 @@ class GamificationCog(commands.Cog, name="Gamification"):
 
     @streak_reminder_loop.before_loop
     async def before_streak_reminder_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=2)
+    async def duel_settlement_loop(self) -> None:
+        try:
+            settled = await economy.settle_due_duels()
+            for res in settled:
+                cid = res.get("channel_id", "")
+                ch = self.bot.get_channel(int(cid)) if cid.isdigit() else None
+                if isinstance(ch, discord.abc.Messageable):
+                    win_txt = (
+                        f"🏆 Winner: <@{res['winner_id']}> (`+80 Focus Coins` + `+60 EXP`)"
+                        if res["winner_id"]
+                        else "🤝 Draw!"
+                    )
+                    try:
+                        await ch.send(
+                            f"⚔️ **Productivity Duel #{res['duel_id']} Finished!**\n"
+                            f"<@{res['challenger_id']}> `{res['challenger_score']}` (Elo `{res['c_rating']:.0f}`) vs "
+                            f"`{res['opponent_score']}` <@{res['opponent_id']}> (Elo `{res['o_rating']:.0f}`)\n{win_txt}"
+                        )
+                    except Exception:
+                        pass
+        except Exception as exc:
+            log.error("Unexpected error in duel_settlement_loop: %s", exc, exc_info=True)
+
+    @duel_settlement_loop.before_loop
+    async def before_duel_settlement_loop(self) -> None:
         await self.bot.wait_until_ready()
 
 

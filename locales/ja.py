@@ -805,6 +805,23 @@ STRINGS = {
     "habit2_calendar_title":     "月間習慣カレンダーマトリクス",
     "habit2_empty":              "ℹ️ アクティブな習慣がまだありません。`/habit create` で始めましょう！",
     "analytics_wrapped_title":   "Productivity Wrapped ポスター",
+    "boss_spawned_title":        "週間ギルドボスが出現しました！",
+    "boss_no_active":            "ℹ️ 現在アクティブなギルドボスはいません。管理者は `/quest boss action:spawn` で出現させられます。",
+    "boss_strike_hit":           "⚔️ **{boss}** に **{damage:,} ダメージ**！残りHP：`{hp:,}/{max_hp:,}`。",
+    "boss_defeated_msg":         "**{boss}** を討伐しました！Shapley 値に基づき **{raiders}** 名に報酬を分配しました！",
+    "trophy_roles_synced":       "🎖️ トロフィーロールを自動付与しました：**{roles}**！",
+    "trophy_roles_none_new":     "ℹ️ 条件を満たすトロフィーロールはすべて取得済みです。",
+    "trophy_roles_empty":        "ℹ️ このサーバーにはまだトロフィーロール設定がありません。",
+    "trophy_role_removed":       "🗑️ トロフィーロール設定を削除しました。",
+    "trophy_role_saved":         "✅ `{trigger}` ➔ {role} の自動付与マッピングを保存しました！",
+    "shop_title":                "フォーカスコイン・ギルドストア",
+    "shop_purchased":            "🎉 **{item}** を `🪙 {price:,} コイン` で購入しました！残高：`{balance:,}`。",
+    "shop_item_added":           "✅ ストア商品 **#{item_id} {name}**（`🪙 {price:,} コイン`）を追加しました。",
+    "shop_inventory_title":      "購入済みリワード一覧",
+    "league_title":              "シーズン制ギルドリーグ",
+    "league_advanced":           "🏆 **シーズン #{season}** へ移行しました！昇格：`{promoted}` · 降格：`{demoted}` · ソフトリセット完了。",
+    "duel_opponent_only":        "⛔ このデュエルを承諾・辞退できるのは挑戦を受けた相手のみです。",
+    "duel_none":                 "ℹ️ 現在参加中・待機中のデュエルはありません。",
 
 
     # --- Project Dashboard Button Labels ---

@@ -805,6 +805,23 @@ STRINGS = {
     "habit2_calendar_title":     "月度习惯日历矩阵",
     "habit2_empty":              "ℹ️ 您还没有活跃的习惯，请使用 `/habit create` 创建第一个！",
     "analytics_wrapped_title":   "效率年度/季度总结海报 (Wrapped)",
+    "boss_spawned_title":        "每周公会 Boss 已降临！",
+    "boss_no_active":            "ℹ️ 当前服务器没有活跃的公会 Boss，管理员可使用 `/quest boss action:spawn` 召唤。",
+    "boss_strike_hit":           "⚔️ 对 **{boss}** 造成 **{damage:,} 点伤害**！剩余血量：`{hp:,}/{max_hp:,}`。",
+    "boss_defeated_msg":         "**{boss}** 已被击败！Shapley 公平奖励已发放给 **{raiders}** 位参战成员！",
+    "trophy_roles_synced":       "🎖️ 已自动同步成就身份组：**{roles}**！",
+    "trophy_roles_none_new":     "ℹ️ 您已拥有目前符合条件的所有成就身份组。",
+    "trophy_roles_empty":        "ℹ️ 本服务器尚未配置任何成就身份组映射。",
+    "trophy_role_removed":       "🗑️ 已移除成就身份组映射。",
+    "trophy_role_saved":         "✅ 已绑定 `{trigger}` ➔ {role} 自动授予身份组！",
+    "shop_title":                "专注币公会奖励商店",
+    "shop_purchased":            "🎉 成功兑换 **{item}**（花费 `🪙 {price:,}` 专注币）！余额：`{balance:,}`。",
+    "shop_item_added":           "✅ 已上架商品 **#{item_id} {name}**（`🪙 {price:,}` 专注币）。",
+    "shop_inventory_title":      "我的奖励背包",
+    "league_title":              "赛季公会联赛",
+    "league_advanced":           "🏆 已晋级至 **第 {season} 赛季**！晋升：`{promoted}` · 降级：`{demoted}` · 已软重置积分。",
+    "duel_opponent_only":        "⛔ 只有被挑战的对手才能接受或拒绝此决斗。",
+    "duel_none":                 "ℹ️ 您当前没有进行中或待接受的效率决斗。",
 
 
     # --- Project Dashboard Button Labels ---
