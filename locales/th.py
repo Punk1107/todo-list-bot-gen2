@@ -868,6 +868,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 ปิดใช้งาน Voice AFK & Distraction Guard แล้ว (ระยะผ่อนผัน `{grace}` วินาที)",
     "focus_milestones_title":    "เหรียญชั่วโมง Deep-Work & Focus Streak ต่อเนื่อง",
     "focus_milestone_unlocked":  "ปลดล็อกเหรียญ Deep-Work ใหม่: **{badges}**!",
+    "goal_created":              "🎯 สร้าง Objective **#{obj_id}** (`{scope}`): **{title}** — สิ้นสุดรอบ `{end_date}`",
+    "goal_kr_added":             "📌 เพิ่ม Key Result **KR#{kr_id}** ใน Objective **#{obj_id}**: **{title}** (เป้าหมาย `{target}`)",
+    "goal_kr_updated":           "📈 อัปเดต **KR#{kr_id}** (**{title}**) ➔ **{pct}%** (`{val}`)",
+    "goal_kr_linked":            "🔗 เชื่อม **KR#{kr_id}** กับข้อมูลสด `{source}` สำเร็จ — ซิงค์ความคืบหน้าล่าสุดเป็น **{pct}%**!",
+    "goal_none":                 "ℹ️ ยังไม่มี Objective ที่กำลังเปิดใช้งาน เริ่มสร้างด้วย `/goal create` ได้เลย!",
+    "habit2_created":            "✨ สร้าง Habit **#{habit_id}** {emoji} **{name}** (`{freq}` · โควตา Grace Skip `{grace}` ครั้ง/เดือน)",
+    "habit2_checked_in":         "✅ เช็คอิน **{name}** สำเร็จ! Streak ปัจจุบัน: 🔥 `{streak}`",
+    "habit2_stack_next_hint":    "⛓️ **Habit Stack ถัดไปพร้อมแล้ว:** กดติ๊ก **{next_name}** ด้านล่างเพื่อต่อห่วงโซ่นิสัยทันที!",
+    "habit2_stack_linked":       "⛓️ ผูกห่วงโซ่ Habit Stack สำเร็จ: **{first}** ➔ **{second}**!",
+    "habit2_stack_cleared":      "⛓️ ยกเลิกการผูก Habit Stack ต่อจาก **{name}** แล้ว",
+    "habit2_skipped":            "🛡️ ใช้ Grace Skip Token กับ **{name}** แล้ว — รักษา Streak ไว้ที่ 🔥 `{streak}` (เหลือ `{left}` สิทธิ์เดือนนี้)",
+    "habit2_calendar_title":     "ตารางปฏิทินนิสัยประจำเดือน (Habit Matrix)",
+    "habit2_empty":              "ℹ️ คุณยังไม่มี Habit ที่เปิดใช้งาน เริ่มสร้างนิสัยแรกด้วย `/habit create` ได้เลย!",
+    "analytics_wrapped_title":   "โปสเตอร์สรุปผล Productivity Wrapped",
 
 
     # --- Project Dashboard Button Labels ---

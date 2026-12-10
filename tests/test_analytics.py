@@ -538,7 +538,7 @@ class TestAnalyticsCogRegistration:
         cmd_map = {cmd.name: cmd for cmd in bot.tree.get_commands()}
         assert "analytics" in cmd_map
         sub_names = {c.name for c in cmd_map["analytics"].commands}
-        assert sub_names == {"snapshot", "weekly", "sparkline", "peak-hours", "flow"}
+        assert sub_names == {"snapshot", "weekly", "sparkline", "peak-hours", "flow", "wrapped"}
 
         # Clean up cog / background loop
         cog = bot.get_cog("Analytics")

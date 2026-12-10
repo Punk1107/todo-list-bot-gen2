@@ -842,6 +842,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 Voice-AFK- & Ablenkungs-Guard **deaktiviert** (Kulanzzeit `{grace}s`).",
     "focus_milestones_title":    "Deep-Work-Meilensteine & Fokus-Streak",
     "focus_milestone_unlocked":  "Neue Deep-Work-Abzeichen freigeschaltet: **{badges}**!",
+    "goal_created":              "🎯 Ziel **#{obj_id}** (`{scope}`) erstellt: **{title}** — Ende `{end_date}`.",
+    "goal_kr_added":             "📌 Key Result **KR#{kr_id}** zu Ziel **#{obj_id}** hinzugefügt: **{title}** (Ziel: `{target}`).",
+    "goal_kr_updated":           "📈 **KR#{kr_id}** (**{title}**) aktualisiert ➔ **{pct}%** (`{val}`).",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** mit Live-Telemetrie `{source}` verknüpft — aktuell **{pct}%**!",
+    "goal_none":                 "ℹ️ Keine aktiven OKR-Ziele gefunden. Erstelle eines mit `/goal create`!",
+    "habit2_created":            "✨ Gewohnheit **#{habit_id}** {emoji} **{name}** erstellt (`{freq}` · `{grace}` Skip-Tokens/Monat).",
+    "habit2_checked_in":         "✅ **{name}** abgehakt! Aktuelle Serie: 🔥 `{streak}`.",
+    "habit2_stack_next_hint":    "⛓️ **Habit Stack bereit:** Tippe unten auf **{next_name}**, um die Kette fortzusetzen!",
+    "habit2_stack_linked":       "⛓️ Habit-Stack-Kette verknüpft: **{first}** ➔ **{second}**!",
+    "habit2_stack_cleared":      "⛓️ Habit-Stack-Verknüpfung nach **{name}** entfernt.",
+    "habit2_skipped":            "🛡️ Grace-Skip-Token für **{name}** genutzt — Serie bleibt bei 🔥 `{streak}` (`{left}` übrig).",
+    "habit2_calendar_title":     "Monatliche Gewohnheits-Matrix",
+    "habit2_empty":              "ℹ️ Du hast noch keine aktiven Gewohnheiten. Erstelle die erste mit `/habit create`!",
+    "analytics_wrapped_title":   "Productivity Wrapped Poster",
 
 
     # --- Project Dashboard Button Labels ---

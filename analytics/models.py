@@ -195,3 +195,29 @@ class FlowControlAnalysis:
     cycle_stats:          FlowMetricStats
     samples:              list[FlowSample]
     measured_cycle_count: int
+
+
+@dataclass(frozen=True)
+class WrappedReport:
+    """Feature 35: Quarterly / Yearly 'Productivity Wrapped' summary metrics."""
+
+    user_id:                str
+    period_type:            str             # 'quarterly' | 'yearly'
+    period_label:           str             # e.g. 'Q4 2026' or '2026'
+    start_date:             str
+    end_date:               str
+    timezone:               str
+    total_completed:        int
+    top_month_label:        str
+    top_month_count:        int
+    golden_hour:            int             # 0..23
+    longest_streak:         int
+    total_focus_hours:      float
+    most_used_tag:          str
+    rpg_level:              int
+    rpg_title:              str
+    rpg_exp:                int
+    top_collaborator_id:    Optional[str]
+    top_collaborator_count: int
+    habit_checkins:         int
+    monthly_counts:         tuple[tuple[str, int], ...] = field(default_factory=tuple)

@@ -791,6 +791,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 ボイス AFK＆中断ガードを **無効** にしました（猶予 `{grace}秒`）。",
     "focus_milestones_title":    "ディープワーク時間マイルストーン＆連続ストリーク",
     "focus_milestone_unlocked":  "ディープワークバッジ獲得：**{badges}**！",
+    "goal_created":              "🎯 目標 **#{obj_id}**（`{scope}`）を作成しました：**{title}** — 期限 `{end_date}`。",
+    "goal_kr_added":             "📌 目標 **#{obj_id}** に **KR#{kr_id}** を追加しました：**{title}**（目標値 `{target}`）。",
+    "goal_kr_updated":           "📈 **KR#{kr_id}**（**{title}**）を更新 ➔ **{pct}%**（`{val}`）。",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** をライブ `{source}` データに自動連携しました — 現在 **{pct}%**！",
+    "goal_none":                 "ℹ️ アクティブな OKR 目標がありません。`/goal create` で作成しましょう！",
+    "habit2_created":            "✨ 習慣 **#{habit_id}** {emoji} **{name}** を作成しました（`{freq}`・月 `{grace}` 回スキップ可）。",
+    "habit2_checked_in":         "✅ **{name}** をチェックインしました！現在の連続記録：🔥 `{streak}`。",
+    "habit2_stack_next_hint":    "⛓️ **ハビットスタッキング準備完了：** 下の **{next_name}** を押して続けましょう！",
+    "habit2_stack_linked":       "⛓️ 習慣チェーンを連携しました：**{first}** ➔ **{second}**！",
+    "habit2_stack_cleared":      "⛓️ **{name}** の習慣チェーン連携を解除しました。",
+    "habit2_skipped":            "🛡️ **{name}** にグレーススキップを使用 — 連続記録 🔥 `{streak}` を保護（今月残り `{left}` 回）。",
+    "habit2_calendar_title":     "月間習慣カレンダーマトリクス",
+    "habit2_empty":              "ℹ️ アクティブな習慣がまだありません。`/habit create` で始めましょう！",
+    "analytics_wrapped_title":   "Productivity Wrapped ポスター",
 
 
     # --- Project Dashboard Button Labels ---

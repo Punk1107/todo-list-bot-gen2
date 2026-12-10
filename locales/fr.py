@@ -797,6 +797,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 Garde Vocal AFK **désactivée** (délai `{grace}s`).",
     "focus_milestones_title":    "Paliers Deep-Work & Série de Concentration",
     "focus_milestone_unlocked":  "Badge(s) Deep-Work débloqué(s) : **{badges}** !",
+    "goal_created":              "🎯 Objectif **#{obj_id}** (`{scope}`) créé : **{title}** — Fin `{end_date}`.",
+    "goal_kr_added":             "📌 Résultat Clé **KR#{kr_id}** ajouté à l'Objectif **#{obj_id}** : **{title}** (Cible : `{target}`).",
+    "goal_kr_updated":           "📈 **KR#{kr_id}** (**{title}**) mis à jour ➔ **{pct}%** (`{val}`).",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** lié à la télémétrie `{source}` — progression actuelle **{pct}%** !",
+    "goal_none":                 "ℹ️ Aucun objectif OKR actif. Créez-en un avec `/goal create` !",
+    "habit2_created":            "✨ Habitude **#{habit_id}** {emoji} **{name}** créée (`{freq}` · `{grace}` jetons de grâce/mois).",
+    "habit2_checked_in":         "✅ **{name}** validée ! Série actuelle : 🔥 `{streak}`.",
+    "habit2_stack_next_hint":    "⛓️ **Chaîne d'habitudes prête :** Touchez **{next_name}** ci-dessous pour enchaîner !",
+    "habit2_stack_linked":       "⛓️ Chaîne d'habitudes liée : **{first}** ➔ **{second}** !",
+    "habit2_stack_cleared":      "⛓️ Lien de chaîne supprimé après **{name}**.",
+    "habit2_skipped":            "🛡️ Jeton de grâce appliqué à **{name}** — Série préservée à 🔥 `{streak}` (`{left}` restants ce mois).",
+    "habit2_calendar_title":     "Matrice Mensuelle des Habitudes",
+    "habit2_empty":              "ℹ️ Vous n'avez pas encore d'habitude active. Créez-en une avec `/habit create` !",
+    "analytics_wrapped_title":   "Poster Productivity Wrapped",
 
 
     # --- Project Dashboard Button Labels ---

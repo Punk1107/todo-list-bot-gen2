@@ -790,6 +790,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 Guardia AFK y de Distracciones **desactivada** (gracia `{grace}s`).",
     "focus_milestones_title":    "Hitos de Trabajo Profundo y Racha de Enfoque",
     "focus_milestone_unlocked":  "Insignia(s) de Trabajo Profundo desbloqueada(s): **{badges}**!",
+    "goal_created":              "🎯 Objetivo **#{obj_id}** (`{scope}`) creado: **{title}** — Fin `{end_date}`.",
+    "goal_kr_added":             "📌 Resultado Clave **KR#{kr_id}** añadido al Objetivo **#{obj_id}**: **{title}** (Meta: `{target}`).",
+    "goal_kr_updated":           "📈 **KR#{kr_id}** (**{title}**) actualizado ➔ **{pct}%** (`{val}`).",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** vinculado a telemetría `{source}` — progreso actual **{pct}%**!",
+    "goal_none":                 "ℹ️ No hay Objetivos OKR activos. Crea uno con `/goal create`.",
+    "habit2_created":            "✨ Hábito **#{habit_id}** {emoji} **{name}** creado (`{freq}` · `{grace}` tokens de gracia/mes).",
+    "habit2_checked_in":         "✅ ¡Registrado **{name}**! Racha actual: 🔥 `{streak}`.",
+    "habit2_stack_next_hint":    "⛓️ **Cadena de Hábitos lista:** Toca **{next_name}** abajo para continuar.",
+    "habit2_stack_linked":       "⛓️ Cadena de hábitos vinculada: **{first}** ➔ **{second}**.",
+    "habit2_stack_cleared":      "⛓️ Enlace de cadena eliminado después de **{name}**.",
+    "habit2_skipped":            "🛡️ Token de gracia aplicado a **{name}** — Racha protegida en 🔥 `{streak}` (`{left}` restantes este mes).",
+    "habit2_calendar_title":     "Matriz Mensual de Hábitos",
+    "habit2_empty":              "ℹ️ Aún no tienes hábitos activos. Crea el primero con `/habit create`.",
+    "analytics_wrapped_title":   "Póster Productivity Wrapped",
 
 
     # --- Project Dashboard Button Labels ---

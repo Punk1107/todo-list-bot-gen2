@@ -28,6 +28,7 @@ from analytics import service as analytics_service
 from analytics.renderer import (
     render_flow_control_chart,
     render_peak_hours_polar_chart,
+    render_wrapped_poster,
 )
 from core.database import db
 from core.security import rate_limit_check
@@ -543,6 +544,65 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
         await interaction.followup.send(
             embed=embed,
             file=discord.File(png_buf, filename="flow_control_chart.png"),
+            ephemeral=True,
+        )
+
+    # ── 6. /analytics wrapped (Feature 35 — Quarterly / Yearly Poster PNG) ───
+
+    @analytics_group.command(
+        name="wrapped",
+        description="🎁 Generate a high-res Quarterly or Yearly Productivity Wrapped Poster PNG",
+    )
+    @app_commands.describe(
+        period="Summary window: quarterly (current quarter) or yearly (current year)",
+    )
+    @app_commands.choices(
+        period=[
+            app_commands.Choice(name="📅 Quarterly Wrapped", value="quarterly"),
+            app_commands.Choice(name="🏆 Yearly Wrapped", value="yearly"),
+        ]
+    )
+    @rate_limit_check("command")
+    async def analytics_wrapped(
+        self,
+        interaction: discord.Interaction,
+        period: str = "quarterly",
+    ) -> None:
+        """Render a high-resolution Productivity Wrapped poster PNG from PostgreSQL."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+
+        report = await analytics_service.compute_wrapped_report(uid, period=period)
+        collab_name: Optional[str] = None
+        if report.top_collaborator_id and report.top_collaborator_id.isdigit():
+            u_obj = self.bot.get_user(int(report.top_collaborator_id))
+            if u_obj is not None:
+                collab_name = u_obj.display_name
+
+        png_buf = await asyncio.to_thread(
+            render_wrapped_poster,
+            report,
+            interaction.user.display_name,
+            collab_name,
+        )
+        embed = discord.Embed(
+            title=f"🎁 {t('analytics_wrapped_title', lang)} — {report.period_label}",
+            description=(
+                f"**Completed:** `{report.total_completed}` · **Focus Hours:** `{report.total_focus_hours:.1f}h` · "
+                f"**Longest Streak:** `{report.longest_streak}d`\n"
+                f"**Top Month:** `{report.top_month_label}` ({report.top_month_count}) · "
+                f"**Golden Hour:** `{report.golden_hour:02d}:00` · **Top Tag:** `{report.most_used_tag}`\n"
+                f"**RPG:** Level `{report.rpg_level}` ({report.rpg_title}) · **Habits:** `{report.habit_checkins}`"
+            ),
+            color=0x5865F2,
+        )
+        embed.set_image(url="attachment://productivity_wrapped.png")
+        embed.set_footer(text=t("analytics_local_footer", lang))
+        await interaction.followup.send(
+            embed=embed,
+            file=discord.File(png_buf, filename="productivity_wrapped.png"),
             ephemeral=True,
         )
 

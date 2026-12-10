@@ -791,6 +791,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 已关闭语音 AFK 与分心守护（宽限期 `{grace}` 秒）。",
     "focus_milestones_title":    "深度工作时长里程碑与连续专注连胜",
     "focus_milestone_unlocked":  "解锁深度工作徽章：**{badges}**！",
+    "goal_created":              "🎯 已创建目标 **#{obj_id}**（`{scope}`）：**{title}** — 截止日期 `{end_date}`。",
+    "goal_kr_added":             "📌 已为目标 **#{obj_id}** 添加关键结果 **KR#{kr_id}**：**{title}**（目标：`{target}`）。",
+    "goal_kr_updated":           "📈 已更新 **KR#{kr_id}**（**{title}**）➔ **{pct}%**（`{val}`）。",
+    "goal_kr_linked":            "🔗 已将 **KR#{kr_id}** 自动关联到实时 `{source}` 遥测 — 当前进度已同步为 **{pct}%**！",
+    "goal_none":                 "ℹ️ 暂无活跃的 OKR 目标，使用 `/goal create` 创建一个吧！",
+    "habit2_created":            "✨ 已创建习惯 **#{habit_id}** {emoji} **{name}**（`{freq}` · 每月 `{grace}` 次宽限跳过）。",
+    "habit2_checked_in":         "✅ 已打卡 **{name}**！当前连胜：🔥 `{streak}`。",
+    "habit2_stack_next_hint":    "⛓️ **习惯叠加就绪：** 点击下方 **{next_name}** 继续完成习惯链！",
+    "habit2_stack_linked":       "⛓️ 已绑定习惯叠加链：**{first}** ➔ **{second}**！",
+    "habit2_stack_cleared":      "⛓️ 已清除 **{name}** 之后的习惯叠加链接。",
+    "habit2_skipped":            "🛡️ 已对 **{name}** 使用宽限跳过卡 — 连胜保留为 🔥 `{streak}`（本月剩余 `{left}` 次）。",
+    "habit2_calendar_title":     "月度习惯日历矩阵",
+    "habit2_empty":              "ℹ️ 您还没有活跃的习惯，请使用 `/habit create` 创建第一个！",
+    "analytics_wrapped_title":   "效率年度/季度总结海报 (Wrapped)",
 
 
     # --- Project Dashboard Button Labels ---
