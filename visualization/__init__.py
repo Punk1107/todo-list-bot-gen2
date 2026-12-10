@@ -21,6 +21,11 @@ from visualization.sprint_charts import (
     render_cfd_chart,
     render_velocity_chart,
 )
+from analytics.renderer import (
+    render_weekly_snapshot_card,
+    render_peak_hours_polar_chart,
+    render_flow_control_chart,
+)
 
 __all__ = [
     "render_block_sparkline",
@@ -31,4 +36,7 @@ __all__ = [
     "render_burndown_chart",
     "render_cfd_chart",
     "render_velocity_chart",
+    "render_weekly_snapshot_card",
+    "render_peak_hours_polar_chart",
+    "render_flow_control_chart",
 ]

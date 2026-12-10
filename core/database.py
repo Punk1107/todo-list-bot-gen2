@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 49   # bump when adding migrations below
+SCHEMA_VERSION = 50   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -210,7 +210,7 @@ _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTAL
 _WRITE_START_RE = re.compile(r"^(?:insert|update|delete|create|alter|drop|truncate|merge|grant|revoke|refresh)\b", re.IGNORECASE)
 _CTE_WRITE_RE = re.compile(r"\b(?:insert|update|delete)\b", re.IGNORECASE)
 _SET_CLAUSE_RE = re.compile(r"\bset\b(.*?)(?:\bwhere\b|\breturning\b|$)", re.IGNORECASE | re.DOTALL)
-_HEARTBEAT_COLS = frozenset({"last_reminder", "last_active", "last_digest_date", "dm_reminded"})
+_HEARTBEAT_COLS = frozenset({"last_reminder", "last_active", "last_digest_date", "last_weekly_digest_date", "dm_reminded"})
 
 
 def _is_write_sql(sql: str) -> bool:
@@ -2031,6 +2031,31 @@ MIGRATIONS: list[tuple[int, str]] = [
         WHERE notify_enabled = 1 AND streak_days > 0;
 
     INSERT INTO schema_version VALUES (49) ON CONFLICT (version) DO UPDATE SET version=49;
+    """),
+
+    # ── v50: Gen 6.0 Pillar 1 — Local Self-Contained Analytics & Flow Telemetry ──
+    (50, """
+    -- 1. Weekly digest scheduling & idempotency columns on users
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_weekly_digest_date TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS weekly_digest_day TEXT NOT NULL DEFAULT 'monday';
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_weekly_digest_day_check;
+    ALTER TABLE users ADD CONSTRAINT users_weekly_digest_day_check
+        CHECK (weekly_digest_day IN ('sunday', 'monday'));
+    CREATE INDEX IF NOT EXISTS idx_users_weekly_digest
+        ON users(weekly_digest_day, last_weekly_digest_date)
+        WHERE weekly_digest = 1;
+
+    -- 2. Cycle-time start timestamp on tasks & partial index for flow/snapshot queries
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS idx_tasks_owner_completed_flow
+        ON tasks(owner_id, completed_at DESC)
+        WHERE status = 'Completed' AND is_deleted = FALSE;
+
+    -- 3. Completed Pomodoro work telemetry on focus_sessions
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS completed_work_cycles INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS total_work_seconds INTEGER NOT NULL DEFAULT 0;
+
+    INSERT INTO schema_version VALUES (50) ON CONFLICT (version) DO UPDATE SET version=50;
     """),
 ]
 

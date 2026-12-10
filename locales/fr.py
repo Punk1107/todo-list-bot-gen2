@@ -730,6 +730,16 @@ STRINGS = {
     "analytics_field_completed": "✅ Terminées",
     "analytics_field_ontime":    "⏱️ Taux de ponctualité",
     "analytics_weekly_status":   "Récapitulatif hebdomadaire",
+    "analytics_local_report_title": "Instantané Hebdomadaire de Productivité",
+    "analytics_local_footer":    "Analytique 100 % Locale · PostgreSQL + Pillow (Zéro API externe)",
+    "analytics_field_focus":     "⏱️ Focus et Temps Suivi",
+    "analytics_field_streak":    "🔥 Statut de Série",
+    "analytics_weekly_enabled_day": "✅ Récapitulatif hebdomadaire **activé** ! Vous recevrez votre carte PNG + Sparkline chaque **{day}** (fuseau local).",
+    "analytics_peak_title":      "Horloge d'Énergie Personnelle & Heures de Pic (24h)",
+    "analytics_peak_empty":      "Aucune tâche terminée ou session Pomodoro au cours des **{days}** derniers jours. Terminez quelques tâches pour débloquer vos créneaux optimaux !",
+    "analytics_flow_title":      "Graphique de Contrôle Cycle Time & Lead Time",
+    "analytics_flow_empty":      "Aucune tâche terminée au cours des **{days}** derniers jours pour tracer le graphique.",
+    "analytics_flow_forbidden":  "⛔ Vous n'avez pas l'autorisation de consulter les statistiques de flux de ce projet.",
 
 
     # --- Project Dashboard Button Labels ---

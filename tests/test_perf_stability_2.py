@@ -686,7 +686,6 @@ class TestPerfStabilityPhase4:
             patch("discord.ext.commands.Bot.close", new=_slow_super_close),
             patch("realtime.service.stop_realtime", new=AsyncMock()),
             patch("storage.service.close_client", new=AsyncMock()),
-            patch("analytics.cog.close_client", new=AsyncMock()),
             patch("core.database.db.close", new=AsyncMock()),
             patch("monitoring.logger_setup.stop_logging"),
         ):

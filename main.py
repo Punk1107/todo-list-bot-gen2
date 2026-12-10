@@ -263,13 +263,6 @@ class TodoBot(commands.Bot):
             except Exception as exc:
                 log.warning("Storage shutdown error: %s", exc)
 
-            # 5. Close AnalyticsClient aiohttp session
-            try:
-                from analytics import cog as analytics_cog
-                await analytics_cog.close_client()
-            except Exception as exc:
-                log.warning("Analytics shutdown error: %s", exc)
-
             if self._webserver_runner:
                 try:
                     await self._webserver_runner.cleanup()

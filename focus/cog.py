@@ -120,6 +120,10 @@ class FocusCog(commands.Cog, name="Focus"):
                                    VALUES ($1,$2,'work',$3,$4)""",
                                 uid, task_id, now, now + timedelta(minutes=WORK_MINUTES),
                             )
+                            await conn.execute(
+                                "UPDATE tasks SET started_at=COALESCE(started_at, NOW()) WHERE task_id=$1 AND started_at IS NULL",
+                                task_id,
+                            )
             if task_name is None:
                 await self._send_reply(
                     interaction, deferred, t("focus_task_unavailable", lang), ephemeral=True
@@ -182,9 +186,12 @@ class FocusCog(commands.Cog, name="Focus"):
                                 )
                         await conn.execute(
                             """UPDATE focus_sessions
-                               SET status='stopped', notification_pending=FALSE, updated_at=NOW()
+                               SET status='stopped', notification_pending=FALSE,
+                                   total_work_seconds=COALESCE(total_work_seconds, 0) + $2,
+                                   completed_work_cycles=COALESCE(completed_work_cycles, 0) + $3,
+                                   updated_at=NOW()
                                WHERE session_id=$1""",
-                            row["session_id"],
+                            row["session_id"], int(elapsed_seconds), 1 if elapsed_seconds >= 300 else 0,
                         )
             if task_name is None:
                 await self._send_reply(
@@ -192,6 +199,11 @@ class FocusCog(commands.Cog, name="Focus"):
                 )
                 return
             if elapsed_seconds:
+                if elapsed_seconds >= 300 and row is not None:
+                    try:
+                        await db.alog_action(uid, "focus_work_completed", str(row["task_id"]), f"seconds={int(elapsed_seconds)}")
+                    except Exception:
+                        pass
                 db.invalidate_stats(uid)
                 db.query_cache.invalidate_tables(["focus_sessions", "tasks"])
             else:
@@ -292,11 +304,13 @@ class FocusCog(commands.Cog, name="Focus"):
                     elif row["phase_ends_at"] <= now:
                         next_phase = "break" if row["phase"] == "work" else "work"
                         duration = BREAK_MINUTES if next_phase == "break" else WORK_MINUTES
+                        work_elapsed = 0
                         if row["phase"] == "work":
                             elapsed_seconds = _completed_work_seconds(
                                 row["phase_started_at"], row["phase_ends_at"], now
                             )
                             if elapsed_seconds:
+                                work_elapsed = int(elapsed_seconds)
                                 await conn.execute(
                                     """UPDATE tasks
                                        SET actual_hours=COALESCE(actual_hours, 0)+$1
@@ -307,9 +321,13 @@ class FocusCog(commands.Cog, name="Focus"):
                         await conn.execute(
                             """UPDATE focus_sessions
                                SET phase=$1, phase_started_at=$2, phase_ends_at=$3,
-                                   notification_pending=TRUE, updated_at=NOW()
+                                   notification_pending=TRUE,
+                                   completed_work_cycles=COALESCE(completed_work_cycles, 0) + $5,
+                                   total_work_seconds=COALESCE(total_work_seconds, 0) + $6,
+                                   updated_at=NOW()
                                WHERE session_id=$4""",
                             next_phase, now, now + timedelta(minutes=duration), session_id,
+                            1 if work_elapsed > 0 else 0, work_elapsed,
                         )
                         notice_key = "focus_work_finished" if next_phase == "break" else "focus_break_finished"
                         notice = (row["user_id"], notice_key, row["task"], duration)
@@ -319,6 +337,15 @@ class FocusCog(commands.Cog, name="Focus"):
                         notice = (row["user_id"], notice_key, row["task"], notice_duration)
 
             if changed_task:
+                try:
+                    await db.alog_action(
+                        changed_task[0],
+                        "focus_work_completed",
+                        str(changed_task[1]),
+                        f"seconds={WORK_MINUTES * 60}",
+                    )
+                except Exception:
+                    pass
                 try:
                     from gamification.rpg import award_exp, EXP_POMODORO
                     await award_exp(changed_task[0], EXP_POMODORO, reason="Pomodoro focus session completed")
