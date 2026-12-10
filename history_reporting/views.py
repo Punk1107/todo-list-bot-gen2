@@ -12,12 +12,11 @@ from typing import Optional
 
 import discord
 from discord import ui
-import pytz
 
 from core.database import db
 from history_reporting.models import TaskAuditHistory, TaskDiffResult
 from locales.i18n import t
-from utils.helpers import get_user_lang, get_user_timezone
+from utils.helpers import get_user_timezone
 
 log = logging.getLogger(__name__)
 
@@ -489,3 +488,136 @@ class WeeklyRetrospectiveView(ui.View):
 
         state_msg = t("retro_enabled", self.lang) if new_val else t("retro_disabled", self.lang)
         await interaction.response.send_message(f"⚙️ {state_msg}", ephemeral=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Archive Time-Travel Search & One-Click Unarchive UI (Gen 6.0 Feature 65)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _ArchiveSelect(ui.Select):
+    """Select an archived task to unarchive back into active tasks."""
+
+    def __init__(self, parent_view: "ArchiveSearchView") -> None:
+        options = [
+            discord.SelectOption(
+                label=f"#{item['task_id']} {str(item['task'])[:75]}"[:100],
+                value=str(item["task_id"]),
+                description=f"P{item.get('priority', 0)} · {item.get('status', 'Completed')} · {str(item.get('tags') or '')[:50]}"[:100],
+                default=(parent_view.selected_task_id == int(item["task_id"])),
+            )
+            for item in parent_view.items[:25]
+        ]
+        super().__init__(
+            placeholder=t("archive_select_ph", parent_view.lang)[:150],
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+        self.parent_view = parent_view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if str(interaction.user.id) != self.parent_view.user_id:
+            await interaction.response.send_message(t("permission_denied", self.parent_view.lang), ephemeral=True)
+            return
+        self.parent_view.selected_task_id = int(self.values[0])
+        self.parent_view.unarchive_btn.disabled = False
+        for opt in self.options:
+            opt.default = (opt.value == self.values[0])
+        await interaction.response.edit_message(embed=self.parent_view.make_embed(), view=self.parent_view)
+
+
+class ArchiveSearchView(ui.View):
+    """Interactive time-travel search results over `tasks_archive` with one-click Unarchive."""
+
+    def __init__(
+        self,
+        items: list[dict],
+        user_id: str,
+        lang: str,
+        *,
+        guild_id: Optional[str] = None,
+        is_guild_admin: bool = False,
+        query: Optional[str] = None,
+    ) -> None:
+        super().__init__(timeout=300)
+        self.items = list(items)
+        self.user_id = user_id
+        self.lang = lang
+        self.guild_id = guild_id
+        self.is_guild_admin = is_guild_admin
+        self.query = query
+        self.selected_task_id: Optional[int] = int(items[0]["task_id"]) if items else None
+        if self.items:
+            self.add_item(_ArchiveSelect(self))
+        self.unarchive_btn.disabled = (self.selected_task_id is None)
+
+    def make_embed(self) -> discord.Embed:
+        title = t("archive_search_title", self.lang)
+        if self.query:
+            title += f" — \"{self.query[:40]}\""
+        embed = discord.Embed(title=f"🕰️ {title}"[:256], color=0x5865F2)
+        if not self.items:
+            embed.description = f"> {t('archive_search_empty', self.lang)}"
+            embed.set_footer(text=t("footer_text", self.lang))
+            return embed
+
+        lines = []
+        for item in self.items[:10]:
+            tid = int(item["task_id"])
+            marker = "👉 " if tid == self.selected_task_id else "• "
+            meta = item.get("archived_metadata") or {}
+            meta_bits = []
+            if meta.get("hours_spent"):
+                meta_bits.append(f"⏱️ {meta['hours_spent']:.1f}h")
+            if meta.get("checklists"):
+                ck = meta["checklists"]
+                meta_bits.append(f"☑️ {ck.get('done', 0)}/{ck.get('total', 0)}")
+            if meta.get("comment_count"):
+                meta_bits.append(f"💬 {meta['comment_count']}")
+            if item.get("custom_fields"):
+                meta_bits.append(f"🧩 {len(item['custom_fields'])} fields")
+            meta_str = (" · " + " · ".join(meta_bits)) if meta_bits else ""
+            arch_at = str(item.get("archived_at") or "")[:10]
+            lines.append(
+                f"{marker}**#{tid}** {str(item['task'])[:65]} (`P{item.get('priority', 0)}` · archived `{arch_at}`){meta_str}"
+            )
+        embed.description = "\n".join(lines)[:4090]
+        embed.set_footer(text=t("archive_search_footer", self.lang, count=len(self.items)))
+        return embed
+
+    @ui.button(label="⏪ Unarchive Selected", style=discord.ButtonStyle.success, row=1)
+    async def unarchive_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
+        if self.selected_task_id is None:
+            return
+        await interaction.response.defer(ephemeral=True)
+        from recovery import janitor
+
+        ok, msg_key, restored_id = await janitor.unarchive_task(
+            self.selected_task_id,
+            self.user_id,
+            guild_id=self.guild_id,
+            is_guild_admin=self.is_guild_admin,
+        )
+        if not ok:
+            await interaction.followup.send(f"❌ {t(msg_key, self.lang)}", ephemeral=True)
+            return
+
+        self.items = [it for it in self.items if int(it["task_id"]) != self.selected_task_id]
+        self.selected_task_id = int(self.items[0]["task_id"]) if self.items else None
+        refreshed = ArchiveSearchView(
+            self.items,
+            self.user_id,
+            self.lang,
+            guild_id=self.guild_id,
+            is_guild_admin=self.is_guild_admin,
+            query=self.query,
+        )
+        await interaction.edit_original_response(embed=refreshed.make_embed(), view=refreshed)
+        await interaction.followup.send(
+            f"⏪ {t(msg_key, self.lang, task_id=restored_id)}",
+            ephemeral=True,
+        )

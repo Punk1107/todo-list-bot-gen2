@@ -1489,4 +1489,20 @@ STRINGS = {
     'blueprint_export_ok': '已导出 **{name}** 的蓝图 (`{milestones}` 里程碑, `{fields}` 字段, `{rules}` 规则)。',
     'blueprint_inspect_title': '蓝图结构预览',
     'blueprint_deploy_ok': '已部署项目 #{project_id} — {name}',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'SHA-256 审计链完整性校验',
+    'restore_bundle_dryrun_title': '备份包 Dry-Run 恢复预览',
+    'restore_bundle_done_title': '备份包恢复完成',
+    'modules_select_ph': '选择要为此服务器开启/关闭的模块...',
+    'modules_panel_title': '服务器模块化功能开关',
+    'modules_panel_footer': '核心任务与管理命令始终保持启用。',
+    'module_disabled_notice': '🚫 **{module}** 模块在此服务器已禁用。请联系管理员使用 `/admin modules` 开启。',
+    'archive_select_ph': '选择要取消归档的旧任务...',
+    'archive_search_title': '归档任务时间旅行搜索',
+    'archive_search_empty': '未找到匹配的归档任务。',
+    'archive_search_footer': '显示 {count} 个归档任务 · 完整保留自定义字段与元数据',
+    'archive_not_found': '未找到该归档任务。',
+    'archive_unarchived_ok': '已将任务 **#{task_id}** 从归档恢复为 `In_Progress`！',
+    'monitoring_profiler_title': '实时查询分析器与缓存遥测',
 }

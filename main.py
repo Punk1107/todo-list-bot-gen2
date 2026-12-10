@@ -293,11 +293,37 @@ class TodoBot(commands.Bot):
             close_ev.set()
 
 
+class _FeatureFlagCommandTree(discord.app_commands.CommandTree):
+    """CommandTree subclass enforcing Per-Guild Modular Feature Flags (Gen 6.0 Feature 66)."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id and interaction.command is not None:
+            qname = getattr(interaction.command, "qualified_name", None) or getattr(interaction.command, "name", "")
+            root_cmd = str(qname).split(" ", 1)[0].strip().lower()
+            from core.feature_flags import MODULE_BY_KEY, is_command_enabled_for_guild
+            allowed, disabled_mod = await is_command_enabled_for_guild(str(interaction.guild_id), root_cmd)
+            if not allowed and disabled_mod is not None:
+                try:
+                    from utils.helpers import get_user_lang
+                    from locales.i18n import t
+                    lang = await get_user_lang(str(interaction.user.id))
+                    mdef = MODULE_BY_KEY.get(disabled_mod)
+                    mod_label = (mdef.label_th if lang == "th" else mdef.label_en) if mdef else disabled_mod
+                    msg = t("module_disabled_notice", lang, module=mod_label)
+                except Exception:
+                    msg = f"🚫 Module `{disabled_mod}` is disabled on this server."
+                if not interaction.response.is_done():
+                    await interaction.response.send_message(msg, ephemeral=True)
+                return False
+        return True
+
+
 bot = TodoBot(
     command_prefix=commands.when_mentioned,   # slash-only — prefix ignored
     intents=intents,
     help_command=None,
     description="To-Do List Bot Gen 2",
+    tree_cls=_FeatureFlagCommandTree,
 )
 
 # ── Internal state defaults ────────────────────────────────────────────────────

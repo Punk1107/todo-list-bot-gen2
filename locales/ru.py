@@ -1495,4 +1495,20 @@ STRINGS = {
     'blueprint_export_ok': 'Экспортирован шаблон для **{name}** (`{milestones}` вех, `{fields}` полей, `{rules}` правил).',
     'blueprint_inspect_title': 'Предпросмотр Blueprint',
     'blueprint_deploy_ok': 'Развёрнут проект #{project_id} — {name}',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'Проверка целостности SHA-256 Audit Ledger',
+    'restore_bundle_dryrun_title': 'Предпросмотр восстановления .zip (Dry-Run)',
+    'restore_bundle_done_title': 'Восстановление из .zip завершено',
+    'modules_select_ph': 'Выберите модуль для включения или отключения...',
+    'modules_panel_title': 'Модули сервера (Feature Flags)',
+    'modules_panel_footer': 'Базовые команды задач и администрирования всегда включены.',
+    'module_disabled_notice': '🚫 Модуль **{module}** отключён на этом сервере. Администратор может включить его через `/admin modules`.',
+    'archive_select_ph': 'Выберите архивную задачу для восстановления...',
+    'archive_search_title': 'Поиск по архиву задач',
+    'archive_search_empty': 'Архивные задачи по запросу не найдены.',
+    'archive_search_footer': 'Показано архивных задач: {count} · Метаданные и поля сохранены',
+    'archive_not_found': 'Архивная задача не найдена.',
+    'archive_unarchived_ok': 'Задача **#{task_id}** возвращена из архива в статус `In_Progress`!',
+    'monitoring_profiler_title': 'Живой профайлер запросов и телеметрия кэша',
 }

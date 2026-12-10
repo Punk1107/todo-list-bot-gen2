@@ -1488,4 +1488,20 @@ STRINGS = {
     'blueprint_export_ok': '**{name}** 블루프린트 내보내기 완료 (마일스톤 `{milestones}`, 필드 `{fields}`, 규칙 `{rules}`).',
     'blueprint_inspect_title': '블루프린트 미리보기',
     'blueprint_deploy_ok': '프로젝트 #{project_id} — {name} 배포 완료',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'SHA-256 감사 원장 무결성 검증',
+    'restore_bundle_dryrun_title': '백업 번들 Dry-Run 미리보기',
+    'restore_bundle_done_title': '백업 번들 복원 완료',
+    'modules_select_ph': '이 서버에서 켜거나 끌 모듈을 선택하세요...',
+    'modules_panel_title': '서버 모듈별 기능 플래그',
+    'modules_panel_footer': '핵심 작업 및 관리자 명령은 항상 활성 상태로 유지됩니다.',
+    'module_disabled_notice': '🚫 **{module}** 모듈이 이 서버에서 비활성화되어 있습니다. 관리자에게 `/admin modules` 활성화를 요청하세요.',
+    'archive_select_ph': '복원할 보관 작업을 선택하세요...',
+    'archive_search_title': '보관 작업 타임트래블 검색',
+    'archive_search_empty': '조건에 맞는 보관된 작업이 없습니다.',
+    'archive_search_footer': '보관 작업 {count}건 표시 · 커스텀 필드 및 메타데이터 보존',
+    'archive_not_found': '보관된 작업을 찾을 수 없습니다.',
+    'archive_unarchived_ok': '작업 **#{task_id}**을(를) 보관함에서 `In_Progress`로 복원했습니다!',
+    'monitoring_profiler_title': '실시간 쿼리 프로파일러 및 캐시 텔레메트리',
 }

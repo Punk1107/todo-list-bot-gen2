@@ -1555,4 +1555,20 @@ STRINGS = {
     'blueprint_export_ok': 'Exported portable blueprint for **{name}** (`{milestones}` milestones, `{fields}` fields, `{rules}` rules).',
     'blueprint_inspect_title': 'Blueprint Preview',
     'blueprint_deploy_ok': 'Deployed Project #{project_id} — {name}',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'SHA-256 Audit Ledger Verification',
+    'restore_bundle_dryrun_title': 'Backup Bundle Dry-Run Preview',
+    'restore_bundle_done_title': 'Backup Bundle Restore Complete',
+    'modules_select_ph': 'Select a module to toggle ON / OFF for this server...',
+    'modules_panel_title': 'Server Modular Feature Flags',
+    'modules_panel_footer': 'Core task & admin commands always remain enabled.',
+    'module_disabled_notice': '🚫 The **{module}** module is disabled on this server. Ask an Admin to enable it via `/admin modules`.',
+    'archive_select_ph': 'Select an archived task to unarchive...',
+    'archive_search_title': 'Archived Tasks Time-Travel',
+    'archive_search_empty': 'No archived tasks found matching your query.',
+    'archive_search_footer': 'Showing {count} archived task(s) · Custom fields & metadata preserved',
+    'archive_not_found': 'Archived task not found.',
+    'archive_unarchived_ok': 'Unarchived Task **#{task_id}** back into active `In_Progress` tasks!',
+    'monitoring_profiler_title': 'Live Query Profiler & Cache Telemetry',
 }

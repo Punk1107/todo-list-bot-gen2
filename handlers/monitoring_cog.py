@@ -324,6 +324,83 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
                 ephemeral=True,
             )
 
+    @monitoring_group.command(
+        name="profiler",
+        description="📈 [Admin] Live Query Profiler (P50/P95/P99, Count-Min Sketch, Cache & AIMD)",
+    )
+    async def monitoring_profiler(self, interaction: discord.Interaction) -> None:
+        """Gen 6.0 Feature 67: Live Query Profiler, Per-Table Cache Telemetry & AIMD Backpressure."""
+        lang = await get_user_lang(interaction.user.id)
+        if not (self._has_admin_permission(interaction) or self._is_bot_owner(interaction)):
+            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+
+        from core.database import db
+        from monitoring.profiler import query_profiler
+
+        snap = query_profiler.snapshot(top_n=6)
+        g = snap["global"]
+        aimd = snap["aimd"]
+        qcache = db.query_cache.stats
+        tbl_stats = db.query_cache.table_stats(top_n=6)
+
+        state_emoji = {"NOMINAL": "🟢", "ELEVATED": "🟡", "THROTTLED": "🔴"}.get(aimd.pressure_state, "⚪")
+        embed = discord.Embed(
+            title=f"📈 {t('monitoring_profiler_title', lang)}",
+            description=(
+                f"**Global Latency (P² Estimator — F117):** "
+                f"P50 `{g['p50_ms']}ms` · P95 `{g['p95_ms']}ms` · P99 `{g['p99_ms']}ms` · Max `{g['max_ms']}ms`\n"
+                f"**Samples:** `{g['count']}` calls · `{g['errors']}` errors"
+            ),
+            color=0x57F287 if aimd.pressure_state == "NOMINAL" else (0xFEE75C if aimd.pressure_state == "ELEVATED" else 0xED4245),
+            timestamp=discord.utils.utcnow(),
+        )
+
+        # Top slowest commands
+        slow = snap["slowest_commands"]
+        if slow:
+            slow_lines = [
+                f"• `/{r['command']}` — P50 `{r['p50_ms']}ms` · P95 `{r['p95_ms']}ms` · P99 `{r['p99_ms']}ms` (`{r['count']}x`)"
+                for r in slow
+            ]
+            embed.add_field(name="⏱️ Command Latency Breakdown (P²)", value="\n".join(slow_lines)[:1024], inline=False)
+
+        # Count-Min Sketch heavy hitters
+        heavy = snap["heavy_hitters"]
+        if heavy:
+            hh_lines = [f"`/{cmd}` × **{est}**" for cmd, est in heavy]
+            embed.add_field(name="🔥 Count-Min Sketch Heavy Hitters (F132)", value=" · ".join(hh_lines)[:1024], inline=False)
+
+        # QueryCache per-table telemetry
+        cache_hdr = (
+            f"Overall: **{qcache['hit_rate'] * 100:.1f}%** hit rate "
+            f"(`{qcache['hits']}` hits / `{qcache['misses']}` misses · `{qcache['size']}/{qcache['max_size']}` entries)"
+        )
+        if tbl_stats:
+            t_lines = [
+                f"• `{r['table']}` — **{r['hit_rate_pct']:.1f}%** ({r['hits']}H / {r['misses']}M)"
+                for r in tbl_stats
+            ]
+            cache_val = f"{cache_hdr}\n" + "\n".join(t_lines)
+        else:
+            cache_val = cache_hdr
+        embed.add_field(name="🗄️ QueryCache Per-Table Telemetry", value=cache_val[:1024], inline=False)
+
+        # AIMD Backpressure
+        embed.add_field(
+            name="🚦 AIMD Adaptive Backpressure (F118)",
+            value=(
+                f"State: {state_emoji} **`{aimd.pressure_state}`** · "
+                f"Window `cwnd={aimd.cwnd}` (`{int(aimd.min_cwnd)}..{int(aimd.max_cwnd)}`) · "
+                f"Target P95 `{int(aimd.target_p95_ms)}ms`\n"
+                f"Healthy: `{aimd.healthy_events}` · Congestion drops: `{aimd.congestion_events}`"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text="Zero-External Telemetry · Streaming P² + Count-Min Sketch + AIMD")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
     # ── /health ───────────────────────────────────────────────────────────────
 
     @app_commands.command(

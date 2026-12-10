@@ -1565,4 +1565,20 @@ STRINGS = {
     'blueprint_export_ok': 'ส่งออกไฟล์ Blueprint ของโปรเจกต์ **{name}** แล้ว (`{milestones}` Milestones, `{fields}` Fields, `{rules}` Rules)',
     'blueprint_inspect_title': 'ตรวจสอบโครงสร้าง Blueprint',
     'blueprint_deploy_ok': 'ติดตั้งโปรเจกต์ #{project_id} — {name} สำเร็จ!',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'ตรวจสอบความถูกต้อง SHA-256 Audit Ledger',
+    'restore_bundle_dryrun_title': 'พรีวิวกู้คืนไฟล์ Backup .zip (Dry-Run)',
+    'restore_bundle_done_title': 'กู้คืนข้อมูลจากไฟล์ Backup .zip เสร็จสมบูรณ์',
+    'modules_select_ph': 'เลือกโมดูลที่ต้องการสลับเปิด/ปิดในเซิร์ฟเวอร์นี้...',
+    'modules_panel_title': 'แผงควบคุมโมดูลประจำเซิร์ฟเวอร์ (Feature Flags)',
+    'modules_panel_footer': 'คำสั่งพื้นฐานและคำสั่ง Admin จะเปิดใช้งานอยู่เสมอ',
+    'module_disabled_notice': '🚫 โมดูล **{module}** ถูกปิดใช้งานในเซิร์ฟเวอร์นี้ — แจ้ง Admin เปิดได้ผ่าน `/admin modules`',
+    'archive_select_ph': 'เลือกงานเก่าที่ต้องการกู้คืนกลับมาทำงานต่อ...',
+    'archive_search_title': 'ค้นหาคลังงานเก่า (Archive Time-Travel)',
+    'archive_search_empty': 'ไม่พบงานเก่าในคลัง Archive ที่ตรงกับเงื่อนไข',
+    'archive_search_footer': 'พบ {count} รายการในคลัง · รักษา Custom Fields & Metadata ครบถ้วน',
+    'archive_not_found': 'ไม่พบงานดังกล่าวในคลัง Archive',
+    'archive_unarchived_ok': 'กู้คืนงาน **#{task_id}** จากคลัง Archive กลับมาเป็น `In_Progress` เรียบร้อยแล้ว!',
+    'monitoring_profiler_title': 'โปรไฟเลอร์สด & สถิติแคช (Live Query Profiler)',
 }

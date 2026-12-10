@@ -1495,4 +1495,20 @@ STRINGS = {
     'blueprint_export_ok': 'Blueprint exporté pour **{name}** (`{milestones}` jalons, `{fields}` champs, `{rules}` règles).',
     'blueprint_inspect_title': 'Aperçu du Blueprint',
     'blueprint_deploy_ok': 'Projet #{project_id} — {name} déployé',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'Vérification SHA-256 du Registre d’Audit',
+    'restore_bundle_dryrun_title': 'Aperçu de Restauration .zip (Dry-Run)',
+    'restore_bundle_done_title': 'Restauration du Backup .zip Terminée',
+    'modules_select_ph': 'Sélectionner un module à activer / désactiver...',
+    'modules_panel_title': 'Modules du Serveur (Feature Flags)',
+    'modules_panel_footer': 'Les commandes de base et d’administration restent toujours actives.',
+    'module_disabled_notice': '🚫 Le module **{module}** est désactivé sur ce serveur. Demandez à un Admin de l’activer via `/admin modules`.',
+    'archive_select_ph': 'Sélectionner une tâche archivée à restaurer...',
+    'archive_search_title': 'Recherche dans les Archives',
+    'archive_search_empty': 'Aucune tâche archivée ne correspond à votre recherche.',
+    'archive_search_footer': '{count} tâche(s) archivée(s) · Champs personnalisés préservés',
+    'archive_not_found': 'Tâche archivée introuvable.',
+    'archive_unarchived_ok': 'Tâche **#{task_id}** restaurée depuis l’archive en `In_Progress` !',
+    'monitoring_profiler_title': 'Profileur de Requêtes & Télémétrie Cache',
 }

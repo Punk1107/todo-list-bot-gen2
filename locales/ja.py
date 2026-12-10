@@ -1489,4 +1489,20 @@ STRINGS = {
     'blueprint_export_ok': '**{name}** のブループリントを出力しました (`{milestones}` マイルストーン, `{fields}` 項目, `{rules}` ルール)。',
     'blueprint_inspect_title': 'ブループリントプレビュー',
     'blueprint_deploy_ok': 'プロジェクト #{project_id} — {name} をデプロイしました',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'SHA-256 監査台帳チェーン検証',
+    'restore_bundle_dryrun_title': 'バックアップ .zip Dry-Run プレビュー',
+    'restore_bundle_done_title': 'バックアップ .zip の復元が完了しました',
+    'modules_select_ph': 'このサーバーで切替するモジュールを選択...',
+    'modules_panel_title': 'サーバー機能モジュール管理 (Feature Flags)',
+    'modules_panel_footer': '基本タスク・管理コマンドは常に有効です。',
+    'module_disabled_notice': '🚫 **{module}** モジュールはこのサーバーで無効です。管理者に `/admin modules` で有効化を依頼してください。',
+    'archive_select_ph': '復元するアーカイブ済みタスクを選択...',
+    'archive_search_title': 'アーカイブ済みタスク検索',
+    'archive_search_empty': '条件に一致するアーカイブ済みタスクはありません。',
+    'archive_search_footer': '{count} 件のアーカイブを表示中 · カスタム項目とメタデータを保持',
+    'archive_not_found': 'アーカイブ済みタスクが見つかりません。',
+    'archive_unarchived_ok': 'タスク **#{task_id}** をアーカイブから `In_Progress` へ復元しました！',
+    'monitoring_profiler_title': 'ライブクエリプロファイラ & キャッシュ統計',
 }

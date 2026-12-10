@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord import app_commands, ui
@@ -1060,6 +1060,308 @@ class SettingsCog(commands.Cog, name="Settings"):
             color=0xFEE75C if is_dry else 0x57F287,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @admin_group.command(
+        name="audit-verify",
+        description="🔐 ตรวจสอบสายโซ่ SHA-256 Hash-Chained Audit Ledger / Verify audit log integrity",
+    )
+    @app_commands.describe(
+        limit="จำนวนรายการ Audit Log ล่าสุดที่ต้องการตรวจสอบ (ค่าเริ่มต้น 5000) / Max rows to verify",
+    )
+    async def admin_audit_verify(
+        self,
+        interaction: discord.Interaction,
+        limit: app_commands.Range[int, 10, 50000] = 5000,
+    ) -> None:
+        """Gen 6.0 Feature 63: Tamper-Evident SHA-256 Hash-Chained Audit Ledger Verification."""
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        is_guild_admin = bool(
+            interaction.guild
+            and isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if not (_is_owner(interaction.user.id) or is_guild_admin):
+            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        from monitoring.audit_ledger import verify_audit_ledger_db
+
+        report = await verify_audit_ledger_db(limit=limit)
+        status_badge = "✅ INTACT (Verified)" if report.valid else "🚨 TAMPERING DETECTED!"
+        embed = discord.Embed(
+            title=f"🔐 {t('audit_verify_title', lang)}",
+            description=f"**Status:** `{status_badge}`",
+            color=0x57F287 if report.valid else 0xED4245,
+            timestamp=datetime.now(timezone.utc),
+        )
+        embed.add_field(name="🔗 Chained Entries Verified", value=str(report.total_checked), inline=True)
+        embed.add_field(name="📜 Legacy Pre-v59 Rows", value=str(report.legacy_unchained), inline=True)
+        embed.add_field(name="🔑 Head SHA-256", value=f"`{report.head_hash[:24]}…`", inline=False)
+        if report.first_log_id and report.last_log_id:
+            embed.add_field(
+                name="📍 Verified Range",
+                value=f"`log_id #{report.first_log_id}` → `#{report.last_log_id}`",
+                inline=True,
+            )
+        if report.broken_links:
+            b_lines = [
+                f"• `log_id #{b['log_id']}` — `{b['reason']}`"
+                for b in report.broken_links[:10]
+            ]
+            embed.add_field(
+                name=f"💥 Broken Chain Links ({len(report.broken_links)})",
+                value="\n".join(b_lines)[:1024],
+                inline=False,
+            )
+        embed.set_footer(text="SHA-256 Tamper-Evident Audit Ledger (Gen 6.0 Feature 63)")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @admin_group.command(
+        name="restore-bundle",
+        description="♻️ ตรวจสอบ Dry-Run และกู้คืนข้อมูลจากไฟล์ Backup .zip / Restore full .zip backup",
+    )
+    @app_commands.describe(
+        file="ไฟล์ .zip ที่ส่งออกจาก /export format:backup / Full backup .zip bundle",
+        mode="โหมดจำลอง (Dry-Run) หรือ กู้คืนจริง (Restore) / Dry-run preview or live restore",
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="🔎 Dry-Run Preview (ตรวจสอบก่อนเขียนจริง)", value="dry_run"),
+            app_commands.Choice(name="♻️ Execute Restore (กู้คืนทันทีแบบ Idempotent)", value="restore"),
+        ]
+    )
+    async def admin_restore_bundle(
+        self,
+        interaction: discord.Interaction,
+        file: discord.Attachment,
+        mode: str = "dry_run",
+    ) -> None:
+        """Gen 6.0 Feature 64: Full .zip Backup Bundle Dry-Run & Idempotent Restore."""
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        from history_reporting.backup import (
+            BundleRestoreError,
+            parse_backup_bundle_zip,
+            restore_backup_bundle,
+        )
+
+        try:
+            raw_bytes = await file.read()
+            bundle_data = parse_backup_bundle_zip(raw_bytes)
+        except BundleRestoreError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+        except Exception as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        bundle_scope = str(bundle_data.get("scope") or "me")
+        is_guild_admin = bool(
+            interaction.guild
+            and isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if bundle_scope == "server" and not (_is_owner(interaction.user.id) or is_guild_admin):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+
+        gid = str(interaction.guild_id) if interaction.guild_id else None
+        is_dry = (mode != "restore")
+        report = await restore_backup_bundle(bundle_data, uid, guild_id=gid, dry_run=is_dry)
+
+        embed = _build_restore_bundle_embed(report, lang)
+        if is_dry and (report.tasks_new > 0 or report.docs_new > 0 or report.categories_new > 0):
+            confirm_view = _RestoreBundleConfirmView(bundle_data, uid, gid, lang)
+            await interaction.followup.send(embed=embed, view=confirm_view, ephemeral=True)
+        else:
+            await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @admin_group.command(
+        name="modules",
+        description="🧩 เปิด/ปิดโมดูลฟีเจอร์เฉพาะเซิร์ฟเวอร์ (RPG, Agile, Wiki, Study ฯลฯ) / Feature Flags",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(
+        module="เลือกโมดูลที่ต้องการเปิดหรือปิด (เว้นว่างเพื่อดูแผงควบคุมทั้งหมด)",
+        enabled="เปิด (True) หรือ ปิด (False) โมดูลนี้ในเซิร์ฟเวอร์",
+    )
+    @app_commands.choices(
+        module=[
+            app_commands.Choice(name="⚔️ Gamification (RPG, Shop, Quests, Duels)", value="gamification"),
+            app_commands.Choice(name="🏃 Agile (Sprints, Epics, Poker, Roadmaps)", value="agile"),
+            app_commands.Choice(name="📚 Knowledge (Wiki Docs & ADRs)", value="knowledge"),
+            app_commands.Choice(name="🧠 Study (SM-2+ Flashcards)", value="study"),
+            app_commands.Choice(name="🍅 Focus (Pomodoro, Time, Dayplan)", value="focus"),
+            app_commands.Choice(name="🎯 Goals (OKRs & Habits 2.0)", value="goals"),
+            app_commands.Choice(name="📈 Analytics (Analytics, Forecast, Portal)", value="analytics"),
+            app_commands.Choice(name="⚡ Automation (ECA, Cron, SLA, Blueprints)", value="automation"),
+        ]
+    )
+    async def admin_modules(
+        self,
+        interaction: discord.Interaction,
+        module: Optional[str] = None,
+        enabled: Optional[bool] = None,
+    ) -> None:
+        """Gen 6.0 Feature 66: Per-Guild Modular Feature Flags Dashboard & Toggle."""
+        if not interaction.guild_id:
+            return
+        uid = str(interaction.user.id)
+        gid = str(interaction.guild_id)
+        lang = await get_user_lang(uid)
+        is_guild_admin = bool(
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if not (_is_owner(interaction.user.id) or is_guild_admin):
+            await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        from core import feature_flags
+
+        if module is not None:
+            if enabled is None:
+                cur = await feature_flags.get_guild_module_flags(gid)
+                enabled = not cur.get(module, True)
+            flags = await feature_flags.set_guild_module_flag(gid, module, enabled, uid)
+        else:
+            flags = await feature_flags.get_guild_module_flags(gid)
+
+        view = _GuildModulesView(gid, uid, lang, flags)
+        await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
+
+
+def _build_restore_bundle_embed(report: Any, lang: str) -> discord.Embed:
+    title_key = "restore_bundle_dryrun_title" if report.dry_run else "restore_bundle_done_title"
+    embed = discord.Embed(
+        title=f"{'🔎' if report.dry_run else '♻️'} {t(title_key, lang)}",
+        description=f"Scope: **`{report.scope}`**",
+        color=0xFEE75C if report.dry_run else 0x57F287,
+    )
+    embed.add_field(
+        name="📝 Tasks",
+        value=f"New: **`{report.tasks_new}`** · Duplicates skipped: `{report.tasks_duplicate}`",
+        inline=True,
+    )
+    embed.add_field(
+        name="☑️ Checklists",
+        value=f"To attach: **`{report.checklists_new}`**",
+        inline=True,
+    )
+    embed.add_field(
+        name="📚 Wiki Docs",
+        value=f"New: **`{report.docs_new}`** · Duplicates skipped: `{report.docs_duplicate}`",
+        inline=True,
+    )
+    embed.add_field(
+        name="🏷️ Categories",
+        value=f"New: **`{report.categories_new}`** · Existing reused: `{report.categories_duplicate}`",
+        inline=True,
+    )
+    if report.warnings:
+        embed.add_field(name="⚠️ Notes", value="\n".join(report.warnings)[:1024], inline=False)
+    embed.set_footer(text="Safe Remapping & ON CONFLICT DO NOTHING (Gen 6.0 Feature 64)")
+    return embed
+
+
+class _RestoreBundleConfirmView(discord.ui.View):
+    """One-click confirmation button to execute a previewed .zip backup restore."""
+
+    def __init__(self, bundle_data: dict, user_id: str, guild_id: Optional[str], lang: str) -> None:
+        super().__init__(timeout=180)
+        self.bundle_data = bundle_data
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.lang = lang
+
+    @discord.ui.button(label="♻️ Execute Restore Now", style=discord.ButtonStyle.success)
+    async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        from history_reporting.backup import restore_backup_bundle
+
+        report = await restore_backup_bundle(
+            self.bundle_data, self.user_id, guild_id=self.guild_id, dry_run=False
+        )
+        button.disabled = True
+        await interaction.edit_original_response(embed=_build_restore_bundle_embed(report, self.lang), view=self)
+
+
+class _GuildModulesSelect(discord.ui.Select):
+    def __init__(self, parent_view: "_GuildModulesView") -> None:
+        from core.feature_flags import GUILD_MODULES
+
+        options = [
+            discord.SelectOption(
+                label=f"{'🟢' if parent_view.flags.get(m.key, True) else '🔴'} {m.key.title()}"[:100],
+                value=m.key,
+                emoji=m.emoji,
+                description=(m.label_th if parent_view.lang == "th" else m.label_en)[:100],
+            )
+            for m in GUILD_MODULES
+        ]
+        super().__init__(
+            placeholder=t("modules_select_ph", parent_view.lang)[:150],
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+        self.parent_view = parent_view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if str(interaction.user.id) != self.parent_view.user_id:
+            await interaction.response.send_message(t("permission_denied", self.parent_view.lang), ephemeral=True)
+            return
+        from core import feature_flags
+
+        mod_key = self.values[0]
+        new_val = not self.parent_view.flags.get(mod_key, True)
+        await interaction.response.defer()
+        new_flags = await feature_flags.set_guild_module_flag(
+            self.parent_view.guild_id, mod_key, new_val, self.parent_view.user_id
+        )
+        updated = _GuildModulesView(
+            self.parent_view.guild_id, self.parent_view.user_id, self.parent_view.lang, new_flags
+        )
+        await interaction.edit_original_response(embed=updated.make_embed(), view=updated)
+
+
+class _GuildModulesView(discord.ui.View):
+    """Interactive Per-Guild Modular Feature Flags panel (Feature 66)."""
+
+    def __init__(self, guild_id: str, user_id: str, lang: str, flags: dict[str, bool]) -> None:
+        super().__init__(timeout=300)
+        self.guild_id = guild_id
+        self.user_id = user_id
+        self.lang = lang
+        self.flags = dict(flags)
+        self.add_item(_GuildModulesSelect(self))
+
+    def make_embed(self) -> discord.Embed:
+        from core.feature_flags import GUILD_MODULES
+
+        lines = []
+        for m in GUILD_MODULES:
+            on = self.flags.get(m.key, True)
+            badge = "🟢 ON " if on else "🔴 OFF"
+            label = m.label_th if self.lang == "th" else m.label_en
+            cmds = ", ".join(f"`/{c}`" for c in sorted(m.commands)[:5])
+            lines.append(f"{badge} · {m.emoji} **{m.key}** — {label}\n   ╰ {cmds}")
+
+        embed = discord.Embed(
+            title=f"🧩 {t('modules_panel_title', self.lang)}",
+            description="\n".join(lines)[:4090],
+            color=0x5865F2,
+        )
+        embed.set_footer(text=t("modules_panel_footer", self.lang))
+        return embed
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -1488,4 +1488,20 @@ STRINGS = {
     'blueprint_export_ok': 'Blueprint exportado para **{name}** (`{milestones}` hitos, `{fields}` campos, `{rules}` reglas).',
     'blueprint_inspect_title': 'Vista Previa de Blueprint',
     'blueprint_deploy_ok': 'Proyecto #{project_id} — {name} desplegado',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'Verificación de Cadena SHA-256 Audit Ledger',
+    'restore_bundle_dryrun_title': 'Vista Previa de Restauración (.zip Dry-Run)',
+    'restore_bundle_done_title': 'Restauración de Respaldo .zip Completada',
+    'modules_select_ph': 'Selecciona un módulo para activar o desactivar...',
+    'modules_panel_title': 'Módulos Activos del Servidor (Feature Flags)',
+    'modules_panel_footer': 'Los comandos esenciales y de Admin siempre permanecen activos.',
+    'module_disabled_notice': '🚫 El módulo **{module}** está desactivado en este servidor. Pide a un Admin activarlo en `/admin modules`.',
+    'archive_select_ph': 'Selecciona una tarea archivada para restaurar...',
+    'archive_search_title': 'Búsqueda en Archivo Histórico',
+    'archive_search_empty': 'No se encontraron tareas archivadas con ese filtro.',
+    'archive_search_footer': 'Mostrando {count} tarea(s) archivada(s) · Campos personalizados preservados',
+    'archive_not_found': 'Tarea archivada no encontrada.',
+    'archive_unarchived_ok': '¡Tarea **#{task_id}** restaurada desde el archivo a `In_Progress`!',
+    'monitoring_profiler_title': 'Perfilador en Vivo y Telemetría de Caché',
 }

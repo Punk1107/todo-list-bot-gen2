@@ -1539,4 +1539,20 @@ STRINGS = {
     'blueprint_export_ok': 'Blueprint für **{name}** exportiert (`{milestones}` Meilensteine, `{fields}` Felder, `{rules}` Regeln).',
     'blueprint_inspect_title': 'Blueprint-Vorschau',
     'blueprint_deploy_ok': 'Projekt #{project_id} — {name} erstellt',
+
+    # ─── Gen 6.0 Pillar 11: Cryptographic Audit Integrity, Feature Flags & Ops
+    'audit_verify_title': 'SHA-256 Audit-Ledger-Prüfung',
+    'restore_bundle_dryrun_title': 'Backup-.zip Dry-Run-Vorschau',
+    'restore_bundle_done_title': 'Backup-.zip Wiederherstellung abgeschlossen',
+    'modules_select_ph': 'Modul zum Ein-/Ausschalten auswählen...',
+    'modules_panel_title': 'Server-Modulsteuerung (Feature Flags)',
+    'modules_panel_footer': 'Kern-Aufgaben- und Admin-Befehle bleiben immer aktiviert.',
+    'module_disabled_notice': '🚫 Das Modul **{module}** ist auf diesem Server deaktiviert. Bitte einen Admin, es per `/admin modules` zu aktivieren.',
+    'archive_select_ph': 'Archivierte Aufgabe zum Wiederherstellen wählen...',
+    'archive_search_title': 'Archiv-Zeitreise-Suche',
+    'archive_search_empty': 'Keine passenden archivierten Aufgaben gefunden.',
+    'archive_search_footer': '{count} archivierte Aufgabe(n) · Benutzerdefinierte Felder erhalten',
+    'archive_not_found': 'Archivierte Aufgabe nicht gefunden.',
+    'archive_unarchived_ok': 'Aufgabe **#{task_id}** aus dem Archiv als `In_Progress` wiederhergestellt!',
+    'monitoring_profiler_title': 'Live-Query-Profiler & Cache-Telemetrie',
 }

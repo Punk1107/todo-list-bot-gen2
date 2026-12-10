@@ -167,6 +167,13 @@ class CommandsLogger:
             if error_type:
                 self._error_types[error_type] += 1
 
+        # Feature 67: Feed Live Query Profiler (P² Quantiles + Count-Min Sketch + AIMD)
+        try:
+            from monitoring.profiler import query_profiler
+            query_profiler.record_command(name, latency_ms, success=success)
+        except Exception:
+            pass
+
     def get_stats(self, top_n: int = 10) -> Dict:
         """
         Return aggregated stats since the last bot restart.
