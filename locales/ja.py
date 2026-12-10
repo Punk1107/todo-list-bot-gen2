@@ -1474,4 +1474,19 @@ STRINGS = {
     'comment_reply_select_ph': '返信するコメントを選択...',
     'doc_onboarding_dm_title': 'オンボーディングハンドブック — {project}',
     'doc_onboarding_essential_field': 'プロジェクト必読ドキュメント',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': 'Cronルール **#{rule_id} {name}** (`{expr}`) を作成しました — 次回実行: `{next_run}`。',
+    'auto_history_title': '自動化実行履歴ログ',
+    'auto_history_empty': '自動化ルールの実行履歴はまだありません。',
+    'sla_bh_title': '営業時間 & サーバー祝日カレンダー',
+    'sla_bh_updated': '営業時間を更新しました: `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`)。',
+    'sla_bh_not_set': '24時間365日カウント中（`/sla holidays action:set-hours` で営業時間を設定できます）。',
+    'sla_holiday_added': '祝日 `{date}` — **{name}** を追加しました。',
+    'sla_holiday_removed': '祝日 `{date}` を削除しました。',
+    'sla_holiday_not_found': '`{date}` の祝日は登録されていません。',
+    'sla_holidays_empty': '祝日はまだ登録されていません。',
+    'blueprint_export_ok': '**{name}** のブループリントを出力しました (`{milestones}` マイルストーン, `{fields}` 項目, `{rules}` ルール)。',
+    'blueprint_inspect_title': 'ブループリントプレビュー',
+    'blueprint_deploy_ok': 'プロジェクト #{project_id} — {name} をデプロイしました',
 }

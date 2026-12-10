@@ -869,6 +869,9 @@ class TasksCog(commands.Cog, name="Tasks"):
             await interaction.followup.send(t("task_already_done", lang), ephemeral=True)
             return
         await db.alog_action(uid, "task_completed", str(task_id))
+        if row.get("project_id") is not None:
+            from automation import engine as auto_engine
+            asyncio.create_task(auto_engine.dispatch_dependency_handoff(self.bot, task_id, actor_id=uid))
 
         done_msg = t("task_done_with_name", lang, task_id=task_id, task_name=row["task"])[:256]
         embed = discord.Embed(
@@ -1244,15 +1247,16 @@ class TasksCog(commands.Cog, name="Tasks"):
 
     @app_commands.command(
         name="export",
-        description="📤 ส่งออก Task เป็น HTML, CSV หรือ Full Backup (.zip) / Export tasks & archive bundle",
+        description="📤 ส่งออก Task เป็น HTML, CSV, Markdown หรือ Backup (.zip) / Export tasks",
     )
     @app_commands.describe(
-        format="รูปแบบไฟล์ที่ต้องการส่งออก / Export file format (html, csv, backup)",
+        format="รูปแบบไฟล์ที่ต้องการส่งออก / Export file format (html, csv, markdown, backup)",
         scope="ขอบเขตสำรองข้อมูล (เฉพาะเมื่อเลือก Full Backup .zip) / Backup scope",
     )
     @app_commands.choices(format=[
         app_commands.Choice(name="📄 Interactive HTML (Dashboard ออฟไลน์ ติ๊กถูกได้)", value="html"),
         app_commands.Choice(name="📊 CSV (Spreadsheet / Excel)", value="csv"),
+        app_commands.Choice(name="📝 Markdown Checklist (.md — พร้อม Subtasks)", value="markdown"),
         app_commands.Choice(name="📦 Full Backup Bundle (.zip: JSON+CSV+Wiki+Files+HTML)", value="backup"),
     ])
     @app_commands.choices(scope=[
@@ -1334,6 +1338,29 @@ class TasksCog(commands.Cog, name="Tasks"):
             await interaction.followup.send(
                 t("export_success", lang, filename=fname),
                 file=discord.File(csv_bytes, filename=fname),
+                ephemeral=True,
+            )
+        elif export_format == "markdown":
+            import io
+            from task_import.markdown_io import export_tasks_to_markdown
+            task_ids = [int(r["task_id"]) for r in tasks if r.get("task_id") is not None]
+            ck_map: dict[int, list[dict]] = {}
+            if task_ids:
+                ck_rows = await db.afetchall(
+                    """SELECT task_id, title, is_done
+                       FROM task_checklists
+                       WHERE task_id = ANY($1::INTEGER[])
+                       ORDER BY position ASC, checklist_id ASC""",
+                    (task_ids,),
+                )
+                for cr in (ck_rows or []):
+                    ck_map.setdefault(int(cr["task_id"]), []).append(dict(cr))
+            md_text = await asyncio.to_thread(export_tasks_to_markdown, tasks, ck_map)
+            fname = f"tasks_{uid}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.md"
+            await db.alog_action(uid, "task_exported", detail=f"{len(tasks)} tasks (markdown)")
+            await interaction.followup.send(
+                t("export_success", lang, filename=fname),
+                file=discord.File(io.BytesIO(md_text.encode("utf-8")), filename=fname),
                 ephemeral=True,
             )
         else:

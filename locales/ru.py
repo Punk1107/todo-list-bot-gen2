@@ -1480,4 +1480,19 @@ STRINGS = {
     'comment_reply_select_ph': 'Выберите комментарий...',
     'doc_onboarding_dm_title': 'Руководство новичка — {project}',
     'doc_onboarding_essential_field': 'Важные документы проекта',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': 'Cron-правило **#{rule_id} {name}** (`{expr}`) запланировано — Следующий запуск: `{next_run}`.',
+    'auto_history_title': 'История выполнения автоматизаций',
+    'auto_history_empty': 'Запуски правил автоматизации ещё не регистрировались.',
+    'sla_bh_title': 'Рабочие часы и праздники сервера',
+    'sla_bh_updated': 'Рабочие часы обновлены: `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`).',
+    'sla_bh_not_set': 'Круглосуточный счётчик 24/7 (используйте `/sla holidays action:set-hours`).',
+    'sla_holiday_added': 'Добавлен праздничный день `{date}` — **{name}**.',
+    'sla_holiday_removed': 'Праздничный день `{date}` удалён.',
+    'sla_holiday_not_found': 'Праздничный день `{date}` не найден.',
+    'sla_holidays_empty': 'Праздничные дни ещё не заданы.',
+    'blueprint_export_ok': 'Экспортирован шаблон для **{name}** (`{milestones}` вех, `{fields}` полей, `{rules}` правил).',
+    'blueprint_inspect_title': 'Предпросмотр Blueprint',
+    'blueprint_deploy_ok': 'Развёрнут проект #{project_id} — {name}',
 }

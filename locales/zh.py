@@ -1474,4 +1474,19 @@ STRINGS = {
     'comment_reply_select_ph': '选择要回复的评论...',
     'doc_onboarding_dm_title': '新成员入职手册 — {project}',
     'doc_onboarding_essential_field': '项目必读文档',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': '已创建定时规则 **#{rule_id} {name}** (`{expr}`) — 下次运行: `{next_run}`。',
+    'auto_history_title': '自动化执行历史日志',
+    'auto_history_empty': '暂无自动化规则执行记录。',
+    'sla_bh_title': '工作时间与服务器节假日',
+    'sla_bh_updated': '已更新工作时间: `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`)。',
+    'sla_bh_not_set': '当前为 24/7 连续计时（可使用 `/sla holidays action:set-hours` 启用工作时间）。',
+    'sla_holiday_added': '已添加节假日 `{date}` — **{name}**。',
+    'sla_holiday_removed': '已删除节假日 `{date}`。',
+    'sla_holiday_not_found': '未找到日期 `{date}` 的节假日。',
+    'sla_holidays_empty': '尚未配置节假日。',
+    'blueprint_export_ok': '已导出 **{name}** 的蓝图 (`{milestones}` 里程碑, `{fields}` 字段, `{rules}` 规则)。',
+    'blueprint_inspect_title': '蓝图结构预览',
+    'blueprint_deploy_ok': '已部署项目 #{project_id} — {name}',
 }
