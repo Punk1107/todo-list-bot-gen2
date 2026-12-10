@@ -39,6 +39,11 @@ class WeeklyMetrics:
     streak_days:               int = 0
     longest_streak:            int = 0
     timezone:                  str = "UTC"
+    # Gen 6.0 Pillar 5 (Feature 27 & Feature 106 — Shannon Entropy Fragmentation)
+    distraction_count_7d:      int = 0
+    fragmentation_entropy:     float = 0.0
+    fragmentation_level:       str = "Laser Focused"
+    top_distraction_category:  Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: dict) -> "WeeklyMetrics":
@@ -69,6 +74,10 @@ class WeeklyMetrics:
             streak_days=int(data.get("streakDays", data.get("streak_days", 0))),
             longest_streak=int(data.get("longestStreak", data.get("longest_streak", 0))),
             timezone=str(data.get("timezone", "UTC")),
+            distraction_count_7d=int(data.get("distractionCount7d", data.get("distraction_count_7d", 0))),
+            fragmentation_entropy=float(data.get("fragmentationEntropy", data.get("fragmentation_entropy", 0.0))),
+            fragmentation_level=str(data.get("fragmentationLevel", data.get("fragmentation_level", "Laser Focused"))),
+            top_distraction_category=data.get("topDistractionCategory", data.get("top_distraction_category")),
         )
 
     @property

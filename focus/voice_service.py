@@ -1,9 +1,10 @@
 """
-focus/voice_service.py — Virtual Focus Room Voice Channel Sync & Pomodoro State Manager.
+focus/voice_service.py — Virtual Focus Room Voice Channel Sync, Chimes & Continuous Ambient Streams.
 """
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime
 import logging
 from typing import Any, Dict, List, Optional
@@ -163,7 +164,6 @@ async def toggle_user_chime(user_id: str) -> bool:
         "SELECT chime_enabled FROM user_chime_settings WHERE user_id = $1",
         (user_id,),
     )
-    # Default is True when no row exists, so first toggle switches ON -> OFF (False)
     current = bool(row["chime_enabled"]) if row else True
     new_val = not current
     await db.execute(
@@ -191,10 +191,7 @@ async def update_voice_channel_status(
     channel: discord.VoiceChannel,
     status_text: Optional[str],
 ) -> bool:
-    """
-    Set real-time Voice Channel Status via Discord Native API.
-    Falls back gracefully if permission is denied or unsupported.
-    """
+    """Set real-time Voice Channel Status via Discord Native API."""
     try:
         if hasattr(channel._state, "http") and hasattr(channel._state.http, "edit_voice_channel_status"):
             await channel._state.http.edit_voice_channel_status(
@@ -220,18 +217,156 @@ def _get_guild_voice_lock(guild_id: int) -> asyncio.Lock:
     return lock
 
 
+# ── Feature 23: Continuous Ambient Soundscape Stream Manager ──────────────────
+
+@dataclass
+class AmbientStreamState:
+    guild_id: int
+    channel_id: int
+    source: audio_synth.AmbientSoundscapeSource
+    started_by: str
+
+
+_ACTIVE_AMBIENT_STREAMS: Dict[int, AmbientStreamState] = {}
+
+
+def get_active_ambient_state(guild_id: int) -> Optional[AmbientStreamState]:
+    return _ACTIVE_AMBIENT_STREAMS.get(guild_id)
+
+
+async def start_ambient_stream(
+    voice_channel: discord.VoiceChannel,
+    *,
+    mode: str = "brown",
+    volume: float = 0.35,
+    started_by: str = "",
+) -> AmbientStreamState:
+    """
+    Connect to `voice_channel` and start continuous Ring-Buffer 48kHz PCM ambient audio.
+    If already streaming in the same channel, switches mode & volume in-place (zero disconnect).
+    """
+    guild = voice_channel.guild
+    if guild is None:
+        raise ValueError("Voice channel has no guild.")
+    if mode not in audio_synth.VALID_AMBIENT_MODES:
+        raise ValueError(f"Unsupported ambient mode: {mode!r}")
+
+    bot_member = guild.me
+    if bot_member is not None:
+        perms = voice_channel.permissions_for(bot_member)
+        if not (perms.connect and perms.speak):
+            raise PermissionError("Bot lacks CONNECT or SPEAK permissions in that voice channel.")
+
+    lock = _get_guild_voice_lock(guild.id)
+    async with lock:
+        existing = _ACTIVE_AMBIENT_STREAMS.get(guild.id)
+        vc: Optional[discord.VoiceClient] = guild.voice_client  # type: ignore[assignment]
+
+        if (
+            existing is not None
+            and existing.channel_id == voice_channel.id
+            and vc is not None
+            and vc.is_connected()
+            and vc.is_playing()
+        ):
+            existing.source.set_mode(mode)
+            existing.source.set_volume(volume)
+            return existing
+
+        # Clean up any stale ambient source in this guild
+        if existing is not None:
+            existing.source.cleanup()
+            _ACTIVE_AMBIENT_STREAMS.pop(guild.id, None)
+
+        if vc is None or not vc.is_connected():
+            vc = await voice_channel.connect(timeout=8.0, reconnect=True)
+        elif vc.channel != voice_channel:
+            await vc.move_to(voice_channel)
+
+        if vc.is_playing():
+            vc.stop()
+
+        source = audio_synth.AmbientSoundscapeSource(mode=mode, volume=volume)
+        state = AmbientStreamState(
+            guild_id=guild.id,
+            channel_id=voice_channel.id,
+            source=source,
+            started_by=started_by,
+        )
+        _ACTIVE_AMBIENT_STREAMS[guild.id] = state
+
+        def _after_play(err: Optional[Exception]) -> None:
+            if err:
+                log.warning("Ambient playback ended with error in guild %s: %s", guild.id, err)
+
+        vc.play(source, after=_after_play)
+        return state
+
+
+def switch_ambient_mode(guild_id: int, mode: str) -> Optional[AmbientStreamState]:
+    """Switch soundscape mode live without disconnecting voice."""
+    state = _ACTIVE_AMBIENT_STREAMS.get(guild_id)
+    if state is None:
+        return None
+    state.source.set_mode(mode)
+    return state
+
+
+def adjust_ambient_volume(guild_id: int, delta: float) -> Optional[float]:
+    """Adjust running ambient volume by delta (clamped 0.05..0.85)."""
+    state = _ACTIVE_AMBIENT_STREAMS.get(guild_id)
+    if state is None:
+        return None
+    return state.source.set_volume(state.source.volume + delta)
+
+
+async def stop_ambient_stream(guild: discord.Guild, *, disconnect: bool = True) -> bool:
+    """Stop continuous ambient soundscape and optionally disconnect VoiceClient."""
+    lock = _get_guild_voice_lock(guild.id)
+    async with lock:
+        state = _ACTIVE_AMBIENT_STREAMS.pop(guild.id, None)
+        vc: Optional[discord.VoiceClient] = guild.voice_client  # type: ignore[assignment]
+        had_active = state is not None or (vc is not None and vc.is_connected())
+        if state is not None:
+            state.source.stop()
+        if vc is not None:
+            try:
+                if vc.is_playing():
+                    vc.stop()
+                if disconnect and vc.is_connected():
+                    await vc.disconnect(force=True)
+            except Exception as exc:
+                log.debug("Error stopping ambient voice client in guild %s: %s", guild.id, exc)
+        if state is not None:
+            state.source.cleanup()
+        return had_active
+
+
+def cleanup_all_ambient_sources() -> None:
+    """Stop all background DSP producer threads on cog unload."""
+    for state in list(_ACTIVE_AMBIENT_STREAMS.values()):
+        try:
+            state.source.cleanup()
+        except Exception:
+            pass
+    _ACTIVE_AMBIENT_STREAMS.clear()
+
+
+# ── Harmonic Voice Chime (coordinates cleanly with active Ambient Stream) ─────
+
 async def play_chime_in_voice(
     voice_channel: discord.VoiceChannel,
     phase: str = "work",
 ) -> None:
     """
     Connect to voice channel and play in-memory synthesized chime without FFmpeg.
+    If an ambient soundscape is already streaming in the same channel, temporarily
+    plays the chime and seamlessly resumes the ambient stream without disconnecting!
     """
     guild = voice_channel.guild
     if guild is None:
         return
 
-    # Respect user chime settings: skip chime if all human members in channel disabled chimes
     human_members = [m for m in getattr(voice_channel, "members", []) if not getattr(m, "bot", False)]
     if human_members:
         member_ids = [str(m.id) for m in human_members]
@@ -265,6 +400,8 @@ async def play_chime_in_voice(
     lock = _get_guild_voice_lock(guild.id)
     async with lock:
         vc: Optional[discord.VoiceClient] = None
+        resume_ambient = _ACTIVE_AMBIENT_STREAMS.get(guild.id)
+        keep_connected = bool(resume_ambient and resume_ambient.channel_id == voice_channel.id)
         try:
             bot_member = guild.me
             if bot_member is None:
@@ -290,17 +427,29 @@ async def play_chime_in_voice(
             elif vc.channel != voice_channel:
                 await vc.move_to(voice_channel)
 
+            if keep_connected and vc and vc.is_playing():
+                vc.stop()
+
             if vc and vc.is_connected() and not vc.is_playing():
                 vc.play(source)
-                # Wait for full audio playback to finish
                 await asyncio.sleep(duration + 0.25)
+
+            if keep_connected and resume_ambient is not None and vc and vc.is_connected():
+                # Resume fresh ambient soundscape seamlessly in same channel
+                new_src = audio_synth.AmbientSoundscapeSource(
+                    mode=resume_ambient.source.mode,
+                    volume=resume_ambient.source.volume,
+                )
+                resume_ambient.source.cleanup()
+                resume_ambient.source = new_src
+                vc.play(new_src)
         except Exception as exc:
             log.debug("Could not play voice chime in channel %s: %s", voice_channel.id, exc)
         finally:
-            # Disconnect cleanly after chime (even if connect() timed out or left a half-open VoiceClient)
-            try:
-                active_vc = vc or getattr(guild, "voice_client", None)
-                if active_vc is not None:
-                    await active_vc.disconnect(force=True)
-            except Exception:
-                pass
+            if not keep_connected:
+                try:
+                    active_vc = vc or getattr(guild, "voice_client", None)
+                    if active_vc is not None:
+                        await active_vc.disconnect(force=True)
+                except Exception:
+                    pass
