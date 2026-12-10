@@ -1595,4 +1595,16 @@ STRINGS = {
     'flow_list_empty': 'No workflows yet. Use /flow quick, /flow templates, or /flow autopilot to start!',
     'flow_autopilot_title': '🤖 24/7 Zero-CLI Autonomous Autopilot Studio',
     'flow_autopilot_select_ph': 'Select a 24/7 Autopilot Pack to toggle ON / OFF...',
+
+    # ─── Gen 6.0 Pillar 14: Applied Mathematical, Statistical, Graph & OR Engine
+    'opt_score_title': '📊 Exponential-Decay WSJF Priority Ranking (F99)',
+    'opt_empty_tasks': 'No active tasks found to optimize.',
+    'opt_schedule_title': '⏱️ Provably Optimal Daily Schedule (Knapsack DP & Moore–Hodgson)',
+    'opt_weekplan_title': '📅 Simulated Annealing & 2-Opt Multi-Day Plan (F125)',
+    'opt_wip_title': "🚦 Little's Law & Erlang-C Queueing WIP Optimizer (F102)",
+    'opt_entropy_title': '🧠 Shannon Entropy Context-Switching Index (F106)',
+    'opt_markov_title': '🔮 Absorbing Markov Chain Lifecycle Predictor (F119)',
+    'opt_pareto_title': '💎 4D Golden Pareto Frontier — NSGA-II Layer 0 (F131)',
+    'opt_risk_title': '⚠️ Survival Analysis, Weibull 48h Hazard & PERT CP (F101/F122)',
+    'opt_calibrate_title': '🎛️ Brier Self-Calibration, Drift & 38 Math Engines (F130/F132)',
 }

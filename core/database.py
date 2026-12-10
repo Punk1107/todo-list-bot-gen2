@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 61   # bump when adding migrations below
+SCHEMA_VERSION = 62   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -238,6 +238,8 @@ _KNOWN_TABLES = {
     "native_workflows", "workflow_versions", "workflow_runs", "workflow_suspended_runs",
     "workflow_dlq", "workflow_static_data", "workflow_trigger_panels",
     "workflow_exec_queue", "workflow_pin_fixtures", "workflow_signals",
+    # Gen 6.0 Pillar 14 (Applied Math & OR Engine)
+    "math_calibration_snapshots", "math_hazard_alerts",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -3098,6 +3100,39 @@ MIGRATIONS: list[tuple[int, str]] = [
         ON workflow_signals (guild_id, topic, created_at DESC);
 
     INSERT INTO schema_version VALUES (61) ON CONFLICT (version) DO UPDATE SET version=61;
+    """),
+
+    # ── v62: Gen 6.0 Pillar 14 — Applied Math Engine Self-Calibration & Survival Alerts ──
+    (62, """
+    -- F130 / F133: 24/7 Brier Score Self-Calibration Audit Snapshots
+    CREATE TABLE IF NOT EXISTS math_calibration_snapshots (
+        snapshot_id           SERIAL PRIMARY KEY,
+        guild_id              TEXT,
+        scope_type            TEXT NOT NULL DEFAULT 'global',
+        brier_score           DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        sample_size           INTEGER NOT NULL DEFAULT 0,
+        variance_scale        DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        reliability_bins_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        computed_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_math_calib_guild_time
+        ON math_calibration_snapshots (guild_id, computed_at DESC);
+
+    -- F122 / F133: Kaplan-Meier & Weibull 48h Zombie / SLA Hazard Escalation Deduplication
+    CREATE TABLE IF NOT EXISTS math_hazard_alerts (
+        alert_id      SERIAL PRIMARY KEY,
+        task_id       INTEGER NOT NULL,
+        guild_id      TEXT,
+        hazard_48h    DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        survival_prob DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        emitted_date  DATE NOT NULL DEFAULT CURRENT_DATE,
+        emitted_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (task_id, emitted_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_math_hazard_guild_date
+        ON math_hazard_alerts (guild_id, emitted_date DESC);
+
+    INSERT INTO schema_version VALUES (62) ON CONFLICT (version) DO UPDATE SET version=62;
     """),
 ]
 
