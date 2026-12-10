@@ -3,6 +3,7 @@ organization/cog.py — Slash commands for Eisenhower Matrix and Custom Saved Fi
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -41,12 +42,14 @@ class OrganizationCog(commands.Cog):
     )
     @app_commands.describe(
         project_id="Project ID (ถ้าต้องการดูเฉพาะงานใน Shared Project)",
+        image="Generate a high-res Eisenhower 2x2 Visual Matrix Poster PNG (WSJF & Pareto)",
     )
     @rate_limit_check("command")
     async def matrix_cmd(
         self,
         interaction: discord.Interaction,
         project_id: Optional[int] = None,
+        image: bool = False,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
 
@@ -94,6 +97,22 @@ class OrganizationCog(commands.Cog):
             scope_name=scope_name,
             is_guild_admin=effective_admin,
         )
+        if image:
+            from visualization.studio_renderers import render_eisenhower_matrix_png
+            png_buf = await asyncio.to_thread(
+                render_eisenhower_matrix_png,
+                matrix,
+                scope_name=scope_name,
+                username=interaction.user.display_name,
+            )
+            embed.set_image(url="attachment://eisenhower_matrix.png")
+            await interaction.followup.send(
+                embed=embed,
+                view=view,
+                file=discord.File(png_buf, filename="eisenhower_matrix.png"),
+                ephemeral=True,
+            )
+            return
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────

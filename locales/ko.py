@@ -1407,4 +1407,11 @@ STRINGS = {
     'help_scope_project': '🤝 프로젝트 멤버',
     'help_scope_admin': '🔐 서버 관리자 / 서버 관리 권한',
     'help_scope_owner': '👑 봇 소유자 전용',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': '칸반 스윔레인 스냅샷',
+    'viz_radar_title': '6축 생산성 레이더 차트',
+    'viz_dag_title': '위상 DAG 및 크리티컬 패스',
+    'viz_workload_chart_title': '팀 수용량 vs 할당 부하',
+    'viz_workload_empty': '이 범위에 아직 팀 업무량 데이터가 없습니다.',
 }

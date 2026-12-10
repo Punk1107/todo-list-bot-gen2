@@ -1414,4 +1414,11 @@ STRINGS = {
     'help_scope_project': '🤝 Участник проекта',
     'help_scope_admin': '🔐 Админ сервера / Управление сервером',
     'help_scope_owner': '👑 Только владелец бота',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'Снимок Канбан-доски',
+    'viz_radar_title': 'Радар продуктивности (6 осей)',
+    'viz_dag_title': 'Топологический DAG и критический путь',
+    'viz_workload_chart_title': 'Ёмкость команды и текущая нагрузка',
+    'viz_workload_empty': 'Для этой области пока нет данных о нагрузке команды.',
 }

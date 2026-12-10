@@ -230,3 +230,205 @@ async def get_project_velocity_history(project_id: int) -> dict[str, Any]:
         "completed_points": completed_pts,
     }
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Pillar 8: Kanban Swimlane + Little's Law (F45) & 6-Axis Radar (F46)
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def get_project_kanban_snapshot_data(project_id: int) -> dict[str, Any]:
+    """Fetch 4-column Kanban tasks & compute Little's Law recommended WIP (F102)."""
+    from visualization.studio_math import compute_littles_law_wip
+
+    proj = await db.fetchone(
+        "SELECT project_id, name, COALESCE(wip_limit, 0) AS wip_limit FROM projects WHERE project_id = $1",
+        (int(project_id),),
+    )
+    proj_name = str((proj or {}).get("name") or f"Project #{project_id}")
+    wip_limit = int((proj or {}).get("wip_limit") or 0)
+
+    rows = await db.fetchall(
+        """
+        SELECT task_id, task, status, priority, deadline, created_at, completed_at
+          FROM tasks
+         WHERE project_id = $1
+           AND COALESCE(is_deleted, FALSE) = FALSE
+           AND status <> 'Cancelled'
+         ORDER BY priority DESC, task_id ASC
+         LIMIT 200
+        """,
+        (int(project_id),),
+    )
+    now = datetime.now(timezone.utc)
+    cutoff_30d = now - timedelta(days=30)
+
+    cols: dict[str, list[dict[str, Any]]] = {
+        "pending": [],
+        "in_progress": [],
+        "blocked": [],
+        "completed": [],
+    }
+    completed_30d = 0
+    cycle_hours_samples: list[float] = []
+
+    for r in rows or []:
+        st_raw = str(r.get("status") or "Pending").strip().lower().replace(" ", "_")
+        if st_raw in ("in_progress", "inprogress"):
+            key = "in_progress"
+        elif st_raw == "blocked":
+            key = "blocked"
+        elif st_raw == "completed":
+            key = "completed"
+        else:
+            key = "pending"
+
+        dl_raw = r.get("deadline")
+        is_overdue = False
+        if dl_raw and key != "completed":
+            try:
+                dl_dt = (
+                    dl_raw
+                    if isinstance(dl_raw, datetime)
+                    else datetime.fromisoformat(str(dl_raw).replace("Z", "+00:00"))
+                )
+                if dl_dt.tzinfo is None:
+                    dl_dt = dl_dt.replace(tzinfo=timezone.utc)
+                is_overdue = dl_dt < now
+            except ValueError:
+                pass
+
+        cols[key].append(
+            {
+                "task_id": int(r["task_id"]),
+                "task": str(r.get("task") or f"Task #{r['task_id']}"),
+                "priority": int(r.get("priority") or 0),
+                "is_overdue": is_overdue,
+            }
+        )
+
+        if key == "completed":
+            comp_dt = r.get("completed_at")
+            cr_dt = r.get("created_at")
+            if isinstance(comp_dt, datetime):
+                c_utc = comp_dt if comp_dt.tzinfo else comp_dt.replace(tzinfo=timezone.utc)
+                if c_utc >= cutoff_30d:
+                    completed_30d += 1
+                    if isinstance(cr_dt, datetime):
+                        s_utc = cr_dt if cr_dt.tzinfo else cr_dt.replace(tzinfo=timezone.utc)
+                        hrs = max(0.5, (c_utc - s_utc).total_seconds() / 3600.0)
+                        cycle_hours_samples.append(min(720.0, hrs))
+
+    avg_cycle_h = (
+        sum(cycle_hours_samples) / len(cycle_hours_samples)
+        if cycle_hours_samples
+        else 36.0
+    )
+    littles = compute_littles_law_wip(completed_30d, avg_cycle_h, window_days=30)
+    return {
+        "project_name": proj_name,
+        "columns": cols,
+        "wip_limit": wip_limit,
+        "littles_wip": littles,
+    }
+
+
+async def _compute_6axis_window(
+    user_id: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> dict[str, float]:
+    """Compute normalized 0..100 scores across all 6 productivity dimensions for [start, end)."""
+    uid = str(user_id)
+    comp_row = await db.fetchone(
+        """
+        SELECT
+            COUNT(*) AS total_done,
+            COUNT(DISTINCT completed_at::date) AS active_days,
+            COUNT(*) FILTER (WHERE on_time = TRUE) AS on_time_cnt
+          FROM task_completion_events
+         WHERE user_id = $1 AND completed_at >= $2 AND completed_at < $3
+        """,
+        (uid, window_start, window_end),
+    )
+    focus_row = await db.fetchone(
+        """
+        SELECT COALESCE(SUM(total_work_seconds), 0) AS secs
+          FROM focus_sessions
+         WHERE user_id = $1 AND updated_at >= $2 AND updated_at < $3
+        """,
+        (uid, window_start, window_end),
+    )
+    collab_row = await db.fetchone(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM peer_kudos
+              WHERE (from_user_id = $1 OR to_user_id = $1)
+                AND created_at >= $2 AND created_at < $3) AS kudos_cnt,
+            (SELECT COUNT(*) FROM tasks
+              WHERE owner_id = $1 AND project_id IS NOT NULL
+                AND status = 'Completed'
+                AND completed_at >= $2 AND completed_at < $3) AS shared_done
+        """,
+        (uid, window_start, window_end),
+    )
+    est_rows = await db.fetchall(
+        """
+        SELECT estimated_hours, actual_hours
+          FROM tasks
+         WHERE owner_id = $1
+           AND status = 'Completed'
+           AND estimated_hours IS NOT NULL AND estimated_hours > 0
+           AND actual_hours IS NOT NULL AND actual_hours > 0
+           AND completed_at >= $2 AND completed_at < $3
+         LIMIT 200
+        """,
+        (uid, window_start, window_end),
+    )
+
+    total_done = int((comp_row or {}).get("total_done") or 0)
+    active_days = int((comp_row or {}).get("active_days") or 0)
+    on_time_cnt = int((comp_row or {}).get("on_time_cnt") or 0)
+    focus_hrs = float((focus_row or {}).get("secs") or 0.0) / 3600.0
+    kudos_cnt = int((collab_row or {}).get("kudos_cnt") or 0)
+    shared_done = int((collab_row or {}).get("shared_done") or 0)
+
+    speed_score = min(100.0, round((total_done / 30.0) * 100.0, 1))
+    focus_score = min(100.0, round((focus_hrs / 20.0) * 100.0, 1))
+    on_time_score = round((on_time_cnt / total_done) * 100.0, 1) if total_done > 0 else 50.0
+    consistency_score = min(100.0, round((active_days / 20.0) * 100.0, 1))
+    collab_score = min(100.0, round(((kudos_cnt * 2 + shared_done) / 15.0) * 100.0, 1))
+
+    if est_rows:
+        accs = []
+        for er in est_rows:
+            est = float(er["estimated_hours"])
+            act = float(er["actual_hours"])
+            err_pct = abs(act - est) / max(0.25, est) * 100.0
+            accs.append(max(0.0, 100.0 - err_pct))
+        est_score = round(sum(accs) / len(accs), 1)
+    else:
+        est_score = 50.0
+
+    return {
+        "Completion Speed": speed_score,
+        "Deep Focus": focus_score,
+        "On-Time Delivery": on_time_score,
+        "Consistency": consistency_score,
+        "Team Collaboration": collab_score,
+        "Estimation Accuracy": est_score,
+    }
+
+
+async def compute_6axis_radar_comparison(
+    user_id: str,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Return (this_30d_scores, prev_30d_scores) for Feature 46 (/stats radar)."""
+    now = now_utc or datetime.now(timezone.utc)
+    t_30 = now - timedelta(days=30)
+    t_60 = now - timedelta(days=60)
+    cur = await _compute_6axis_window(user_id, t_30, now)
+    prev = await _compute_6axis_window(user_id, t_60, t_30)
+    return cur, prev
+
+

@@ -1474,4 +1474,11 @@ STRINGS = {
     'help_scope_project': '🤝 Project Member',
     'help_scope_admin': '🔐 Server Admin / Manage Guild',
     'help_scope_owner': '👑 Bot Owner Only',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'Kanban Swimlane Snapshot',
+    'viz_radar_title': '6-Axis Productivity Radar',
+    'viz_dag_title': 'Topological DAG & Critical Path',
+    'viz_workload_chart_title': 'Team Capacity vs Assigned Load',
+    'viz_workload_empty': 'No team workload data available for this scope yet.',
 }

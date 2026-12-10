@@ -1279,6 +1279,53 @@ class ProjectDashboardView(ui.View):
         )
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
+    @ui.button(label="🖼️ Kanban PNG", style=discord.ButtonStyle.secondary, custom_id="proj_dash_kanban_png", row=1)
+    async def btn_kanban_png(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        import asyncio
+        from visualization import service as viz_service
+        from visualization.studio_renderers import render_kanban_swimlane_png
+
+        lang = self.lang
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        actor_id = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        try:
+            proj = await service.get_project(self.project_id, self.guild_id)
+        except service.ProjectNotFound:
+            await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        is_home_admin = is_admin and str(proj.guild_id) == str(self.guild_id)
+        if not is_home_admin and proj.owner_id != actor_id:
+            role = await service.get_member_role(self.project_id, actor_id)
+            if role is None:
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
+
+        snap = await viz_service.get_project_kanban_snapshot_data(self.project_id)
+        png_buf = await asyncio.to_thread(
+            render_kanban_swimlane_png,
+            snap["project_name"],
+            snap["columns"],
+            wip_limit=snap["wip_limit"],
+            littles_wip=snap["littles_wip"],
+        )
+        lw = snap["littles_wip"]
+        embed = discord.Embed(
+            title=f"🖼️ {t('viz_kanban_png_title', lang)} — {snap['project_name']}",
+            description=(
+                f"**Current In-Progress WIP:** `{len(snap['columns']['in_progress'])}` · "
+                f"**Little's Law Recommended WIP (F102):** `{lw.recommended_wip}` "
+                f"(`λ={lw.throughput_per_day:.2f}/d`, `W={lw.avg_cycle_days:.1f}d`)"
+            ),
+            color=0x5865F2,
+        )
+        embed.set_image(url="attachment://kanban_swimlane.png")
+        await interaction.followup.send(
+            embed=embed,
+            file=discord.File(png_buf, filename="kanban_swimlane.png"),
+            ephemeral=True,
+        )
+
     @ui.button(label="🛡️ Permissions", style=discord.ButtonStyle.secondary, custom_id="proj_dash_perms", row=2)
     async def btn_permissions(self, interaction: discord.Interaction, button: ui.Button) -> None:
         lang = self.lang

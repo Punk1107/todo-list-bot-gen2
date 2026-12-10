@@ -1182,6 +1182,54 @@ class TasksCog(commands.Cog, name="Tasks"):
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
         await interaction.followup.send(embed=embed)
 
+    @stats_group.command(
+        name="radar",
+        description="🕸️ Render 6-Axis Productivity Radar Chart PNG comparing this month vs last month",
+    )
+    @app_commands.describe(
+        member="Optional server member to inspect (defaults to yourself)",
+    )
+    @rate_limit_check("command")
+    async def stats_radar(
+        self,
+        interaction: discord.Interaction,
+        member: Optional[discord.Member] = None,
+    ) -> None:
+        from visualization import service as viz_service
+        from visualization.studio_renderers import RADAR_AXES, render_productivity_radar_png
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        target = member or interaction.user
+        uid = str(target.id)
+        caller_uid = str(interaction.user.id)
+        lang = await get_user_lang(caller_uid)
+        if uid == caller_uid and not getattr(target, "bot", False):
+            await ensure_user(uid, lang)
+
+        cur_scores, prev_scores = await viz_service.compute_6axis_radar_comparison(uid)
+        png_buf = await asyncio.to_thread(
+            render_productivity_radar_png,
+            target.display_name,
+            cur_scores,
+            prev_scores,
+        )
+        cur_avg = sum(cur_scores[a] for a in RADAR_AXES) / 6.0
+        prev_avg = sum(prev_scores[a] for a in RADAR_AXES) / 6.0
+        embed = discord.Embed(
+            title=f"🕸️ {t('viz_radar_title', lang)} — {target.display_name}",
+            description=(
+                f"**Composite Index:** `{cur_avg:.1f}/100` (`{cur_avg - prev_avg:+.1f}` vs last month)\n"
+                + " · ".join(f"**{a.split()[0]}:** `{cur_scores[a]:.0f}`" for a in RADAR_AXES)
+            ),
+            color=0x5865F2,
+        )
+        embed.set_image(url="attachment://productivity_radar.png")
+        await interaction.followup.send(
+            embed=embed,
+            file=discord.File(png_buf, filename="productivity_radar.png"),
+            ephemeral=True,
+        )
+
     # ─────────────────────────────────────────────────────────────────────────
     # /export
     # ─────────────────────────────────────────────────────────────────────────
