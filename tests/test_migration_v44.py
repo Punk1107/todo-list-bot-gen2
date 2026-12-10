@@ -70,9 +70,21 @@ def test_all_cogs_load_and_respect_discord_limits():
             for expected in ("federation", "assign", "privacy", "checklist", "theme", "settings", "admin", "export"):
                 assert expected in cmd_names
 
-            for cmd in top_cmds:
+            def _validate_discord_limits(cmd, prefix: str = "") -> None:
+                full = f"{prefix} {cmd.name}".strip()
+                if not isinstance(cmd, discord.app_commands.ContextMenu):
+                    desc = getattr(cmd, "description", "") or ""
+                    assert 1 <= len(desc) <= 100, f"/{full} description length {len(desc)} not in 1..100"
+                    for param in getattr(cmd, "parameters", []):
+                        pdesc = getattr(param, "description", "") or ""
+                        assert 1 <= len(pdesc) <= 100, f"/{full}.{param.name} description length {len(pdesc)} not in 1..100"
                 if hasattr(cmd, "commands"):
-                    assert len(cmd.commands) <= 25, f"/{cmd.name} has {len(cmd.commands)} (>25) children"
+                    assert len(cmd.commands) <= 25, f"/{full} has {len(cmd.commands)} (>25) children"
+                    for sub in cmd.commands:
+                        _validate_discord_limits(sub, full)
+
+            for cmd in top_cmds:
+                _validate_discord_limits(cmd)
         finally:
             await bot.close()
 
