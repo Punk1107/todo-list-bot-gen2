@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from assignments import service
+from assignments.views import TaskReviewView
 from core.database import db
 from core.security import rate_limit_check
 from gamification import service as gamification_service
@@ -346,6 +347,78 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 waiting=waiting,
             )
             await interaction.followup.send(f"✍️ {msg}"[:1990], ephemeral=True)
+
+    @assign_group.command(
+        name="review-rule",
+        description="🛡️ ตั้งกติการีวิวแบบ Role-Gated (QA / Lead Approve) / Set peer review gate",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(
+        task_id="รหัสงาน / Task ID",
+        role="Discord Role ที่มีสิทธิ์ Approve (เช่น QA) / Reviewer Discord Role",
+        require_lead="อนุญาต Project Lead อนุมัติได้ด้วยหรือไม่ / Allow Project Lead approval",
+        min_approvals="จำนวนการอนุมัติขั้นต่ำ (1–10) / Minimum approvals required",
+    )
+    @rate_limit_check("command")
+    async def assign_review_rule_cmd(
+        self,
+        interaction: discord.Interaction,
+        task_id: int,
+        role: Optional[discord.Role] = None,
+        require_lead: bool = True,
+        min_approvals: app_commands.Range[int, 1, 10] = 1,
+    ) -> None:
+        if not interaction.guild_id:
+            return
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            rule = await service.set_review_rule(
+                task_id=task_id,
+                guild_id=str(interaction.guild_id),
+                actor_id=uid,
+                required_role_id=role.id if role else None,
+                require_lead=require_lead,
+                min_approvals=min_approvals,
+                is_guild_admin=_is_guild_admin(interaction),
+            )
+        except service.AssignmentPermissionError:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+        except (service.AssignmentError, ValueError) as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        role_txt = f"<@&{rule.required_role_id}>" if rule.required_role_id else "—"
+        await interaction.followup.send(
+            f"🛡️ {t('review_rule_saved', lang, task_id=task_id, role=role_txt, min_approvals=rule.min_approvals)}",
+            ephemeral=True,
+        )
+
+    @assign_group.command(
+        name="review",
+        description="🔎 เปิดแผงรีวิวงาน (In_Review / Approve / Request Changes) / Open Peer Review panel",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(task_id="รหัสงานที่ต้องการรีวิว / Task ID to review")
+    @rate_limit_check("command")
+    async def assign_review_cmd(self, interaction: discord.Interaction, task_id: int) -> None:
+        if not interaction.guild_id:
+            return
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            state = await service.get_review_state(task_id)
+        except service.AssignmentError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        view = TaskReviewView(state, str(interaction.guild_id), lang)
+        await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

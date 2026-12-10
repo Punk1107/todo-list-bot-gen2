@@ -1,10 +1,15 @@
-"""Persistence and access checks for task comments and progress."""
+"""Persistence and access checks for task comments (threaded + @mention DMs) and progress."""
 from __future__ import annotations
 
-from typing import Any
+import logging
+import re
+from typing import Any, Optional
 
 from core.database import db
 from utils.helpers import ensure_user
+
+log = logging.getLogger(__name__)
+_COMMENT_MENTION_RE = re.compile(r"<@!?(\d{15,22})>")
 
 
 class TaskFeatureError(Exception):
@@ -90,7 +95,7 @@ async def get_comments(
     last_page = max(0, (total - 1) // page_size)
     page = min(max(page, 0), last_page)
     comments = await db.afetchall(
-        """SELECT comment_id, user_id, content, created_at
+        """SELECT comment_id, parent_comment_id, user_id, content, created_at
            FROM task_comments
            WHERE task_id=$1
            ORDER BY created_at DESC, comment_id DESC
@@ -100,8 +105,32 @@ async def get_comments(
     return task, list(comments), total
 
 
-async def add_comment(task_id: int, user_id: str, content: str) -> None:
-    """Add a comment after verifying the actor may contribute to the task."""
+def extract_mentioned_user_ids(
+    content: str,
+    *,
+    exclude_user_id: Optional[str] = None,
+    limit: int = 5,
+) -> list[str]:
+    """Extract unique Discord user IDs mentioned as `<@id>` or `<@!id>` in a comment (Feature 54)."""
+    seen: list[str] = []
+    excl = str(exclude_user_id) if exclude_user_id is not None else None
+    for match in _COMMENT_MENTION_RE.finditer(content or ""):
+        uid = match.group(1)
+        if uid and uid != excl and uid not in seen:
+            seen.append(uid)
+            if len(seen) >= limit:
+                break
+    return seen
+
+
+async def add_comment(
+    task_id: int,
+    user_id: str,
+    content: str,
+    *,
+    parent_comment_id: Optional[int] = None,
+) -> None:
+    """Add a root or threaded reply comment after verifying the actor may contribute to the task."""
     from core.security import validator
 
     cleaned = validator.sanitize(content, max_length=1000)
@@ -110,13 +139,89 @@ async def add_comment(task_id: int, user_id: str, content: str) -> None:
 
     await get_accessible_task(task_id, user_id, minimum_role="member")
     await ensure_user(user_id)
-    await db.aexecute(
-        """INSERT INTO task_comments (task_id, user_id, content)
-           VALUES ($1, $2, $3)""",
-        (task_id, user_id, cleaned),
-    )
+
+    if parent_comment_id is not None:
+        parent_row = await db.afetchone(
+            "SELECT comment_id FROM task_comments WHERE comment_id=$1 AND task_id=$2",
+            (int(parent_comment_id), task_id),
+        )
+        if not parent_row:
+            raise InvalidComment("Parent comment does not belong to this task.")
+        await db.aexecute(
+            """INSERT INTO task_comments (task_id, user_id, content, parent_comment_id)
+               VALUES ($1, $2, $3, $4)""",
+            (task_id, user_id, cleaned, int(parent_comment_id)),
+        )
+    else:
+        await db.aexecute(
+            """INSERT INTO task_comments (task_id, user_id, content)
+               VALUES ($1, $2, $3)""",
+            (task_id, user_id, cleaned),
+        )
     db.query_cache.invalidate_tables(["task_comments"])
-    await db.alog_action(user_id, "task_commented", str(task_id))
+    detail = f"reply_to={parent_comment_id}" if parent_comment_id is not None else None
+    if detail:
+        await db.alog_action(user_id, "task_commented", str(task_id), detail)
+    else:
+        await db.alog_action(user_id, "task_commented", str(task_id))
+
+
+async def dispatch_comment_mention_dms(
+    bot: Any,
+    task_id: int,
+    task_name: str,
+    author_id: str,
+    content: str,
+    *,
+    parent_comment_id: Optional[int] = None,
+) -> int:
+    """
+    Gen 6.0 Feature 54: Detect `<@user_id>` mentions in a task comment and DM authorized
+    recipients (verifying task visibility first to prevent private-task leakage).
+    Returns number of DMs delivered.
+    """
+    mentioned = extract_mentioned_user_ids(content, exclude_user_id=author_id, limit=5)
+    if not mentioned or bot is None:
+        return 0
+
+    import discord
+    from locales.i18n import t
+    from utils.helpers import get_user_lang
+
+    sent = 0
+    snippet = content[:350] + ("…" if len(content) > 350 else "")
+    for target_uid in mentioned:
+        # Strictly verify recipient can view this task before pinging them via DM
+        try:
+            await get_accessible_task(task_id, target_uid, minimum_role="viewer")
+        except TaskFeatureError:
+            continue
+
+        try:
+            lang = await get_user_lang(target_uid)
+        except Exception:
+            lang = "th"
+
+        reply_line = f"\n↩️ In reply to Comment `#{parent_comment_id}`" if parent_comment_id else ""
+        embed = discord.Embed(
+            title=f"🔔 {t('comment_mention_dm_title', lang, task_id=task_id)}"[:256],
+            description=(
+                f"**{task_name[:160]}**\n"
+                f"✍️ <@{author_id}>{reply_line}\n\n"
+                f"> {snippet}"
+            )[:4000],
+            color=0x5865F2,
+        )
+        try:
+            user_obj = bot.get_user(int(target_uid))
+            if user_obj is None:
+                user_obj = await bot.fetch_user(int(target_uid))
+            if user_obj is not None:
+                await user_obj.send(embed=embed)
+                sent += 1
+        except Exception:
+            log.debug("Could not DM mentioned user %s for task %s", target_uid, task_id)
+    return sent
 
 
 async def update_progress(task_id: int, user_id: str, progress_pct: int) -> Any:

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 56   # bump when adding migrations below
+SCHEMA_VERSION = 57   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -223,6 +223,11 @@ _KNOWN_TABLES = {
     "user_rpg_talents", "user_bounty_claims",
     "guild_league_seasons", "guild_league_entries",
     "guild_trophy_roles", "productivity_duels", "duel_ratings",
+    # Gen 6.0 Pillar 9
+    "doc_backlinks", "doc_revisions",
+    "task_review_rules", "task_review_events",
+    "architecture_decisions",
+    "study_decks", "study_cards", "study_review_logs",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2561,6 +2566,168 @@ MIGRATIONS: list[tuple[int, str]] = [
     );
 
     INSERT INTO schema_version VALUES (56) ON CONFLICT (version) DO UPDATE SET version=56;
+    """),
+
+    # ── v57: Gen 6.0 Pillar 9 — Engineering & Knowledge Governance, ADRs & Spaced Repetition ──
+    (57, """
+    -- F49: Wiki [[slug]] / [[#task_id]] Backlinks
+    CREATE TABLE IF NOT EXISTS doc_backlinks (
+        backlink_id     SERIAL PRIMARY KEY,
+        source_doc_id   INTEGER NOT NULL REFERENCES project_documents(doc_id) ON DELETE CASCADE,
+        target_type     TEXT NOT NULL CHECK (target_type IN ('doc', 'task')),
+        target_doc_id   INTEGER REFERENCES project_documents(doc_id) ON DELETE CASCADE,
+        target_task_id  INTEGER REFERENCES tasks(task_id) ON DELETE CASCADE,
+        raw_target      TEXT NOT NULL,
+        guild_id        TEXT NOT NULL,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (source_doc_id, target_type, raw_target)
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_backlinks_target_doc
+        ON doc_backlinks (target_doc_id)
+        WHERE target_doc_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_doc_backlinks_target_task
+        ON doc_backlinks (target_task_id)
+        WHERE target_task_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_doc_backlinks_guild
+        ON doc_backlinks (guild_id);
+
+    -- F50: Document Revision History & Rollback Snapshots
+    CREATE TABLE IF NOT EXISTS doc_revisions (
+        revision_id      BIGSERIAL PRIMARY KEY,
+        doc_id           INTEGER NOT NULL REFERENCES project_documents(doc_id) ON DELETE CASCADE,
+        edited_by        TEXT REFERENCES users(user_id),
+        previous_title   TEXT NOT NULL,
+        new_title        TEXT NOT NULL,
+        previous_content TEXT NOT NULL,
+        new_content      TEXT NOT NULL,
+        change_source    TEXT NOT NULL DEFAULT 'edit'
+                         CHECK (change_source IN ('edit', 'rollback')),
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_revisions_doc_time
+        ON doc_revisions (doc_id, created_at DESC, revision_id DESC);
+
+    -- F51: Role-Gated Peer Review (In_Review status + Rules + Review Events)
+    ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
+    ALTER TABLE tasks ADD CONSTRAINT tasks_status_check
+        CHECK (status IN ('Pending', 'In_Progress', 'In_Review', 'Completed', 'Cancelled'));
+
+    CREATE TABLE IF NOT EXISTS task_review_rules (
+        task_id          INTEGER PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+        guild_id         TEXT NOT NULL,
+        required_role_id BIGINT,
+        require_lead     BOOLEAN NOT NULL DEFAULT TRUE,
+        min_approvals    INTEGER NOT NULL DEFAULT 1 CHECK (min_approvals BETWEEN 1 AND 10),
+        created_by       TEXT NOT NULL REFERENCES users(user_id),
+        updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS task_review_events (
+        review_id    BIGSERIAL PRIMARY KEY,
+        task_id      INTEGER NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+        reviewer_id  TEXT NOT NULL REFERENCES users(user_id),
+        decision     TEXT NOT NULL CHECK (decision IN ('submitted', 'approved', 'changes_requested')),
+        feedback     TEXT,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_review_events_task
+        ON task_review_events (task_id, created_at DESC);
+
+    -- F52: Architecture Decision Records (ADR)
+    CREATE TABLE IF NOT EXISTS architecture_decisions (
+        adr_id        SERIAL PRIMARY KEY,
+        adr_number    INTEGER NOT NULL,
+        guild_id      TEXT NOT NULL,
+        project_id    INTEGER REFERENCES projects(project_id) ON DELETE CASCADE,
+        title         TEXT NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'Proposed'
+                      CHECK (status IN ('Proposed', 'Accepted', 'Rejected', 'Deprecated', 'Superseded')),
+        context       TEXT NOT NULL,
+        options_text  TEXT NOT NULL DEFAULT '',
+        decision      TEXT NOT NULL,
+        consequences  TEXT NOT NULL DEFAULT '',
+        superseded_by INTEGER REFERENCES architecture_decisions(adr_id) ON DELETE SET NULL,
+        author_id     TEXT REFERENCES users(user_id),
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (guild_id, adr_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_adr_guild_project
+        ON architecture_decisions (guild_id, project_id, updated_at DESC);
+
+    -- F53: Spaced Repetition Study Flashcards (SM-2+ & Ebbinghaus)
+    CREATE TABLE IF NOT EXISTS study_decks (
+        deck_id       SERIAL PRIMARY KEY,
+        owner_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        guild_id      TEXT,
+        project_id    INTEGER REFERENCES projects(project_id) ON DELETE SET NULL,
+        source_doc_id INTEGER REFERENCES project_documents(doc_id) ON DELETE SET NULL,
+        name          TEXT NOT NULL,
+        description   TEXT NOT NULL DEFAULT '',
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_study_decks_owner
+        ON study_decks (owner_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS study_cards (
+        card_id          SERIAL PRIMARY KEY,
+        deck_id          INTEGER NOT NULL REFERENCES study_decks(deck_id) ON DELETE CASCADE,
+        front            TEXT NOT NULL,
+        back             TEXT NOT NULL,
+        repetitions      INTEGER NOT NULL DEFAULT 0,
+        interval_days    DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        ease_factor      DOUBLE PRECISION NOT NULL DEFAULT 2.5,
+        stability        DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        lapses           INTEGER NOT NULL DEFAULT 0,
+        last_reviewed_at TIMESTAMPTZ,
+        next_review_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_study_cards_due
+        ON study_cards (deck_id, next_review_at ASC);
+
+    CREATE TABLE IF NOT EXISTS study_review_logs (
+        log_id         BIGSERIAL PRIMARY KEY,
+        card_id        INTEGER NOT NULL REFERENCES study_cards(card_id) ON DELETE CASCADE,
+        user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        quality        INTEGER NOT NULL CHECK (quality BETWEEN 0 AND 5),
+        prev_ease      DOUBLE PRECISION NOT NULL,
+        new_ease       DOUBLE PRECISION NOT NULL,
+        prev_stability DOUBLE PRECISION NOT NULL,
+        new_stability  DOUBLE PRECISION NOT NULL,
+        interval_days  DOUBLE PRECISION NOT NULL,
+        retrievability DOUBLE PRECISION NOT NULL,
+        reviewed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_study_review_logs_user
+        ON study_review_logs (user_id, reviewed_at DESC);
+
+    -- F54: Threaded Task Comments
+    ALTER TABLE task_comments
+        ADD COLUMN IF NOT EXISTS parent_comment_id INTEGER REFERENCES task_comments(comment_id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS idx_comments_parent
+        ON task_comments (parent_comment_id)
+        WHERE parent_comment_id IS NOT NULL;
+
+    -- F55: Onboarding Wiki Document Type
+    DO $$
+    DECLARE
+        cname TEXT;
+    BEGIN
+        FOR cname IN
+            SELECT conname
+              FROM pg_constraint
+             WHERE conrelid = 'project_documents'::regclass
+               AND contype = 'c'
+               AND pg_get_constraintdef(oid) ILIKE '%doc_type%'
+        LOOP
+            EXECUTE format('ALTER TABLE project_documents DROP CONSTRAINT IF EXISTS %I', cname);
+        END LOOP;
+    END $$;
+    ALTER TABLE project_documents ADD CONSTRAINT project_documents_doc_type_check
+        CHECK (doc_type IN ('requirement', 'design', 'sop', 'onboarding', 'general'));
+
+    INSERT INTO schema_version VALUES (57) ON CONFLICT (version) DO UPDATE SET version=57;
     """),
 ]
 

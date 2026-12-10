@@ -6,7 +6,13 @@ import logging
 import re
 from typing import Iterable, Optional
 
-from assignments.models import AssignmentSummary, SignoffResult
+from assignments.models import (
+    AssignmentSummary,
+    SignoffResult,
+    TaskReviewEvent,
+    TaskReviewRule,
+    TaskReviewState,
+)
 from core.database import db
 from utils.helpers import ensure_user
 
@@ -467,3 +473,317 @@ async def handle_task_completion_attempt(
         pending_users=updated.pending_user_ids,
         already_signed=already_signed,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 51: Role-Gated Peer Review & "Request Changes" Flow
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def set_review_rule(
+    task_id: int,
+    guild_id: str,
+    actor_id: str,
+    *,
+    required_role_id: Optional[int] = None,
+    require_lead: bool = True,
+    min_approvals: int = 1,
+    is_guild_admin: bool = False,
+) -> TaskReviewRule:
+    """Attach or update a Role-Gated Peer Review rule on `task_id`."""
+    if not (1 <= int(min_approvals) <= 10):
+        raise ValueError("min_approvals must be between 1 and 10.")
+    if required_role_id is None and not require_lead:
+        raise ValueError("Specify a reviewer Discord Role or enable require_lead.")
+
+    task = await _fetch_task_row(task_id)
+    await _require_manage_permission(task, str(actor_id), guild_id=guild_id, is_guild_admin=is_guild_admin)
+    await ensure_user(str(actor_id))
+
+    await db.aexecute(
+        """INSERT INTO task_review_rules
+               (task_id, guild_id, required_role_id, require_lead, min_approvals, created_by, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           ON CONFLICT (task_id) DO UPDATE
+             SET guild_id = EXCLUDED.guild_id,
+                 required_role_id = EXCLUDED.required_role_id,
+                 require_lead = EXCLUDED.require_lead,
+                 min_approvals = EXCLUDED.min_approvals,
+                 updated_at = NOW()""",
+        (task_id, str(guild_id), int(required_role_id) if required_role_id else None, bool(require_lead), int(min_approvals), str(actor_id)),
+    )
+    db.query_cache.invalidate_table("task_review_rules")
+    await db.alog_action(
+        str(actor_id),
+        "review_rule_set",
+        str(task_id),
+        f"role={required_role_id} lead={require_lead} min={min_approvals}",
+    )
+    return TaskReviewRule(
+        task_id=task_id,
+        guild_id=str(guild_id),
+        required_role_id=int(required_role_id) if required_role_id else None,
+        require_lead=bool(require_lead),
+        min_approvals=int(min_approvals),
+        created_by=str(actor_id),
+    )
+
+
+async def get_review_state(task_id: int) -> TaskReviewState:
+    """Fetch current task status, active review rule, and current-cycle approvals/events."""
+    task = await _fetch_task_row(task_id)
+
+    rule_row = (
+        await db.afetchone(
+            """SELECT task_id, guild_id, required_role_id, require_lead, min_approvals, created_by
+               FROM task_review_rules WHERE task_id = $1""",
+            (task_id,),
+        )
+        if _db_can_query(db.afetchone)
+        else None
+    )
+    rule: Optional[TaskReviewRule] = None
+    if rule_row:
+        rule = TaskReviewRule(
+            task_id=int(rule_row["task_id"]),
+            guild_id=str(rule_row["guild_id"]),
+            required_role_id=int(rule_row["required_role_id"]) if rule_row.get("required_role_id") is not None else None,
+            require_lead=bool(rule_row.get("require_lead", True)),
+            min_approvals=int(rule_row.get("min_approvals") or 1),
+            created_by=str(rule_row.get("created_by") or ""),
+        )
+
+    ev_rows = (
+        await db.afetchall(
+            """SELECT review_id, task_id, reviewer_id, decision, feedback, created_at
+               FROM task_review_events
+               WHERE task_id = $1
+               ORDER BY created_at DESC, review_id DESC
+               LIMIT 25""",
+            (task_id,),
+        )
+        if _db_can_query(db.afetchall)
+        else []
+    )
+    events = [
+        TaskReviewEvent(
+            review_id=int(r["review_id"]),
+            task_id=int(r["task_id"]),
+            reviewer_id=str(r["reviewer_id"]),
+            decision=str(r["decision"]),
+            feedback=r.get("feedback"),
+            created_at=str(r.get("created_at") or ""),
+        )
+        for r in (ev_rows or [])
+    ]
+
+    # Count distinct approvals accumulated since the most recent changes_requested reset
+    approved_by: list[str] = []
+    seen_approvers: set[str] = set()
+    for ev in events:
+        if ev.decision == "changes_requested":
+            break
+        if ev.decision == "approved" and ev.reviewer_id not in seen_approvers:
+            seen_approvers.add(ev.reviewer_id)
+            approved_by.append(ev.reviewer_id)
+
+    return TaskReviewState(
+        task_id=task_id,
+        task_title=str(task.get("task") or f"Task #{task_id}"),
+        task_status=str(task.get("status") or "Pending"),
+        owner_id=str(task.get("owner_id") or ""),
+        project_id=int(task["project_id"]) if task.get("project_id") is not None else None,
+        rule=rule,
+        approved_by=approved_by,
+        events=events,
+    )
+
+
+async def is_review_gate_satisfied(task_id: int) -> tuple[bool, Optional[TaskReviewState]]:
+    """
+    Check whether `task_id` has an active review gate that has NOT yet reached `min_approvals`.
+    Returns `(True, None)` when no rule exists or DB is mocked without review rules.
+    """
+    if not _db_can_query(db.afetchone):
+        return True, None
+    rule_row = await db.afetchone(
+        "SELECT task_id, min_approvals FROM task_review_rules WHERE task_id = $1",
+        (task_id,),
+    )
+    if not rule_row or (hasattr(rule_row, "get") and rule_row.get("min_approvals") is None):
+        return True, None
+    state = await get_review_state(task_id)
+    return state.is_approved, state
+
+
+async def _verify_reviewer_eligibility(
+    task: dict,
+    rule: Optional[TaskReviewRule],
+    reviewer_id: str,
+    guild_id: Optional[str],
+    reviewer_role_ids: Optional[Iterable[int]] = None,
+    is_guild_admin: bool = False,
+) -> None:
+    """Enforce Role-Gated Peer Review permissions (QA Role / Project Lead / Admin)."""
+    if is_guild_admin:
+        return
+
+    actor = str(reviewer_id)
+    if str(task.get("owner_id")) == actor and rule is not None:
+        raise AssignmentPermissionError("You cannot self-review your own task; a peer reviewer is required.")
+
+    role_set = {int(r) for r in (reviewer_role_ids or [])}
+    if rule and rule.required_role_id and int(rule.required_role_id) in role_set:
+        return
+
+    proj_id = task.get("project_id")
+    if proj_id is not None and (rule is None or rule.require_lead):
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(int(proj_id), str(guild_id or task.get("guild_id") or ""))
+            if proj.owner_id == actor:
+                return
+            role = await collab_service.get_member_role(int(proj_id), actor)
+            if role == "lead":
+                return
+        except Exception:
+            pass
+
+    if rule is None:
+        # Without an explicit rule, allow project members (other than viewer) to peer-review
+        if proj_id is not None:
+            from collaboration import service as collab_service
+            role = await collab_service.get_member_role(int(proj_id), actor)
+            if role in ("member", "lead"):
+                return
+        raise AssignmentPermissionError("You do not have permission to review this task.")
+
+    raise AssignmentPermissionError(
+        "Reviewer gate denied: requires the configured QA/Reviewer Role or Project Lead."
+    )
+
+
+async def submit_for_review(
+    task_id: int,
+    actor_id: str,
+    *,
+    guild_id: Optional[str] = None,
+    is_guild_admin: bool = False,
+) -> TaskReviewState:
+    """Move `task_id` into `In_Review` status and record a `submitted` review event."""
+    task = await _fetch_task_row(task_id)
+    if str(task.get("status")) in ("Completed", "Cancelled"):
+        raise AssignmentError(f"Task #{task_id} is already {task.get('status')}.")
+
+    actor = str(actor_id)
+    is_owner = str(task.get("owner_id")) == actor
+    is_assigned = await is_user_assigned_to_task(task_id, actor)
+    if not (is_owner or is_assigned or is_guild_admin):
+        await _require_manage_permission(task, actor, guild_id=guild_id, is_guild_admin=is_guild_admin)
+
+    await ensure_user(actor)
+    await db.aexecute(
+        "UPDATE tasks SET status = 'In_Review', updated_at = NOW() WHERE task_id = $1 AND is_deleted = FALSE",
+        (task_id,),
+    )
+    await db.aexecute(
+        """INSERT INTO task_review_events (task_id, reviewer_id, decision, feedback)
+           VALUES ($1, $2, 'submitted', NULL)""",
+        (task_id, actor),
+    )
+    db.query_cache.invalidate_tables(["tasks", "task_review_events"])
+    await db.alog_action(actor, "review_submitted", str(task_id), "In_Review")
+    return await get_review_state(task_id)
+
+
+async def approve_task_review(
+    task_id: int,
+    reviewer_id: str,
+    *,
+    guild_id: Optional[str] = None,
+    reviewer_role_ids: Optional[Iterable[int]] = None,
+    is_guild_admin: bool = False,
+    note: Optional[str] = None,
+) -> tuple[TaskReviewState, bool]:
+    """Record a role-gated approval; returns `(updated_state, threshold_met)`."""
+    task = await _fetch_task_row(task_id)
+    if str(task.get("status")) in ("Completed", "Cancelled"):
+        raise AssignmentError(f"Task #{task_id} is already {task.get('status')}.")
+
+    state_before = await get_review_state(task_id)
+    await _verify_reviewer_eligibility(
+        task,
+        state_before.rule,
+        reviewer_id,
+        guild_id,
+        reviewer_role_ids=reviewer_role_ids,
+        is_guild_admin=is_guild_admin,
+    )
+    reviewer = str(reviewer_id)
+    await ensure_user(reviewer)
+    if reviewer not in state_before.approved_by:
+        await db.aexecute(
+            """INSERT INTO task_review_events (task_id, reviewer_id, decision, feedback)
+               VALUES ($1, $2, 'approved', $3)""",
+            (task_id, reviewer, (note or "").strip()[:500] or None),
+        )
+        db.query_cache.invalidate_table("task_review_events")
+        await db.alog_action(reviewer, "review_approved", str(task_id), (note or "")[:120] or None)
+
+    state_after = await get_review_state(task_id)
+    return state_after, state_after.is_approved
+
+
+async def request_task_changes(
+    task_id: int,
+    reviewer_id: str,
+    feedback: str,
+    *,
+    guild_id: Optional[str] = None,
+    reviewer_role_ids: Optional[Iterable[int]] = None,
+    is_guild_admin: bool = False,
+) -> TaskReviewState:
+    """
+    Role-gated 'Request Changes':
+      1. Records `changes_requested` + feedback in `task_review_events` (resets approval cycle)
+      2. Appends formatted review feedback to `task_comments`
+      3. Automatically bounces `tasks.status` back to `In_Progress`
+    """
+    from core.security import validator
+
+    clean_fb = validator.sanitize(feedback, 1000)
+    if not clean_fb:
+        raise ValueError("Please provide review feedback explaining the requested changes.")
+
+    task = await _fetch_task_row(task_id)
+    if str(task.get("status")) in ("Completed", "Cancelled"):
+        raise AssignmentError(f"Task #{task_id} is already {task.get('status')}.")
+
+    state_before = await get_review_state(task_id)
+    await _verify_reviewer_eligibility(
+        task,
+        state_before.rule,
+        reviewer_id,
+        guild_id,
+        reviewer_role_ids=reviewer_role_ids,
+        is_guild_admin=is_guild_admin,
+    )
+    reviewer = str(reviewer_id)
+    await ensure_user(reviewer)
+
+    await db.aexecute(
+        "UPDATE tasks SET status = 'In_Progress', updated_at = NOW() WHERE task_id = $1 AND is_deleted = FALSE",
+        (task_id,),
+    )
+    await db.aexecute(
+        """INSERT INTO task_review_events (task_id, reviewer_id, decision, feedback)
+           VALUES ($1, $2, 'changes_requested', $3)""",
+        (task_id, reviewer, clean_fb),
+    )
+    await db.aexecute(
+        """INSERT INTO task_comments (task_id, user_id, content)
+           VALUES ($1, $2, $3)""",
+        (task_id, reviewer, f"🔁 [Changes Requested] {clean_fb}"[:1000]),
+    )
+    db.query_cache.invalidate_tables(["tasks", "task_review_events", "task_comments"])
+    await db.alog_action(reviewer, "review_changes_requested", str(task_id), clean_fb[:160])
+    return await get_review_state(task_id)
