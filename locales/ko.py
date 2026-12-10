@@ -790,6 +790,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 음성 AFK & 방해 가드가 **비활성화**되었습니다 (유예 `{grace}초`).",
     "focus_milestones_title":    "딥워크 누적 시간 마일스톤 & 연속 집중 스트릭",
     "focus_milestone_unlocked":  "딥워크 배지 획득: **{badges}**!",
+    "goal_created":              "🎯 목표 **#{obj_id}** (`{scope}`) 생성 완료: **{title}** — 종료일 `{end_date}`.",
+    "goal_kr_added":             "📌 목표 **#{obj_id}** 에 핵심 결과 **KR#{kr_id}** 추가: **{title}** (목표: `{target}`).",
+    "goal_kr_updated":           "📈 **KR#{kr_id}** (**{title}**) 업데이트 ➔ **{pct}%** (`{val}`).",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** 가 실시간 `{source}` 데이터에 자동 연결되었습니다 — 현재 **{pct}%**!",
+    "goal_none":                 "ℹ️ 활성화된 OKR 목표가 없습니다. `/goal create` 로 시작해 보세요!",
+    "habit2_created":            "✨ 습관 **#{habit_id}** {emoji} **{name}** 생성 완료 (`{freq}` · 월 `{grace}`회 유예 스킵).",
+    "habit2_checked_in":         "✅ **{name}** 체크인 완료! 현재 연속 기록: 🔥 `{streak}`.",
+    "habit2_stack_next_hint":    "⛓️ **습관 스태킹 준비 완료:** 아래 **{next_name}** 버튼을 눌러 이어가세요!",
+    "habit2_stack_linked":       "⛓️ 습관 스태킹 연결 완료: **{first}** ➔ **{second}**!",
+    "habit2_stack_cleared":      "⛓️ **{name}** 의 습관 스태킹 연결이 해제되었습니다.",
+    "habit2_skipped":            "🛡️ **{name}** 에 유예 스킵 토큰 적용 — 연속 기록 🔥 `{streak}` 유지 (이번 달 `{left}`회 남음).",
+    "habit2_calendar_title":     "월간 습관 캘린더 매트릭스",
+    "habit2_empty":              "ℹ️ 아직 활성화된 습관이 없습니다. `/habit create` 로 첫 습관을 만들어 보세요!",
+    "analytics_wrapped_title":   "생산성 Wrapped 포스터",
 
 
     # --- Project Dashboard Button Labels ---

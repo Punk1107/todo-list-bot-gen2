@@ -19,7 +19,7 @@ from typing import Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
-from analytics.models import FlowControlAnalysis, PeakHoursAnalysis, WeeklyMetrics
+from analytics.models import FlowControlAnalysis, PeakHoursAnalysis, WeeklyMetrics, WrappedReport
 
 # Discord Dark Palette
 _BG         = (30, 31, 34)       # #1E1F22
@@ -723,5 +723,114 @@ def render_flow_control_chart(
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Quarterly / Yearly "Productivity Wrapped" Poster (960x1200, Feature 35)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def render_wrapped_poster(
+    report: WrappedReport,
+    username: str = "User",
+    collaborator_name: str | None = None,
+) -> io.BytesIO:
+    """Render a high-resolution 960x1200 'Productivity Wrapped' vertical poster PNG."""
+    W, H = 960, 1200
+    img = Image.new("RGB", (W, H), (18, 20, 28))
+    draw = ImageDraw.Draw(img)
+
+    # Top Neon Gradient Banner (horizontal blend Blurple -> Purple -> Cyan)
+    banner_h = 220
+    for y in range(banner_h):
+        t_y = y / max(1, banner_h - 1)
+        r = int(88 * (1 - t_y) + 42 * t_y)
+        g = int(101 * (1 - t_y) + 45 * t_y)
+        b = int(242 * (1 - t_y) + 96 * t_y)
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+
+    draw.text((44, 34), "TO-DO LIST BOT GEN 6.0", fill=_AMBER, font=_font(16))
+    draw.text((44, 62), _safe_ascii(report.period_label, 28, "WRAPPED"), fill=_TEXT, font=_font(46))
+    draw.text(
+        (44, 126),
+        f"{_safe_ascii(username, 28, 'User')}  |  {report.start_date} -> {report.end_date}",
+        fill=(226, 232, 245),
+        font=_font(20),
+    )
+    draw.text((44, 164), f"Timezone: {_safe_ascii(report.timezone, 28, 'UTC')}", fill=(195, 205, 225), font=_font(14))
+
+    # Hero KPI Cards (2x2 Grid)
+    cards = [
+        ("TASKS COMPLETED", str(report.total_completed), "Shipped in period", _MINT),
+        ("TOTAL FOCUS HOURS", f"{report.total_focus_hours:.1f}h", f"Habit check-ins: {report.habit_checkins}", _CYAN),
+        ("LONGEST STREAK", f"{report.longest_streak} DAYS", f"Golden Hour: {report.golden_hour:02d}:00", _AMBER),
+        ("TOP PRODUCTIVE MONTH", _safe_ascii(report.top_month_label, 12, "N/A"), f"{report.top_month_count} tasks closed", _PURPLE),
+    ]
+    cw, ch = 424, 152
+    for idx, (lbl, big, sub, accent) in enumerate(cards):
+        col = idx % 2
+        row = idx // 2
+        x0 = 44 + col * (cw + 24)
+        y0 = 246 + row * (ch + 20)
+        _rounded_rect(draw, (x0, y0, x0 + cw, y0 + ch), radius=16, fill=_CARD, outline=_BORDER, width=2)
+        draw.rounded_rectangle((x0, y0, x0 + 8, y0 + ch), radius=4, fill=accent)
+        draw.text((x0 + 26, y0 + 18), lbl, fill=_SUBTEXT, font=_font(14))
+        draw.text((x0 + 26, y0 + 48), big, fill=_TEXT, font=_font(40))
+        draw.text((x0 + 26, y0 + 108), sub, fill=accent, font=_font(15))
+
+    # Monthly Momentum Bar Chart Card
+    chart_box = (44, 608, W - 44, 878)
+    _rounded_rect(draw, chart_box, radius=16, fill=_CARD, outline=_BORDER, width=2)
+    draw.text((70, 626), "MONTHLY OUTPUT MOMENTUM", fill=_TEXT, font=_font(18))
+
+    bars = list(report.monthly_counts) or [(report.top_month_label, report.total_completed)]
+    max_v = max((v for _, v in bars), default=1) or 1
+    bx0, bx1 = 76, W - 76
+    by_top, by_bot = 674, 830
+    slot_w = (bx1 - bx0) / max(1, len(bars))
+    bar_w = max(16, min(68, int(slot_w * 0.62)))
+
+    for idx, (mlbl, val) in enumerate(bars):
+        cx = int(bx0 + (idx + 0.5) * slot_w)
+        bh = int(((val / max_v) * (by_bot - by_top))) if val > 0 else 4
+        bcol = _MINT if mlbl == report.top_month_label and val > 0 else _BLURPLE
+        draw.rounded_rectangle(
+            (cx - bar_w // 2, by_bot - bh, cx + bar_w // 2, by_bot),
+            radius=6,
+            fill=bcol,
+        )
+        draw.text((cx - 12, by_bot + 8), _safe_ascii(mlbl, 4, "M"), fill=_SUBTEXT, font=_font(13))
+        if val > 0:
+            draw.text((cx - 10, max(by_top - 18, by_bot - bh - 20)), str(val), fill=_TEXT, font=_font(13))
+
+    # Bottom Highlights Strip (RPG Rank, Top Tag, Top Collaborator)
+    y_bot_card = 902
+    _rounded_rect(draw, (44, y_bot_card, W - 44, 1126), radius=16, fill=_CARD, outline=_BORDER, width=2)
+    draw.text((70, y_bot_card + 20), "SIGNATURE HIGHLIGHTS", fill=_AMBER, font=_font(16))
+
+    rpg_line = f"RPG Rank: Level {report.rpg_level} ({_safe_ascii(report.rpg_title, 28, 'Adventurer')})  |  {report.rpg_exp:,} EXP"
+    tag_line = f"Most Used Tag: {_safe_ascii(report.most_used_tag, 26, 'None')}  |  Peak Productivity Hour: {report.golden_hour:02d}:00 - {(report.golden_hour + 1) % 24:02d}:00"
+    collab_display = (
+        _safe_ascii(collaborator_name, 24, f"User {report.top_collaborator_id}")
+        if collaborator_name
+        else (f"User #{report.top_collaborator_id}" if report.top_collaborator_id else "Solo Focus Legend")
+    )
+    collab_suffix = f" ({report.top_collaborator_count} shared kudos)" if report.top_collaborator_id else ""
+    collab_line = f"Top Collaborator: {collab_display}{collab_suffix}"
+
+    draw.text((70, y_bot_card + 62), rpg_line, fill=_TEXT, font=_font(20))
+    draw.text((70, y_bot_card + 110), tag_line, fill=_CYAN, font=_font(19))
+    draw.text((70, y_bot_card + 158), collab_line, fill=_MINT, font=_font(19))
+
+    draw.text(
+        (44, H - 46),
+        "Pure In-Bot Local Analytics  |  PostgreSQL + Pillow  |  Zero External APIs",
+        fill=_MUTED,
+        font=_font(14),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
     buf.seek(0)
     return buf

@@ -797,6 +797,20 @@ STRINGS = {
     "focus_guard_disabled":      "🔕 Голосовой AFK-страж **выключен** (окно `{grace}с`).",
     "focus_milestones_title":    "Вехи глубокой работы и серия фокуса",
     "focus_milestone_unlocked":  "Открыты значки глубокой работы: **{badges}**!",
+    "goal_created":              "🎯 Создана цель **#{obj_id}** (`{scope}`): **{title}** — до `{end_date}`.",
+    "goal_kr_added":             "📌 Добавлен ключевой результат **KR#{kr_id}** к цели **#{obj_id}**: **{title}** (Цель: `{target}`).",
+    "goal_kr_updated":           "📈 Обновлён **KR#{kr_id}** (**{title}**) ➔ **{pct}%** (`{val}`).",
+    "goal_kr_linked":            "🔗 **KR#{kr_id}** связан с живой телеметрией `{source}` — прогресс **{pct}%**!",
+    "goal_none":                 "ℹ️ Активных целей OKR пока нет. Создайте первую командой `/goal create`!",
+    "habit2_created":            "✨ Создана привычка **#{habit_id}** {emoji} **{name}** (`{freq}` · `{grace}` токенов пропуска/мес).",
+    "habit2_checked_in":         "✅ Отмечено **{name}**! Текущая серия: 🔥 `{streak}`.",
+    "habit2_stack_next_hint":    "⛓️ **Цепочка привычек готова:** Нажмите **{next_name}** ниже для продолжения!",
+    "habit2_stack_linked":       "⛓️ Цепочка привычек связана: **{first}** ➔ **{second}**!",
+    "habit2_stack_cleared":      "⛓️ Связь цепочки после **{name}** удалена.",
+    "habit2_skipped":            "🛡️ Применён токен пропуска для **{name}** — серия 🔥 `{streak}` сохранена (осталось `{left}` в этом месяце).",
+    "habit2_calendar_title":     "Матрица привычек за месяц",
+    "habit2_empty":              "ℹ️ У вас ещё нет активных привычек. Создайте первую с помощью `/habit create`!",
+    "analytics_wrapped_title":   "Постер Productivity Wrapped",
 
 
     # --- Project Dashboard Button Labels ---

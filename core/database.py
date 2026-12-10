@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 54   # bump when adding migrations below
+SCHEMA_VERSION = 55   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -214,6 +214,9 @@ _KNOWN_TABLES = {
     # Gen 6.0 Pillar 5
     "focus_profiles", "focus_lobbies", "focus_lobby_members",
     "focus_distractions", "focus_guard_settings", "user_focus_milestones",
+    # Gen 6.0 Pillar 6
+    "goal_objectives", "goal_key_results", "goal_kr_history",
+    "user_habits", "habit_logs",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2276,6 +2279,110 @@ MIGRATIONS: list[tuple[int, str]] = [
     );
 
     INSERT INTO schema_version VALUES (54) ON CONFLICT (version) DO UPDATE SET version=54;
+    """),
+
+    # ── v55: Gen 6.0 Pillar 6 — Multi-Tier Goals (OKRs) & Habit Tracker 2.0 ──
+    (55, """
+    -- F29: Multi-Tier Objectives (Personal / Project / Guild)
+    CREATE TABLE IF NOT EXISTS goal_objectives (
+        objective_id SERIAL PRIMARY KEY,
+        owner_id     TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        scope_type   TEXT NOT NULL DEFAULT 'personal'
+                     CHECK (scope_type IN ('personal', 'project', 'guild')),
+        guild_id     TEXT,
+        project_id   INTEGER REFERENCES projects(project_id) ON DELETE CASCADE,
+        title        TEXT NOT NULL,
+        description  TEXT DEFAULT '',
+        cycle_type   TEXT NOT NULL DEFAULT 'quarterly'
+                     CHECK (cycle_type IN ('monthly', 'quarterly', 'yearly', 'custom')),
+        start_date   DATE NOT NULL DEFAULT CURRENT_DATE,
+        end_date     DATE NOT NULL,
+        status       TEXT NOT NULL DEFAULT 'active'
+                     CHECK (status IN ('active', 'completed', 'archived')),
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_goal_objectives_owner
+        ON goal_objectives (owner_id, status);
+    CREATE INDEX IF NOT EXISTS idx_goal_objectives_project
+        ON goal_objectives (project_id)
+        WHERE project_id IS NOT NULL;
+
+    -- F29 & F30: Key Results + Auto-Linked Live Telemetry
+    CREATE TABLE IF NOT EXISTS goal_key_results (
+        kr_id          SERIAL PRIMARY KEY,
+        objective_id   INTEGER NOT NULL REFERENCES goal_objectives(objective_id) ON DELETE CASCADE,
+        title          TEXT NOT NULL,
+        kr_type        TEXT NOT NULL DEFAULT 'numeric'
+                       CHECK (kr_type IN ('numeric', 'percentage', 'binary', 'time_budget')),
+        start_value    DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        target_value   DOUBLE PRECISION NOT NULL DEFAULT 100.0,
+        current_value  DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        unit           TEXT NOT NULL DEFAULT '',
+        weight         DOUBLE PRECISION NOT NULL DEFAULT 1.0 CHECK (weight > 0),
+        link_type      TEXT CHECK (link_type IN ('project_tasks', 'tag_tasks', 'focus_hours', 'peer_kudos')),
+        link_config    JSONB NOT NULL DEFAULT '{}'::jsonb,
+        last_synced_at TIMESTAMPTZ,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_goal_krs_objective
+        ON goal_key_results (objective_id);
+    CREATE INDEX IF NOT EXISTS idx_goal_krs_linked
+        ON goal_key_results (link_type)
+        WHERE link_type IS NOT NULL;
+
+    -- F112: Historical KR Progress Snapshots (for OLS Trajectory Forecasting)
+    CREATE TABLE IF NOT EXISTS goal_kr_history (
+        history_id   BIGSERIAL PRIMARY KEY,
+        kr_id        INTEGER NOT NULL REFERENCES goal_key_results(kr_id) ON DELETE CASCADE,
+        value        DOUBLE PRECISION NOT NULL,
+        progress_pct DOUBLE PRECISION NOT NULL,
+        recorded_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_goal_kr_history_kr_time
+        ON goal_kr_history (kr_id, recorded_at ASC);
+
+    -- F31, F32, F33: Dedicated Micro-Habit Tracker Engine (separate from tasks)
+    CREATE TABLE IF NOT EXISTS user_habits (
+        habit_id               SERIAL PRIMARY KEY,
+        user_id                TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        name                   TEXT NOT NULL,
+        emoji                  TEXT NOT NULL DEFAULT '✨',
+        habit_type             TEXT NOT NULL DEFAULT 'positive'
+                               CHECK (habit_type IN ('positive', 'quit')),
+        freq_type              TEXT NOT NULL DEFAULT 'daily'
+                               CHECK (freq_type IN ('daily', 'weekdays', 'weekly_quota')),
+        target_weekdays        JSONB NOT NULL DEFAULT '[0,1,2,3,4,5,6]'::jsonb,
+        weekly_quota           INTEGER NOT NULL DEFAULT 7 CHECK (weekly_quota BETWEEN 1 AND 7),
+        rest_weekdays          JSONB NOT NULL DEFAULT '[]'::jsonb,
+        grace_tokens_per_month INTEGER NOT NULL DEFAULT 2 CHECK (grace_tokens_per_month BETWEEN 0 AND 10),
+        stack_next_habit_id    INTEGER REFERENCES user_habits(habit_id) ON DELETE SET NULL,
+        is_active              BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (stack_next_habit_id IS NULL OR stack_next_habit_id <> habit_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_habits_user_active
+        ON user_habits (user_id, is_active);
+
+    CREATE TABLE IF NOT EXISTS habit_logs (
+        log_id      BIGSERIAL PRIMARY KEY,
+        habit_id    INTEGER NOT NULL REFERENCES user_habits(habit_id) ON DELETE CASCADE,
+        user_id     TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        log_date    DATE NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('done', 'skipped', 'relapsed')),
+        via_stack   BOOLEAN NOT NULL DEFAULT FALSE,
+        note        TEXT DEFAULT '',
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (habit_id, log_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_habit_logs_user_date
+        ON habit_logs (user_id, log_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_habit_logs_habit_date
+        ON habit_logs (habit_id, log_date DESC);
+
+    INSERT INTO schema_version VALUES (55) ON CONFLICT (version) DO UPDATE SET version=55;
     """),
 ]
 

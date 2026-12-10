@@ -28,6 +28,7 @@ from analytics.models import (
     FlowSample,
     PeakHoursAnalysis,
     WeeklyMetrics,
+    WrappedReport,
 )
 from analytics.renderer import render_weekly_snapshot_card
 from core.database import db
@@ -918,4 +919,182 @@ async def compute_flow_metrics(
         cycle_stats=cycle_stats,
         samples=samples,
         measured_cycle_count=len(cycle_values),
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Quarterly / Yearly "Productivity Wrapped" Report (Feature 35)
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def compute_wrapped_report(
+    user_id: str,
+    *,
+    period: str = "quarterly",
+    tz_name: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
+) -> WrappedReport:
+    """
+    Aggregate Quarterly or Yearly productivity highlights directly from PostgreSQL:
+      - Top Productive Month & monthly bar distribution
+      - Golden Hour (0..23 local)
+      - Longest Streak (task/focus)
+      - Total Focus Hours
+      - Most Used Tag
+      - RPG Progression (level, title, EXP)
+      - Top Collaborator (peer_kudos / shared project tasks)
+      - Dedicated Habit Check-ins
+    """
+    uid = str(user_id)
+    mode = "yearly" if str(period).lower().strip() == "yearly" else "quarterly"
+    now = _to_utc(now_utc) or datetime.now(timezone.utc)
+
+    user_row = await db.afetchone(
+        "SELECT timezone, COALESCE(streak_days, 0) AS streak_days FROM users WHERE user_id = $1",
+        (uid,),
+    )
+    resolved_tz_name, local_tz = _resolve_tz(tz_name or (user_row.get("timezone") if user_row else None))
+    local_now = now.astimezone(local_tz)
+    end_day = local_now.date()
+
+    if mode == "yearly":
+        start_day = date(end_day.year, 1, 1)
+        period_label = f"{end_day.year} WRAPPED"
+    else:
+        q_idx = (end_day.month - 1) // 3
+        start_day = date(end_day.year, q_idx * 3 + 1, 1)
+        period_label = f"Q{q_idx + 1} {end_day.year} WRAPPED"
+
+    start_utc = local_tz.localize(datetime.combine(start_day, time.min)).astimezone(timezone.utc)
+
+    comp_rows = await db.afetchall(
+        """
+        SELECT completed_at
+          FROM task_completion_events
+         WHERE user_id = $1 AND completed_at >= $2
+         ORDER BY completed_at ASC
+        """,
+        (uid, start_utc),
+    )
+    tag_rows = await db.afetchall(
+        """
+        SELECT tags
+          FROM tasks
+         WHERE owner_id = $1
+           AND COALESCE(is_deleted, FALSE) = FALSE
+           AND tags IS NOT NULL
+           AND tags <> ''
+           AND updated_at >= $2
+         LIMIT 1000
+        """,
+        (uid, _to_naive_utc(start_utc)),
+    )
+    focus_row = await db.afetchone(
+        """
+        SELECT COALESCE(SUM(total_work_seconds), 0) AS secs
+          FROM focus_sessions
+         WHERE user_id = $1 AND updated_at >= $2
+        """,
+        (uid, start_utc),
+    )
+    rpg_row = await db.afetchone(
+        "SELECT level, title, exp FROM user_rpg_profiles WHERE user_id = $1",
+        (uid,),
+    )
+    collab_row = await db.afetchone(
+        """
+        SELECT peer_id, COUNT(*) AS cnt
+          FROM (
+              SELECT from_user_id AS peer_id FROM peer_kudos
+               WHERE to_user_id = $1 AND created_at >= $2
+              UNION ALL
+              SELECT to_user_id AS peer_id FROM peer_kudos
+               WHERE from_user_id = $1 AND created_at >= $2
+          ) k
+         WHERE peer_id <> $1
+         GROUP BY peer_id
+         ORDER BY cnt DESC
+         LIMIT 1
+        """,
+        (uid, start_utc),
+    )
+    habit_row = await db.afetchone(
+        """
+        SELECT COUNT(*) AS cnt
+          FROM habit_logs
+         WHERE user_id = $1 AND status = 'done' AND log_date >= $2
+        """,
+        (uid, start_day),
+    )
+
+    month_counts: dict[str, int] = {}
+    hour_counts: list[int] = [0] * 24
+    comp_dates: list[date] = []
+
+    # Pre-seed calendar months in period so chart labels stay ordered
+    cur_m = start_day.replace(day=1)
+    while cur_m <= end_day:
+        month_counts[cur_m.strftime("%b")] = 0
+        nxt = (cur_m.replace(day=28) + timedelta(days=4)).replace(day=1)
+        cur_m = nxt
+
+    for r in comp_rows or []:
+        dt = _to_utc(r.get("completed_at"))
+        if dt is None:
+            continue
+        ldt = dt.astimezone(local_tz)
+        comp_dates.append(ldt.date())
+        hour_counts[ldt.hour] += 1
+        m_lbl = ldt.strftime("%b")
+        month_counts[m_lbl] = month_counts.get(m_lbl, 0) + 1
+
+    total_completed = len(comp_dates)
+    if month_counts:
+        top_month_label, top_month_count = max(month_counts.items(), key=lambda kv: kv[1])
+    else:
+        top_month_label, top_month_count = end_day.strftime("%b"), 0
+
+    golden_hour = max(range(24), key=lambda h: hour_counts[h]) if any(hour_counts) else 10
+    longest_streak = _calc_longest_streak(
+        comp_dates,
+        fallback=int((user_row or {}).get("streak_days") or 0),
+    )
+
+    tag_counts: dict[str, int] = {}
+    for tr in tag_rows or []:
+        raw_t = str(tr.get("tags") or "")
+        for part in re.split(r"[,;\s]+", raw_t):
+            tok = part.strip().lstrip("#").lower()
+            if tok:
+                tag_counts[tok] = tag_counts.get(tok, 0) + 1
+    most_used_tag = f"#{max(tag_counts.items(), key=lambda kv: kv[1])[0]}" if tag_counts else "None"
+
+    total_focus_hours = round(float((focus_row or {}).get("secs") or 0.0) / 3600.0, 1)
+    rpg_level = int((rpg_row or {}).get("level") or 1)
+    rpg_title = str((rpg_row or {}).get("title") or "Task Initiate")
+    rpg_exp = int((rpg_row or {}).get("exp") or 0)
+    top_collab_id = str(collab_row["peer_id"]) if collab_row and collab_row.get("peer_id") else None
+    top_collab_cnt = int((collab_row or {}).get("cnt") or 0)
+    habit_checkins = int((habit_row or {}).get("cnt") or 0)
+
+    return WrappedReport(
+        user_id=uid,
+        period_type=mode,
+        period_label=period_label,
+        start_date=start_day.isoformat(),
+        end_date=end_day.isoformat(),
+        timezone=resolved_tz_name,
+        total_completed=total_completed,
+        top_month_label=top_month_label,
+        top_month_count=top_month_count,
+        golden_hour=golden_hour,
+        longest_streak=longest_streak,
+        total_focus_hours=total_focus_hours,
+        most_used_tag=most_used_tag,
+        rpg_level=rpg_level,
+        rpg_title=rpg_title,
+        rpg_exp=rpg_exp,
+        top_collaborator_id=top_collab_id,
+        top_collaborator_count=top_collab_cnt,
+        habit_checkins=habit_checkins,
+        monthly_counts=tuple(month_counts.items()),
     )
