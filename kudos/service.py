@@ -160,6 +160,17 @@ async def send_kudos(
     if task_title:
         merged["task_title"] = task_title
 
+    try:
+        from native_flow.event_bus import fire_internal_event_bg
+        fire_internal_event_bg(
+            None,
+            "kudos.sent",
+            {"guild_id": str(guild_id), "from_user_id": f_uid, "to_user_id": t_uid, "reason": clean_reason},
+            guild_id=str(guild_id),
+        )
+    except Exception:
+        pass
+
     return PeerKudos.from_row(merged)
 
 

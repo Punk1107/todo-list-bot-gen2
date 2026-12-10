@@ -1543,4 +1543,12 @@ STRINGS = {
     'dnd_summary_desc': 'Here are **{count}** notification(s) held during your Quiet Hours ({window}):',
     'workspace_title': 'My Unified Workspace',
     'workspace_no_tasks': 'No active tasks across your servers right now.',
+
+    # ─── Gen 6.0 Pillar 13: Native DAG Workflow Automation Studio
+    'flow_not_found': '❌ Workflow #{wf_id} not found.',
+    'flow_created_ok': '✅ Created NativeFlow Workflow **#{wf_id}** ({name}). Add nodes with /flow add-node or view with /flow view!',
+    'flow_list_title': '⚡ NativeFlow DAG Workflows',
+    'flow_list_empty': 'No workflows yet. Use /flow quick, /flow templates, or /flow autopilot to start!',
+    'flow_autopilot_title': '🤖 24/7 Zero-CLI Autonomous Autopilot Studio',
+    'flow_autopilot_select_ph': 'Select a 24/7 Autopilot Pack to toggle ON / OFF...',
 }

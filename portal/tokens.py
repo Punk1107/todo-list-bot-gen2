@@ -29,7 +29,7 @@ from portal.models import EphemeralTokenPayload, RotatableTokenRecord
 
 log = logging.getLogger(__name__)
 
-VALID_EPHEMERAL_KINDS = frozenset({"board", "graph", "invoice"})
+VALID_EPHEMERAL_KINDS = frozenset({"board", "graph", "invoice", "flow"})
 VALID_ROTATABLE_TYPES = frozenset({"status", "rss", "badge"})
 
 _FALLBACK_PROCESS_SECRET: Optional[bytes] = None

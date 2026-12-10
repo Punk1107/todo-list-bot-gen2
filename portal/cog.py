@@ -527,6 +527,46 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             embed.set_footer(text=t("portal_token_rotated_footer", lang))
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    # ── Feature 73 / 98C: /portal flow ────────────────────────────────────────
+
+    @portal_group.command(
+        name="flow",
+        description="⚡ เปิดหน้า Interactive SVG DAG Studio บน Browser (15 นาที) / Open signed NativeFlow SVG canvas",
+    )
+    @app_commands.describe(workflow_id="รหัส Workflow / NativeFlow Workflow ID")
+    @rate_limit_check("command")
+    async def portal_flow(self, interaction: discord.Interaction, workflow_id: int) -> None:
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+
+        base_url = _resolve_public_base_url()
+        if not base_url:
+            await interaction.followup.send(t("portal_public_url_missing", lang), ephemeral=True)
+            return
+
+        from native_flow import store as nf_store
+        wf = await nf_store.get_workflow(workflow_id)
+        if not wf:
+            await interaction.followup.send(t("flow_not_found", lang, wf_id=workflow_id), ephemeral=True)
+            return
+        if wf.owner_id != uid and not _is_guild_admin(interaction):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+
+        token, exp = sign_ephemeral_token(
+            "flow", uid, guild_id=gid, opts={"workflow_id": wf.workflow_id}
+        )
+        url = f"{base_url}/portal/flow?token={token}"
+        embed = discord.Embed(
+            title=f"⚡ NativeFlow SVG Canvas — #{wf.workflow_id} {wf.name}",
+            description=f"[🌐 Open Interactive DAG Studio]({url})\n\n⏳ Link expires <t:{exp}:R> · 0% CDN · Live Trace & Node Inspector",
+            color=0x5865F2,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(PortalCog(bot))

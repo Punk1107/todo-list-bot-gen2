@@ -83,9 +83,9 @@ GUILD_MODULES: tuple[ModuleDef, ...] = (
     ModuleDef(
         key="automation",
         emoji="⚡",
-        label_en="ECA Automations, Cron, SLA & Blueprints",
-        label_th="ระบบอัตโนมัติ ECA, Cron, SLA และ Blueprint",
-        commands=frozenset({"automation", "sla", "blueprint"}),
+        label_en="ECA Automations, Cron, SLA, Blueprints & NativeFlow",
+        label_th="ระบบอัตโนมัติ ECA, Cron, SLA, Blueprint และ NativeFlow",
+        commands=frozenset({"automation", "sla", "blueprint", "flow"}),
     ),
 )
 

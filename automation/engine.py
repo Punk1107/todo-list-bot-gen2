@@ -522,6 +522,20 @@ async def dispatch_event(
                 duration_ms=elapsed_ms,
             )
 
+    # Bridge ECA internal events to NativeFlow DAG Studio (Feature 74 — non-blocking)
+    try:
+        from native_flow.event_bus import fire_internal_event_bg
+        norm_ev = str(trigger_event).strip().lower().replace("_", ".")
+        fire_internal_event_bg(
+            bot,
+            norm_ev,
+            {**context, "guild_id": str(guild_id)},
+            guild_id=str(guild_id) if guild_id else None,
+            dedup_key=f"eca:{norm_ev}:{context.get('task_id', '')}",
+        )
+    except Exception:
+        pass
+
     return all_results
 
 
@@ -1260,6 +1274,17 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
                 )
                 send_coros.append(_send_sla_bounded(ch, embed))
         alerts.append({"task_id": task_id, "type": "breach", "pct": 100.0})
+        try:
+            from native_flow.event_bus import fire_internal_event_bg
+            fire_internal_event_bg(
+                bot,
+                "sla.breach",
+                {"task_id": task_id, "task": task_title, "priority": prio, "project_id": r.get("project_id")},
+                guild_id=str(r.get("guild_id") or "") or None,
+                dedup_key=f"sla_breach:{task_id}",
+            )
+        except Exception:
+            pass
 
     for r, target_dl, pct, remaining_sec in warn_items:
         task_id = int(r["task_id"])
