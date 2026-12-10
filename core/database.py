@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 53   # bump when adding migrations below
+SCHEMA_VERSION = 54   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -211,6 +211,9 @@ _KNOWN_TABLES = {
     "user_recommendation_weights", "recommendation_feedback",
     # Gen 6.0 Pillar 4
     "portal_tokens",
+    # Gen 6.0 Pillar 5
+    "focus_profiles", "focus_lobbies", "focus_lobby_members",
+    "focus_distractions", "focus_guard_settings", "user_focus_milestones",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2185,6 +2188,94 @@ MIGRATIONS: list[tuple[int, str]] = [
         WHERE is_active = TRUE;
 
     INSERT INTO schema_version VALUES (53) ON CONFLICT (version) DO UPDATE SET version=53;
+    """),
+
+    # ── v54: Gen 6.0 Pillar 5 — Pure Python Audio Soundscapes & Co-Working Focus ──
+    (54, """
+    -- Extend focus_sessions for custom profiles (F26) & Flow-State Auto-Extend (F25)
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS work_minutes INTEGER NOT NULL DEFAULT 25;
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS break_minutes INTEGER NOT NULL DEFAULT 5;
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS extended_minutes INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS extension_count INTEGER NOT NULL DEFAULT 0;
+
+    -- F26: Adaptive Focus Profiles
+    CREATE TABLE IF NOT EXISTS focus_profiles (
+        user_id            TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        preset             TEXT NOT NULL DEFAULT 'classic'
+                           CHECK (preset IN ('classic', 'deep_work', 'ultradian', 'micro_sprint', 'custom')),
+        work_minutes       INTEGER NOT NULL DEFAULT 25 CHECK (work_minutes BETWEEN 5 AND 180),
+        break_minutes      INTEGER NOT NULL DEFAULT 5  CHECK (break_minutes BETWEEN 1 AND 60),
+        daily_goal_minutes INTEGER NOT NULL DEFAULT 25 CHECK (daily_goal_minutes BETWEEN 10 AND 480),
+        updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- F24: Synchronized Co-Working Pomodoro Lobbies
+    CREATE TABLE IF NOT EXISTS focus_lobbies (
+        lobby_id         BIGSERIAL PRIMARY KEY,
+        guild_id         TEXT NOT NULL,
+        channel_id       TEXT NOT NULL,
+        message_id       TEXT,
+        host_id          TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        topic            TEXT NOT NULL DEFAULT 'Co-Working Focus Session',
+        work_minutes     INTEGER NOT NULL DEFAULT 25 CHECK (work_minutes BETWEEN 5 AND 180),
+        break_minutes    INTEGER NOT NULL DEFAULT 5  CHECK (break_minutes BETWEEN 1 AND 60),
+        phase            TEXT NOT NULL DEFAULT 'waiting'
+                         CHECK (phase IN ('waiting', 'work', 'break', 'closed')),
+        current_round    INTEGER NOT NULL DEFAULT 0,
+        phase_started_at TIMESTAMPTZ,
+        phase_ends_at    TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_focus_lobbies_active
+        ON focus_lobbies (phase, phase_ends_at)
+        WHERE phase IN ('waiting', 'work', 'break');
+    CREATE INDEX IF NOT EXISTS idx_focus_lobbies_guild
+        ON focus_lobbies (guild_id, phase);
+
+    CREATE TABLE IF NOT EXISTS focus_lobby_members (
+        lobby_id         BIGINT NOT NULL REFERENCES focus_lobbies(lobby_id) ON DELETE CASCADE,
+        user_id          TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        joined_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        rounds_completed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (lobby_id, user_id)
+    );
+
+    -- F27: Distraction Log & Voice AFK Guard
+    CREATE TABLE IF NOT EXISTS focus_distractions (
+        distraction_id  BIGSERIAL PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        session_id      BIGINT REFERENCES focus_sessions(session_id) ON DELETE SET NULL,
+        source          TEXT NOT NULL DEFAULT 'manual'
+                        CHECK (source IN ('stop_early', 'voice_afk', 'manual')),
+        category        TEXT NOT NULL DEFAULT 'other',
+        reason          TEXT NOT NULL DEFAULT '',
+        elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_focus_distractions_user_time
+        ON focus_distractions (user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS focus_guard_settings (
+        user_id           TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        enabled           BOOLEAN NOT NULL DEFAULT TRUE,
+        afk_grace_seconds INTEGER NOT NULL DEFAULT 60 CHECK (afk_grace_seconds BETWEEN 15 AND 600),
+        updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- F28: Deep-Work Hour Milestones & Continuous Focus Streak
+    CREATE TABLE IF NOT EXISTS user_focus_milestones (
+        user_id              TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        total_focus_seconds  BIGINT NOT NULL DEFAULT 0,
+        focus_streak_days    INTEGER NOT NULL DEFAULT 0,
+        longest_focus_streak INTEGER NOT NULL DEFAULT 0,
+        today_focus_seconds  INTEGER NOT NULL DEFAULT 0,
+        last_focus_date      DATE,
+        unlocked_badges      JSONB NOT NULL DEFAULT '[]'::jsonb,
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    INSERT INTO schema_version VALUES (54) ON CONFLICT (version) DO UPDATE SET version=54;
     """),
 ]
 

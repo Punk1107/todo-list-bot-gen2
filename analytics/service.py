@@ -287,6 +287,26 @@ async def compute_weekly_snapshot(
             streak_dates.append(dt.astimezone(local_tz).date())
     longest_streak = _calc_longest_streak(streak_dates, fallback=streak_days)
 
+    # Feature 27 & 106: 7-day Distraction & Shannon Entropy Fragmentation Index
+    distraction_count_7d = 0
+    fragmentation_entropy = 0.0
+    fragmentation_level = "Laser Focused"
+    top_distraction_category: Optional[str] = None
+    if getattr(db, "_pool", None) is not None:
+        try:
+            from focus.service import get_weekly_distraction_summary
+            frag = await get_weekly_distraction_summary(
+                uid,
+                days=7,
+                focus_hours_override=focus_minutes_7d / 60.0,
+            )
+            distraction_count_7d = frag.total_distractions
+            fragmentation_entropy = frag.normalized_entropy
+            fragmentation_level = frag.level
+            top_distraction_category = frag.top_category
+        except Exception:
+            pass
+
     return WeeklyMetrics(
         user_id=uid,
         start_date=start_day.isoformat(),
@@ -310,6 +330,10 @@ async def compute_weekly_snapshot(
         streak_days=streak_days,
         longest_streak=longest_streak,
         timezone=resolved_tz_name,
+        distraction_count_7d=distraction_count_7d,
+        fragmentation_entropy=fragmentation_entropy,
+        fragmentation_level=fragmentation_level,
+        top_distraction_category=top_distraction_category,
     )
 
 
@@ -359,6 +383,17 @@ def build_weekly_snapshot_embed(metrics: WeeklyMetrics, lang: str = "en") -> dis
         value=f"🔥 **{metrics.streak_days}d** (Best: {metrics.longest_streak}d)",
         inline=True,
     )
+    if metrics.distraction_count_7d > 0:
+        top_part = f" · Top: `{metrics.top_distraction_category}`" if metrics.top_distraction_category else ""
+        embed.add_field(
+            name="🛡️ Focus Fragmentation (F106)",
+            value=(
+                f"**{metrics.fragmentation_level}** · "
+                f"`H={metrics.fragmentation_entropy:.2f}` · "
+                f"{metrics.distraction_count_7d} interrupt(s){top_part}"
+            ),
+            inline=False,
+        )
     embed.set_image(url="attachment://weekly_snapshot.png")
     embed.set_footer(text=t("analytics_local_footer", lang))
     return embed
