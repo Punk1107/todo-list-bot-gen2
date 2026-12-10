@@ -742,6 +742,20 @@ STRINGS = {
     "forecast_due_title":        "Negociador Inteligente de Fechas — 3 Fechas Más Seguras",
     "workload_contention_title": "Contención de Carga entre Proyectos",
     "workload_contention_clear": "¡No se detectaron días cuello de botella en los próximos **{days}** días!",
+    "nlp_local_footer":          "Motor NLP Local Sin API · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "Preguntas y Respuestas de Wiki (BM25+)",
+    "doc_ask_no_match":          "🔍 No se encontraron pasajes wiki relevantes para `{question}`.",
+    "merge_confirm_title":       "Confirmar Fusión de Tarea Duplicada",
+    "merge_success_title":       "Tarea Duplicada Fusionada Atómicamente",
+    "quick_parse_empty":         "⚠️ No se pudieron interpretar tareas del texto rápido. Ejemplo: `Fix bug !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "Se crearon {count} tarea(s) con Quick-Parser",
+    "extract_preview_title":     "Se extrajeron {count} elemento(s) de acción — Selecciona para crear",
+    "extract_created_title":     "Se crearon {count} tarea(s) desde el mensaje",
+    "tag_suggest_field":         "Sugerencia Inteligente de Etiquetas y Categoría",
+    "tag_suggest_applied":       "✅ ¡Etiquetas y categoría sugeridas aplicadas a la tarea **#{task_id}**!",
+    "rec_feedback_recorded":     "✅ Feedback `{action}` registrado para **#{task_id}** — pesos actualizados ({count} en total).",
+    "rec_rebalance_title":       "Rebalanceador Adaptativo de Pesos de Recomendación",
+    "rec_rebalance_reset_done":  "🔄 Pesos personalizados y estadísticas Bandit restablecidos por defecto.",
 
 
     # --- Project Dashboard Button Labels ---

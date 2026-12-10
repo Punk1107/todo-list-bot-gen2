@@ -224,6 +224,7 @@ class SearchResultsView(ui.View):
             sort_by=self.query.sort_by,
             page=page,
             page_size=self.query.page_size,
+            mode=self.query.mode,
         )
         try:
             self.current_result = await search_svc.search(self.query)
@@ -482,6 +483,7 @@ class RecommendationView(ui.View):
         recommendations: list[TaskRecommendation],
         weights: WeightConfig,
         scope_label: str,
+        arm_name: str = "adaptive",
     ) -> None:
         super().__init__(timeout=180)
         self.uid             = uid
@@ -491,6 +493,7 @@ class RecommendationView(ui.View):
         self.recommendations = recommendations
         self.weights         = weights
         self.scope_label     = scope_label
+        self.arm_name        = arm_name
         self._message: Optional[discord.Message] = None
         self._update_select()
 
@@ -539,6 +542,41 @@ class RecommendationView(ui.View):
             self.scope_label, self.weights
         )
         await interaction.edit_original_response(embed=embed, view=self)
+
+    async def _record_top_feedback(self, interaction: discord.Interaction, action: str) -> None:
+        if str(interaction.user.id) != self.uid:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
+        if not self.recommendations:
+            await interaction.response.send_message("ℹ️ No top task to rate.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        top = self.recommendations[0]
+        from search_recommendation.adaptive_weights import (
+            extract_factor_snapshot,
+            record_recommendation_feedback,
+        )
+        snap = extract_factor_snapshot(top.breakdown)
+        profile = await record_recommendation_feedback(
+            self.uid, top.task_id, action, snap, arm_name=self.arm_name,
+        )
+        self.weights = profile.weights
+        await interaction.followup.send(
+            t("rec_feedback_recorded", self.lang, action=action, task_id=top.task_id, count=profile.feedback_count),
+            ephemeral=True,
+        )
+
+    @ui.button(label="✅ Done #1", style=discord.ButtonStyle.success, custom_id="rv_fb_complete", row=0)
+    async def btn_fb_complete(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await self._record_top_feedback(interaction, "complete")
+
+    @ui.button(label="⚡ Start #1", style=discord.ButtonStyle.primary, custom_id="rv_fb_start", row=0)
+    async def btn_fb_start(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await self._record_top_feedback(interaction, "start")
+
+    @ui.button(label="⏭️ Skip #1", style=discord.ButtonStyle.secondary, custom_id="rv_fb_skip", row=0)
+    async def btn_fb_skip(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        await self._record_top_feedback(interaction, "skip")
 
 
 class TaskQuickActionFromRecommend(ui.Select):

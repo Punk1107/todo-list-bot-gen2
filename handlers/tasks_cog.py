@@ -11,7 +11,7 @@ import asyncio
 import logging
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import discord
@@ -155,15 +155,69 @@ class TasksCog(commands.Cog, name="Tasks"):
             name="Add to To-Do",
             callback=self.add_message_to_todo,
         )
+        self.extract_actions_menu = app_commands.ContextMenu(
+            name="Extract Action Items",
+            callback=self.extract_action_items_from_message,
+        )
 
     async def cog_load(self) -> None:
         self.bot.tree.add_command(self.message_to_task)
+        self.bot.tree.add_command(self.extract_actions_menu)
 
     async def cog_unload(self) -> None:
         self.bot.tree.remove_command(
             self.message_to_task.name,
             type=self.message_to_task.type,
         )
+        self.bot.tree.remove_command(
+            self.extract_actions_menu.name,
+            type=self.extract_actions_menu.type,
+        )
+
+    async def extract_action_items_from_message(
+        self,
+        interaction: discord.Interaction,
+        message: discord.Message,
+    ) -> None:
+        """Message Context Menu: extract bullets/action items and confirm batch task creation (Feature 14)."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        tz_name = await get_user_timezone(uid)
+        await ensure_user(uid, lang)
+
+        text = (message.content or "").strip()
+        if not text:
+            await interaction.followup.send(t("context_task_empty", lang), ephemeral=True)
+            return
+
+        from heuristics.action_extractor import ActionItemsConfirmView, extract_action_items
+
+        items = extract_action_items(text, tz_name=tz_name, max_items=10)
+        if not items:
+            await interaction.followup.send(t("context_task_empty", lang), ephemeral=True)
+            return
+
+        lines = []
+        for idx, it in enumerate(items, start=1):
+            dl_s = f" · 📅 `{it.deadline_raw}`" if it.deadline_raw else ""
+            asgn_s = f" · 👥 {', '.join(f'<@{a}>' for a in it.assignee_ids[:2])}" if it.assignee_ids else ""
+            lines.append(f"**{idx}.** `P{it.priority}` {it.title[:70]}{dl_s}{asgn_s}")
+
+        embed = discord.Embed(
+            title=f"🪄 {t('extract_preview_title', lang, count=len(items))}",
+            description="\n".join(lines),
+            color=0x5865F2,
+        )
+        embed.set_footer(text=t("nlp_local_footer", lang))
+        view = ActionItemsConfirmView(
+            items=items,
+            uid=uid,
+            lang=lang,
+            source_url=getattr(message, "jump_url", ""),
+            guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+        )
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     async def add_message_to_todo(
         self,
@@ -331,6 +385,48 @@ class TasksCog(commands.Cog, name="Tasks"):
                 embed.add_field(name="💡 Potential Duplicate Task Warning", value=dup_msg, inline=False)
 
             view  = TaskActionView(task_id, uid, lang, current_priority=prio)
+            if dup and dup["task_id"] != task_id:
+                from heuristics.merge_service import DedupMergeButton
+                view.add_item(DedupMergeButton(source_id=task_id, target_id=dup["task_id"], uid=uid, lang=lang, row=1))
+
+            # Feature 15: Adaptive Naive Bayes Tag & Category Auto-Suggestion
+            try:
+                from heuristics.tag_suggester import QuickSuggestionButton, suggest_taxonomy
+                suggestion = await suggest_taxonomy(
+                    uid,
+                    task_name,
+                    guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                )
+                if suggestion.has_any:
+                    s_parts = []
+                    if suggestion.suggested_tags:
+                        s_parts.append(" ".join(f"`#{tg}`" for tg, _ in suggestion.suggested_tags))
+                    if suggestion.category_name:
+                        s_parts.append(f"📁 **{suggestion.category_name}**")
+                    embed.add_field(
+                        name=f"🏷️ {t('tag_suggest_field', lang)}",
+                        value=" · ".join(s_parts),
+                        inline=False,
+                    )
+                    view.add_item(
+                        QuickSuggestionButton(
+                            task_id=task_id, uid=uid, lang=lang,
+                            suggestion=suggestion, task_title=task_name, row=1,
+                        )
+                    )
+            except Exception as exc:
+                log.debug("Quick taxonomy suggestion skipped: %s", exc)
+
+            # Lazily index task into BM25+ / MinHash JSONB store
+            try:
+                from search_recommendation.local_nlp import upsert_task_tfidf_index
+                await upsert_task_tfidf_index(
+                    task_id, uid, task_name,
+                    guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                )
+            except Exception:
+                pass
+
             tl    = time_left_str(dt.isoformat())
             await interaction.followup.send(
                 t("add_quick_created", lang, task_name=task_name, task_id=task_id, time_left=tl),
@@ -341,6 +437,143 @@ class TasksCog(commands.Cog, name="Tasks"):
         # ── Modal path: no args — open AddTaskModal directly (priority defaults to 0) ───
         modal = AddTaskModal(lang, priority=priority or 0)
         await interaction.response.send_modal(modal)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # /quick  (Deterministic Shorthand Quick-Parser — Gen 6.0 Feature 13)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @app_commands.command(
+        name="quick",
+        description="⚡ สร้างงานด่วนแบบ Shorthand (!p @date #tag ~2h //) / Quick shorthand task parser",
+    )
+    @app_commands.describe(
+        text="ข้อความ Shorthand (แยกหลายงานด้วย // สูงสุด 10 งาน) / Shorthand text (use // for batch)",
+        project_id="รหัสโปรเจกต์ที่ต้องการสร้างงานลงไป (ไม่บังคับ) / Optional target project ID",
+    )
+    @rate_limit_check("command")
+    async def quick_add(
+        self,
+        interaction: discord.Interaction,
+        text: str,
+        project_id: Optional[int] = None,
+    ) -> None:
+        """Deterministic Shorthand Quick-Parser creating up to 10 structured tasks in one shot."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        tz_name = await get_user_timezone(uid)
+        await ensure_user(uid, lang)
+
+        if rate_limiter.check_task_creation(uid):
+            seconds = rate_limiter.remaining_block_seconds(uid)
+            await interaction.followup.send(
+                t("task_rate_limited", lang, limit=config.rate_limit.tasks_per_hour, seconds=seconds),
+                ephemeral=True,
+            )
+            return
+
+        from heuristics.quick_parser import parse_quick_batch
+
+        parsed_items = parse_quick_batch(text, tz_name=tz_name)
+        if not parsed_items:
+            await interaction.followup.send(t("quick_parse_empty", lang), ephemeral=True)
+            return
+
+        guild_id: Optional[str] = str(interaction.guild_id) if interaction.guild_id else None
+        resolved_pid: Optional[int] = None
+        if project_id is not None:
+            if not guild_id:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+            from collaboration import service as collab_service
+            is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+            try:
+                proj = await collab_service.get_project(int(project_id), guild_id)
+            except collab_service.ProjectNotFound:
+                await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+                return
+            is_home_admin = is_admin and str(proj.guild_id) == str(guild_id)
+            if not is_home_admin and proj.owner_id != uid:
+                role = await collab_service.get_member_role(int(project_id), uid)
+                if role not in ("owner", "lead", "member"):
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                    return
+            resolved_pid = int(project_id)
+
+        default_dl = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        created_lines: list[str] = []
+
+        for item in parsed_items:
+            ok, clean_name = validator.validate_task_name(item.title)
+            if not ok:
+                continue
+            dl_iso = item.deadline.isoformat() if item.deadline else default_dl
+            tags_str = ", ".join(item.tags) if item.tags else None
+
+            # Optional +sprint / +epic lookup when project_id is set
+            sprint_id_val: Optional[int] = None
+            epic_id_val: Optional[int] = None
+            if resolved_pid is not None and item.sprint_ref:
+                s_row = await db.afetchone(
+                    """SELECT sprint_id FROM sprints
+                       WHERE project_id=$1 AND (CAST(sprint_id AS TEXT)=$2 OR LOWER(name)=LOWER($2))
+                       LIMIT 1""",
+                    (resolved_pid, item.sprint_ref),
+                )
+                if s_row:
+                    sprint_id_val = int(s_row["sprint_id"])
+            if resolved_pid is not None and item.epic_ref:
+                e_row = await db.afetchone(
+                    """SELECT epic_id FROM epics
+                       WHERE project_id=$1 AND (CAST(epic_id AS TEXT)=$2 OR LOWER(name)=LOWER($2))
+                       LIMIT 1""",
+                    (resolved_pid, item.epic_ref),
+                )
+                if e_row:
+                    epic_id_val = int(e_row["epic_id"])
+
+            row = await db.afetchone(
+                """INSERT INTO tasks
+                       (task, deadline, priority, tags, estimated_hours, owner_id,
+                        project_id, guild_id, sprint_id, epic_id)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                   RETURNING task_id""",
+                (
+                    clean_name, dl_iso, item.priority, tags_str, item.estimated_hours,
+                    uid, resolved_pid, guild_id if resolved_pid is not None else None,
+                    sprint_id_val, epic_id_val,
+                ),
+            )
+            if row:
+                tid = int(row["task_id"])
+                await db.alog_action(uid, "task_created", str(tid), clean_name)
+                try:
+                    from heuristics.tag_suggester import record_task_taxonomy
+                    from search_recommendation.local_nlp import upsert_task_tfidf_index
+                    if tags_str:
+                        await record_task_taxonomy(uid, clean_name, tags=tags_str, guild_id=guild_id)
+                    await upsert_task_tfidf_index(tid, uid, f"{clean_name} {tags_str or ''}", guild_id=guild_id if resolved_pid else None)
+                except Exception:
+                    pass
+                meta_parts = [f"`P{item.priority}`"]
+                if item.deadline_raw:
+                    meta_parts.append(f"📅 `{item.deadline_raw}`")
+                if item.estimated_hours:
+                    meta_parts.append(f"⏱️ `{item.estimated_hours:.1f}h`")
+                if item.tags:
+                    meta_parts.append(" ".join(f"`#{tg}`" for tg in item.tags[:3]))
+                created_lines.append(f"• `#{tid}` **{clean_name[:55]}** — {' · '.join(meta_parts)}")
+
+        db.invalidate_stats(uid)
+        db.query_cache.invalidate_table("tasks")
+
+        embed = discord.Embed(
+            title=f"⚡ {t('quick_created_title', lang, count=len(created_lines))}",
+            description="\n".join(created_lines) or t("quick_parse_empty", lang),
+            color=0x57F287 if created_lines else 0xED4245,
+        )
+        embed.set_footer(text=t("nlp_local_footer", lang))
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /list
@@ -478,6 +711,25 @@ class TasksCog(commands.Cog, name="Tasks"):
             current_priority=row["priority"] if "priority" in row.keys() else 0,
             timeout=900.0,
         )
+        if owner_uid == uid:
+            try:
+                from heuristics.tag_suggester import QuickSuggestionButton, suggest_taxonomy
+                suggestion = await suggest_taxonomy(
+                    owner_uid,
+                    str(row["task"] or ""),
+                    guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                    current_category_id=row["category_id"],
+                    current_tags=row.get("tags") if hasattr(row, "get") else None,
+                )
+                if suggestion.has_any:
+                    view.add_item(
+                        QuickSuggestionButton(
+                            task_id=task_id, uid=owner_uid, lang=lang,
+                            suggestion=suggestion, task_title=str(row["task"] or ""), row=1,
+                        )
+                    )
+            except Exception as exc:
+                log.debug("Task view taxonomy suggestion skipped: %s", exc)
         await interaction.followup.send(embed=embed, view=view)
 
     # ─────────────────────────────────────────────────────────────────────────

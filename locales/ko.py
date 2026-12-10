@@ -742,6 +742,20 @@ STRINGS = {
     "forecast_due_title":        "스마트 마감일 협상기 — 안전한 마감일 TOP 3",
     "workload_contention_title": "교차 프로젝트 작업 부하 경합 점검",
     "workload_contention_clear": "향후 **{days}**일 동안 과부하 병목일이 감지되지 않았습니다!",
+    "nlp_local_footer":          "Zero-API 로컬 NLP 엔진 · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "지식 베이스 문단 Q&A (BM25+)",
+    "doc_ask_no_match":          "🔍 `{question}`과(와) 일치하는 위키 문단을 찾지 못했습니다.",
+    "merge_confirm_title":       "중복 작업 병합 확인",
+    "merge_success_title":       "중복 작업이 원자적으로 병합되었습니다",
+    "quick_parse_empty":         "⚠️ 단축 문법에서 작업을 파싱할 수 없습니다. 예: `버그 수정 !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "단축 파서로 {count}개의 작업을 생성했습니다",
+    "extract_preview_title":     "{count}개의 액션 아이템 추출됨 — 생성할 항목 선택",
+    "extract_created_title":     "메시지에서 {count}개의 작업을 생성했습니다",
+    "tag_suggest_field":         "스마트 태그 및 카테고리 추천",
+    "tag_suggest_applied":       "✅ 추천 태그와 카테고리를 작업 **#{task_id}**에 적용했습니다!",
+    "rec_feedback_recorded":     "✅ 작업 **#{task_id}**에 `{action}` 피드백을 기록하고 가중치를 업데이트했습니다 (총 {count}회).",
+    "rec_rebalance_title":       "적응형 추천 가중치 리밸런서",
+    "rec_rebalance_reset_done":  "🔄 개인 가중치와 Bandit 통계가 기본값으로 초기화되었습니다.",
 
 
     # --- Project Dashboard Button Labels ---

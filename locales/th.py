@@ -820,6 +820,20 @@ STRINGS = {
     "forecast_due_title":        "ตัวช่วยต่อรองวันส่งงานอัจฉริยะ — 3 วันส่งที่ปลอดภัยที่สุด",
     "workload_contention_title": "การตรวจสอบคอขวดภาระงานข้ามโปรเจกต์",
     "workload_contention_clear": "ไม่พบวันคอขวดที่ภาระงานเกินความจุในช่วง **{days}** วันข้างหน้า!",
+    "nlp_local_footer":          "ระบบ Local NLP ภายในบอท 100% · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "ค้นหาคำตอบจากเอกสาร Wiki (BM25+ Passage Q&A)",
+    "doc_ask_no_match":          "🔍 ไม่พบย่อหน้าในเอกสาร Wiki ที่ตรงกับ `{question}`",
+    "merge_confirm_title":       "ยืนยันการรวมงานซ้ำเข้าด้วยกัน",
+    "merge_success_title":       "รวมงานซ้ำแบบ Atomic สำเร็จแล้ว",
+    "quick_parse_empty":         "⚠️ ไม่สามารถแยกงานจากข้อความ Shorthand ได้ ตัวอย่าง: `แก้ Auth !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "สร้างงานด่วนสำเร็จ {count} งาน (Shorthand Quick-Parser)",
+    "extract_preview_title":     "สกัดพบ {count} Action Item(s) — เลือกรายการเพื่อสร้างงาน",
+    "extract_created_title":     "สร้างงานจากข้อความสำเร็จ {count} งาน",
+    "tag_suggest_field":         "แนะนำแท็ก & หมวดหมู่อัตโนมัติ (Naive Bayes)",
+    "tag_suggest_applied":       "✅ ติดแท็กและหมวดหมู่ที่แนะนำให้กับ Task **#{task_id}** เรียบร้อยแล้ว!",
+    "rec_feedback_recorded":     "✅ บันทึก Feedback `{action}` สำหรับงาน **#{task_id}** และปรับน้ำหนักส่วนตัวแล้ว (สะสม {count} ครั้ง)",
+    "rec_rebalance_title":       "ตัวปรับน้ำหนักแนะนำงานอัตโนมัติ (MWU + Bandit + WSJF)",
+    "rec_rebalance_reset_done":  "🔄 รีเซ็ตน้ำหนักส่วนบุคคลและสถิติ Bandit กลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว",
 
 
     # --- Project Dashboard Button Labels ---
