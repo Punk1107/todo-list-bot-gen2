@@ -659,6 +659,10 @@ class AdvanceProgressSelect(ui.Select):
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
+        if getattr(task, "status", None) == "Completed":
+            from automation import engine as auto_engine
+            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
+
         stats = await service.get_project_stats(self.project_id, self.guild_id)
         embed = discord.Embed(
             title=f"📈 {t('proj_advance_select_title', lang)}",
@@ -1910,6 +1914,10 @@ class ClaimTaskSelect(ui.Select):
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
+        if getattr(task, "status", None) == "Completed":
+            from automation import engine as auto_engine
+            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
+
         embed = discord.Embed(
             title=t("proj_claimed_title", lang),
             description=t("proj_claimed_desc", lang, task_id=task.task_id, name=task.task),
@@ -1983,6 +1991,10 @@ class CompleteTaskSelect(ui.Select):
         except Exception as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
+
+        if getattr(task, "status", None) == "Completed":
+            from automation import engine as auto_engine
+            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
 
         embed = discord.Embed(
             title=f"🎉 {t('proj_task_completed_title', lang)}",

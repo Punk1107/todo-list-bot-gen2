@@ -1540,4 +1540,19 @@ STRINGS = {
     'comment_reply_select_ph': 'Select comment to reply to...',
     'doc_onboarding_dm_title': 'Onboarding Handbook — {project}',
     'doc_onboarding_essential_field': 'Essential Project Docs',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': 'Scheduled Cron Rule **#{rule_id} {name}** (`{expr}`) — Next run: `{next_run}`.',
+    'auto_history_title': 'Automation Execution History',
+    'auto_history_empty': 'No automation rule runs have been logged yet.',
+    'sla_bh_title': 'Business Hours & Guild Holidays',
+    'sla_bh_updated': 'Business hours updated: `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`).',
+    'sla_bh_not_set': '24/7 continuous clock (use `/sla holidays action:set-hours` to enable business hours).',
+    'sla_holiday_added': 'Added guild holiday `{date}` — **{name}**.',
+    'sla_holiday_removed': 'Removed guild holiday `{date}`.',
+    'sla_holiday_not_found': 'No guild holiday found on `{date}`.',
+    'sla_holidays_empty': 'No holidays configured yet.',
+    'blueprint_export_ok': 'Exported portable blueprint for **{name}** (`{milestones}` milestones, `{fields}` fields, `{rules}` rules).',
+    'blueprint_inspect_title': 'Blueprint Preview',
+    'blueprint_deploy_ok': 'Deployed Project #{project_id} — {name}',
 }

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 57   # bump when adding migrations below
+SCHEMA_VERSION = 58   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -228,6 +228,8 @@ _KNOWN_TABLES = {
     "task_review_rules", "task_review_events",
     "architecture_decisions",
     "study_decks", "study_cards", "study_review_logs",
+    # Gen 6.0 Pillar 10
+    "automation_run_logs", "guild_business_hours", "guild_holidays",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2728,6 +2730,62 @@ MIGRATIONS: list[tuple[int, str]] = [
         CHECK (doc_type IN ('requirement', 'design', 'sop', 'onboarding', 'general'));
 
     INSERT INTO schema_version VALUES (57) ON CONFLICT (version) DO UPDATE SET version=57;
+    """),
+
+    # ── v58: Gen 6.0 Pillar 10 — Hyper-Automation 2.0, Native Cron & Business Hours ──
+    (58, """
+    -- F56: Native 5-Field Cron Automation Triggers
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS cron_expr TEXT;
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS cron_tz TEXT NOT NULL DEFAULT 'UTC';
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS last_run_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS idx_automation_rules_cron
+        ON automation_rules (is_active, cron_expr)
+        WHERE cron_expr IS NOT NULL AND is_active = TRUE;
+
+    -- F57: Multi-Step Chained Actions Execution History Log
+    CREATE TABLE IF NOT EXISTS automation_run_logs (
+        run_id        BIGSERIAL PRIMARY KEY,
+        rule_id       INTEGER REFERENCES automation_rules(rule_id) ON DELETE CASCADE,
+        guild_id      TEXT NOT NULL,
+        trigger_event TEXT NOT NULL,
+        status        TEXT NOT NULL CHECK (status IN ('success', 'skipped', 'error')),
+        actions_count INTEGER NOT NULL DEFAULT 0,
+        summary       TEXT NOT NULL DEFAULT '',
+        error_message TEXT,
+        duration_ms   INTEGER NOT NULL DEFAULT 0,
+        executed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_auto_run_logs_guild
+        ON automation_run_logs (guild_id, executed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_auto_run_logs_rule
+        ON automation_run_logs (rule_id, executed_at DESC)
+        WHERE rule_id IS NOT NULL;
+
+    -- F61: Guild Business Hours & Holiday Calendar (SLA Pause + Recurrence Shift)
+    CREATE TABLE IF NOT EXISTS guild_business_hours (
+        guild_id   TEXT PRIMARY KEY,
+        timezone   TEXT NOT NULL DEFAULT 'Asia/Bangkok',
+        work_days  INTEGER[] NOT NULL DEFAULT ARRAY[0, 1, 2, 3, 4],
+        start_hour INTEGER NOT NULL DEFAULT 9 CHECK (start_hour BETWEEN 0 AND 23),
+        end_hour   INTEGER NOT NULL DEFAULT 18 CHECK (end_hour BETWEEN 1 AND 24),
+        is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (end_hour > start_hour)
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_holidays (
+        holiday_id   SERIAL PRIMARY KEY,
+        guild_id     TEXT NOT NULL,
+        holiday_date DATE NOT NULL,
+        name         TEXT NOT NULL,
+        created_by   TEXT,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (guild_id, holiday_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_holidays_lookup
+        ON guild_holidays (guild_id, holiday_date ASC);
+
+    INSERT INTO schema_version VALUES (58) ON CONFLICT (version) DO UPDATE SET version=58;
     """),
 ]
 

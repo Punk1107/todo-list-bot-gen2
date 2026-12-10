@@ -15,7 +15,7 @@ from utils.helpers import parse_deadline
 
 MAX_IMPORT_BYTES = 1_000_000
 MAX_IMPORT_TASKS = 500
-_STATUSES = {"Pending", "In_Progress", "Completed", "Cancelled"}
+_STATUSES = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
 _RECURRING = {"", "daily", "weekly", "monthly"}
 
 
@@ -33,6 +33,7 @@ class ImportedTask:
     tags: str | None
     description: str | None
     is_pinned: bool
+    subtasks: tuple[tuple[str, bool], ...] = ()
 
 
 def _normalise_key(value: Any) -> str:
@@ -48,14 +49,38 @@ def _get(record: dict[str, Any], *keys: str, default: Any = "") -> Any:
     return default
 
 
-def _parse_records(data: bytes, filename: str) -> list[dict[str, Any]]:
+def _detect_format(filename: str, format_hint: str = "auto") -> str:
+    hint = (format_hint or "auto").strip().lower()
+    if hint in ("csv", "json", "ics", "markdown"):
+        return hint
+    low = (filename or "").lower()
+    if low.endswith(".json"):
+        return "json"
+    if low.endswith(".csv"):
+        return "csv"
+    if low.endswith((".ics", ".ical")):
+        return "ics"
+    if low.endswith((".md", ".markdown")):
+        return "markdown"
+    raise ImportValidationError("Only .csv, .json, .ics, and .md files are supported.")
+
+
+def _parse_records(
+    data: bytes,
+    filename: str,
+    *,
+    tz_name: str = "UTC",
+    format_hint: str = "auto",
+) -> tuple[list[dict[str, Any]], str]:
     if len(data) > MAX_IMPORT_BYTES:
         raise ImportValidationError("The attached file exceeds the 1 MB limit.")
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ImportValidationError("The file must use UTF-8 encoding.") from exc
-    if filename.lower().endswith(".json"):
+
+    fmt = _detect_format(filename, format_hint)
+    if fmt == "json":
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -65,7 +90,7 @@ def _parse_records(data: bytes, filename: str) -> list[dict[str, Any]]:
         if not isinstance(parsed, list) or any(not isinstance(row, dict) for row in parsed):
             raise ImportValidationError("JSON must be an array of task objects or an object with a tasks array.")
         records = parsed
-    elif filename.lower().endswith(".csv"):
+    elif fmt == "csv":
         try:
             reader = csv.DictReader(io.StringIO(text, newline=""))
             records = list(itertools.islice(reader, MAX_IMPORT_TASKS + 1))
@@ -73,13 +98,22 @@ def _parse_records(data: bytes, filename: str) -> list[dict[str, Any]]:
             raise ImportValidationError("Invalid CSV file.") from exc
         if not records:
             raise ImportValidationError("The CSV file contains no task rows.")
+    elif fmt == "ics":
+        from task_import.ics_parser import parse_ics_records
+        records = parse_ics_records(text, tz_name=tz_name, max_items=MAX_IMPORT_TASKS + 1)
+        if not records:
+            raise ImportValidationError("The .ics file contains no valid VEVENT or VTODO entries.")
     else:
-        raise ImportValidationError("Only .csv and .json files are supported.")
+        from task_import.markdown_io import parse_markdown_records
+        records = parse_markdown_records(text, max_tasks=MAX_IMPORT_TASKS + 1)
+        if not records:
+            raise ImportValidationError("The Markdown file contains no checklist items (`- [ ] ...`).")
+
     if not records:
         raise ImportValidationError("The file contains no tasks.")
     if len(records) > MAX_IMPORT_TASKS:
         raise ImportValidationError(f"A file may contain at most {MAX_IMPORT_TASKS} tasks.")
-    return records
+    return records, fmt
 
 
 def _parse_boolean(value: Any) -> bool:
@@ -120,11 +154,13 @@ def parse_import_file(
     filename: str,
     tz_name: str,
     deadline_policy: str,
+    *,
+    format_hint: str = "auto",
 ) -> list[ImportedTask]:
-    records = _parse_records(data, filename)
+    records, fmt = _parse_records(data, filename, tz_name=tz_name, format_hint=format_hint)
     imported: list[ImportedTask] = []
     errors: list[str] = []
-    for index, raw_record in enumerate(records, start=2 if filename.lower().endswith(".csv") else 1):
+    for index, raw_record in enumerate(records, start=2 if fmt == "csv" else 1):
         try:
             record = {_normalise_key(k): v for k, v in raw_record.items()}
             raw_name = record.get("task") or record.get("task_name") or record.get("name") or ""
@@ -136,7 +172,7 @@ def parse_import_file(
                 raise ValueError("Priority must be an integer from 0 to 7.")
             status = str(record.get("status") if record.get("status") is not None else "Pending").strip() or "Pending"
             if status not in _STATUSES:
-                raise ValueError("Status must be Pending, In_Progress, Completed, or Cancelled.")
+                raise ValueError("Status must be Pending, In_Progress, In_Review, Completed, or Cancelled.")
             recurring = str(record.get("recurring") or "").strip().lower()
             if recurring not in _RECURRING:
                 raise ValueError("Recurring must be daily, weekly, monthly, or empty.")
@@ -154,6 +190,14 @@ def parse_import_file(
             tags = validator.sanitize(tags_raw, 200) if tags_raw else None
             if tags and validator.is_suspicious(tags):
                 raise ValueError("Tags contain invalid content.")
+            raw_subs = raw_record.get("subtasks") or []
+            clean_subs: list[tuple[str, bool]] = []
+            if isinstance(raw_subs, list):
+                for s_item in raw_subs[:30]:
+                    if isinstance(s_item, (list, tuple)) and len(s_item) >= 2:
+                        s_text = validator.sanitize(str(s_item[0]), 200)
+                        if s_text:
+                            clean_subs.append((s_text, bool(s_item[1])))
             imported.append(ImportedTask(
                 task=name_or_error,
                 deadline=deadline,
@@ -163,6 +207,7 @@ def parse_import_file(
                 tags=tags,
                 description=description,
                 is_pinned=_parse_boolean(_get(record, "pinned", "is_pinned")),
+                subtasks=tuple(clean_subs),
             ))
         except (TypeError, ValueError) as exc:
             errors.append(f"Row {index}: {exc}")

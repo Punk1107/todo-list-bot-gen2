@@ -1550,4 +1550,19 @@ STRINGS = {
     'comment_reply_select_ph': 'เลือกคอมเมนต์ที่จะตอบกลับ...',
     'doc_onboarding_dm_title': 'คู่มือเริ่มต้นสมาชิกใหม่ — {project}',
     'doc_onboarding_essential_field': 'เอกสารสำคัญของโปรเจกต์',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': 'ตั้งกฎ Cron **#{rule_id} {name}** (`{expr}`) แล้ว — รันรอบถัดไป: `{next_run}`',
+    'auto_history_title': 'ประวัติการรันกฎอัตโนมัติ (Execution Log)',
+    'auto_history_empty': 'ยังไม่มีประวัติการรันกฎอัตโนมัติในเซิร์ฟเวอร์นี้',
+    'sla_bh_title': 'เวลาทำการและวันหยุดประจำเซิร์ฟเวอร์',
+    'sla_bh_updated': 'อัปเดตเวลาทำการแล้ว: `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`)',
+    'sla_bh_not_set': 'นับเวลาตลอด 24/7 (ใช้ `/sla holidays action:set-hours` เพื่อเปิดใช้เวลาทำการ)',
+    'sla_holiday_added': 'เพิ่มวันหยุด `{date}` — **{name}** เรียบร้อยแล้ว',
+    'sla_holiday_removed': 'ลบวันหยุด `{date}` เรียบร้อยแล้ว',
+    'sla_holiday_not_found': 'ไม่พบวันหยุดในวันที่ `{date}`',
+    'sla_holidays_empty': 'ยังไม่ได้เพิ่มวันหยุดนักขัตฤกษ์',
+    'blueprint_export_ok': 'ส่งออกไฟล์ Blueprint ของโปรเจกต์ **{name}** แล้ว (`{milestones}` Milestones, `{fields}` Fields, `{rules}` Rules)',
+    'blueprint_inspect_title': 'ตรวจสอบโครงสร้าง Blueprint',
+    'blueprint_deploy_ok': 'ติดตั้งโปรเจกต์ #{project_id} — {name} สำเร็จ!',
 }

@@ -1480,4 +1480,19 @@ STRINGS = {
     'comment_reply_select_ph': 'Sélectionner un commentaire...',
     'doc_onboarding_dm_title': 'Guide d’accueil — {project}',
     'doc_onboarding_essential_field': 'Documents Essentiels du Projet',
+
+    # ─── Gen 6.0 Pillar 10: Hyper-Automation 2.0, Native Cron & Blueprints ───
+    'auto_cron_created': 'Règle Cron **#{rule_id} {name}** (`{expr}`) planifiée — Prochaine exécution : `{next_run}`.',
+    'auto_history_title': 'Historique d’Exécution des Automatisations',
+    'auto_history_empty': 'Aucune exécution d’automatisation enregistrée pour le moment.',
+    'sla_bh_title': 'Heures Ouvrées & Jours Fériés du Serveur',
+    'sla_bh_updated': 'Heures ouvrées mises à jour : `{days}` · `{start:02d}:00–{end:02d}:00` (`{tz}`).',
+    'sla_bh_not_set': 'Horloge continue 24/7 (utilisez `/sla holidays action:set-hours` pour activer).',
+    'sla_holiday_added': 'Jour férié ajouté `{date}` — **{name}**.',
+    'sla_holiday_removed': 'Jour férié `{date}` supprimé.',
+    'sla_holiday_not_found': 'Aucun jour férié trouvé le `{date}`.',
+    'sla_holidays_empty': 'Aucun jour férié configuré pour l’instant.',
+    'blueprint_export_ok': 'Blueprint exporté pour **{name}** (`{milestones}` jalons, `{fields}` champs, `{rules}` règles).',
+    'blueprint_inspect_title': 'Aperçu du Blueprint',
+    'blueprint_deploy_ok': 'Projet #{project_id} — {name} déployé',
 }

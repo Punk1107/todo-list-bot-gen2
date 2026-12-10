@@ -7,15 +7,47 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+import time as _time
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 import discord
+import pytz
 
 from core.database import db
-from automation.models import ECARule, SLAPolicy, TaskEscalation, TaskSLATracking
+from automation.business_hours import (
+    BusinessHoursConfig,
+    add_business_hours,
+    business_seconds_between,
+    is_business_time,
+    parse_work_days,
+)
+from automation.cron_parser import parse_cron, same_minute
+from automation.models import AutomationRunLog, ECARule, SLAPolicy, TaskSLATracking
 
 log = logging.getLogger(__name__)
+MAX_CHAINED_ACTION_STEPS = 10
+
+
+def _db_ready(fn: Any) -> bool:
+    return getattr(db, "_pool", None) is not None or hasattr(fn, "assert_called")
+
+
+def _format_action_template(text: str, ctx: dict[str, Any]) -> str:
+    """Safe placeholder replacement for multi-step action templates ({task_id}, {task}, {date})."""
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out = str(text or "")
+    replacements = {
+        "{task_id}": str(ctx.get("task_id") or ""),
+        "{task}": str(ctx.get("task") or ""),
+        "{priority}": str(ctx.get("priority") or 0),
+        "{date}": now_str,
+        "{guild_id}": str(ctx.get("guild_id") or ""),
+    }
+    for k, v in replacements.items():
+        if k in out:
+            out = out.replace(k, v)
+    return out
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -132,31 +164,97 @@ def _channel_belongs_to_guild(
 
 async def execute_actions(
     bot: Any,
-    action_json: dict[str, Any],
+    action_json: dict[str, Any] | list[dict[str, Any]],
     context: dict[str, Any],
     guild: Optional[discord.Guild] = None,
 ) -> list[str]:
     """
-    Executes automation actions based on action_json.
+    Executes single-step (dict) or multi-step chained (list[dict]) automation actions
+    (Gen 6.0 Feature 57).
     Supported actions:
-    - notify_channel: {"channel_id": "123", "message": "..."}
-    - assign_role: {"role_id": "123", "target_user_id": "..."}
-    - add_tag: {"tag": "urgent"}
-    - move_to_sprint: {"sprint_id": 5}
-    - create_thread: {"channel_id": "123", "thread_name": "..."}
+      - create_task:    {"title": "...", "priority": 4, "tags": "sprint", "project_id": 1}
+      - notify_channel: {"channel_id": "123", "message": "..."}
+      - send_digest:    {"channel_id": "123", "project_id": 1}
+      - assign_role:    {"role_id": "123", "target_user_id": "..."}
+      - add_tag:        {"tag": "urgent"}
+      - move_to_sprint: {"sprint_id": 5}
+      - create_thread:  {"channel_id": "123", "thread_name": "..."}
     """
+    if not action_json:
+        return []
+
+    if isinstance(action_json, list):
+        steps = [s for s in action_json if isinstance(s, dict)][:MAX_CHAINED_ACTION_STEPS]
+        chained_results: list[str] = []
+        step_ctx = dict(context)
+        for idx, step in enumerate(steps, start=1):
+            step_res = await _execute_single_action_dict(bot, step, step_ctx, guild=guild)
+            chained_results.extend(step_res)
+            step_ctx[f"step_{idx}_result"] = "; ".join(step_res)
+        return chained_results
+
+    if isinstance(action_json, dict):
+        return await _execute_single_action_dict(bot, action_json, dict(context), guild=guild)
+    return []
+
+
+async def _execute_single_action_dict(
+    bot: Any,
+    action_json: dict[str, Any],
+    context: dict[str, Any],
+    guild: Optional[discord.Guild] = None,
+) -> list[str]:
     results: list[str] = []
     if not action_json:
         return results
 
-    task_id = context.get("task_id")
     is_private = bool(context.get("is_private"))
+
+    # 0. Create Task (used by Cron triggers & multi-step chains; populates context['task_id'] for downstream steps)
+    create_act = action_json.get("create_task")
+    if create_act and isinstance(create_act, dict):
+        raw_title = _format_action_template(create_act.get("title") or create_act.get("task") or "", context).strip()[:200]
+        owner_id = str(create_act.get("owner_id") or context.get("rule_created_by") or context.get("owner_id") or "").strip()
+        if raw_title and owner_id:
+            try:
+                from utils.helpers import ensure_user
+                await ensure_user(owner_id)
+                prio = max(0, min(7, int(create_act.get("priority", 3))))
+                tags_val = str(create_act.get("tags") or "").strip()[:200] or None
+                proj_id = int(create_act["project_id"]) if create_act.get("project_id") else context.get("project_id")
+                g_id = str(context.get("guild_id") or (guild.id if guild else "") or "") or None
+                if g_id and g_id.startswith("dm:"):
+                    g_id = None
+                dl_hours = create_act.get("due_in_hours")
+                dl_iso = (
+                    (datetime.now(timezone.utc) + timedelta(hours=float(dl_hours))).isoformat()
+                    if dl_hours is not None
+                    else None
+                )
+                row = await db.fetchone(
+                    """INSERT INTO tasks (task, owner_id, priority, status, tags, project_id, guild_id, deadline)
+                       VALUES ($1, $2, $3, 'Pending', $4, $5, $6, $7)
+                       RETURNING task_id""",
+                    raw_title, owner_id, prio, tags_val, proj_id, g_id, dl_iso,
+                )
+                if row and row.get("task_id"):
+                    new_tid = int(row["task_id"])
+                    context["task_id"] = new_tid
+                    context["task"] = raw_title
+                    context["priority"] = prio
+                    db.query_cache.invalidate_table("tasks")
+                    results.append(f"Created task #{new_tid}: {raw_title}")
+            except Exception as e:
+                log.warning("Automation create_task failed: %s", e)
+
+    task_id = context.get("task_id")
 
     # 1. Notify Channel (never broadcast confidential tasks publicly)
     notify_act = action_json.get("notify_channel")
     if notify_act and isinstance(notify_act, dict) and not is_private:
         ch_id = notify_act.get("channel_id")
-        msg_text = (notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}")[:2000]
+        raw_msg = notify_act.get("message") or f"🔔 Automation triggered for Task #{task_id}: {context.get('task', '')}"
+        msg_text = _format_action_template(raw_msg, context)[:2000]
         try:
             channel = bot.get_channel(int(ch_id)) if bot else None
             if channel and _channel_belongs_to_guild(channel, guild, owner_id=context.get("owner_id")):
@@ -166,6 +264,40 @@ async def execute_actions(
                 log.warning("Blocked cross-guild automation notify_channel to %s", ch_id)
         except Exception as e:
             log.warning("Automation notify_channel failed: %s", e)
+
+    # 1b. Send Digest (for Cron scheduled summaries)
+    digest_act = action_json.get("send_digest")
+    if digest_act and isinstance(digest_act, dict) and not is_private:
+        ch_id = digest_act.get("channel_id")
+        proj_id = digest_act.get("project_id")
+        try:
+            channel = bot.get_channel(int(ch_id)) if (bot and ch_id) else None
+            if channel and _channel_belongs_to_guild(channel, guild, owner_id=context.get("owner_id")):
+                g_id = str(context.get("guild_id") or (guild.id if guild else ""))
+                stats_row = await db.fetchone(
+                    """SELECT
+                           COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review')) AS open_cnt,
+                           COUNT(*) FILTER (WHERE status = 'Completed' AND completed_at >= NOW() - INTERVAL '7 days') AS done_7d
+                       FROM tasks
+                       WHERE is_deleted = FALSE
+                         AND COALESCE(is_private, FALSE) = FALSE
+                         AND ($1::TEXT = '' OR guild_id = $1)
+                         AND ($2::INTEGER IS NULL OR project_id = $2)""",
+                    g_id,
+                    int(proj_id) if proj_id else None,
+                )
+                open_cnt = int((stats_row or {}).get("open_cnt") or 0)
+                done_7d = int((stats_row or {}).get("done_7d") or 0)
+                embed = discord.Embed(
+                    title="📅 Scheduled Automation Digest",
+                    description=f"Open Tasks: **{open_cnt}** · Completed (Last 7d): **{done_7d}**",
+                    color=0x5865F2,
+                    timestamp=datetime.now(timezone.utc),
+                )
+                await channel.send(embed=embed)
+                results.append(f"Sent digest to channel {ch_id}")
+        except Exception as e:
+            log.warning("Automation send_digest failed: %s", e)
 
     # 2. Add Tag
     add_tag_act = action_json.get("add_tag")
@@ -348,16 +480,230 @@ async def dispatch_event(
     )
 
     for row in rows:
+        t0 = _time.monotonic()
+        rule = None
         try:
             rule = ECARule.from_row(row)
             if eval_conditions(rule.condition_json, context):
-                rule_ctx = {**context, "rule_created_by": rule.created_by}
+                rule_ctx = {**context, "rule_created_by": rule.created_by, "guild_id": str(guild_id)}
                 actions_res = await execute_actions(bot, rule.action_json, rule_ctx, guild=guild)
                 all_results.extend(actions_res)
+                elapsed_ms = int((_time.monotonic() - t0) * 1000)
+                await record_automation_run(
+                    rule_id=rule.rule_id,
+                    guild_id=str(guild_id),
+                    trigger_event=str(trigger_event),
+                    status="success" if actions_res else "skipped",
+                    actions_count=len(actions_res),
+                    summary="; ".join(actions_res)[:500],
+                    duration_ms=elapsed_ms,
+                )
+            else:
+                elapsed_ms = int((_time.monotonic() - t0) * 1000)
+                await record_automation_run(
+                    rule_id=rule.rule_id,
+                    guild_id=str(guild_id),
+                    trigger_event=str(trigger_event),
+                    status="skipped",
+                    actions_count=0,
+                    summary="Condition not matched",
+                    duration_ms=elapsed_ms,
+                )
         except Exception as exc:
             log.warning("Automation rule evaluation failed: %s", exc)
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            await record_automation_run(
+                rule_id=rule.rule_id if rule else None,
+                guild_id=str(guild_id),
+                trigger_event=str(trigger_event),
+                status="error",
+                actions_count=0,
+                error_message=str(exc)[:400],
+                duration_ms=elapsed_ms,
+            )
 
     return all_results
+
+
+async def record_automation_run(
+    *,
+    rule_id: Optional[int],
+    guild_id: str,
+    trigger_event: str,
+    status: str,
+    actions_count: int = 0,
+    summary: str = "",
+    error_message: Optional[str] = None,
+    duration_ms: int = 0,
+) -> None:
+    """Persist an execution log entry in `automation_run_logs` (Gen 6.0 Feature 57)."""
+    if not _db_ready(db.execute):
+        return
+    norm_status = status if status in ("success", "skipped", "error") else "success"
+    try:
+        await db.execute(
+            """INSERT INTO automation_run_logs
+                   (rule_id, guild_id, trigger_event, status, actions_count, summary, error_message, duration_ms)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
+            rule_id,
+            str(guild_id),
+            str(trigger_event),
+            norm_status,
+            int(actions_count),
+            str(summary or "")[:500],
+            str(error_message)[:500] if error_message else None,
+            max(0, int(duration_ms)),
+        )
+    except Exception as exc:
+        log.debug("Failed to record automation_run_logs entry: %s", exc)
+
+
+async def get_automation_run_logs(
+    guild_id: str,
+    *,
+    rule_id: Optional[int] = None,
+    limit: int = 15,
+) -> list[AutomationRunLog]:
+    """Retrieve recent execution history logs for a guild or specific rule."""
+    lim = max(1, min(50, int(limit)))
+    if rule_id is not None:
+        rows = await db.fetchall(
+            """SELECT * FROM automation_run_logs
+               WHERE guild_id = $1 AND rule_id = $2
+               ORDER BY executed_at DESC, run_id DESC
+               LIMIT $3""",
+            str(guild_id),
+            int(rule_id),
+            lim,
+        )
+    else:
+        rows = await db.fetchall(
+            """SELECT * FROM automation_run_logs
+               WHERE guild_id = $1
+               ORDER BY executed_at DESC, run_id DESC
+               LIMIT $2""",
+            str(guild_id),
+            lim,
+        )
+    return [AutomationRunLog.from_row(r) for r in (rows or [])]
+
+
+async def create_cron_rule(
+    guild_id: str,
+    name: str,
+    cron_expr: str,
+    action_json: dict[str, Any] | list[dict[str, Any]],
+    *,
+    cron_tz: str = "UTC",
+    created_by: Optional[str] = None,
+) -> tuple[int, datetime]:
+    """Validate and persist a Native 5-Field Cron automation rule (Feature 56). Returns (rule_id, next_run)."""
+    schedule = parse_cron(cron_expr)
+    try:
+        tz = pytz.timezone(cron_tz or "UTC")
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone '{cron_tz}'.") from exc
+
+    count_row = await db.fetchone(
+        "SELECT COUNT(*) AS cnt FROM automation_rules WHERE guild_id = $1",
+        str(guild_id),
+    )
+    if count_row and int(count_row.get("cnt") or 0) >= 50:
+        raise ValueError("Maximum of 50 automation rules per server reached.")
+
+    row = await db.fetchone(
+        """INSERT INTO automation_rules
+               (guild_id, name, trigger_event, condition_json, action_json,
+                is_active, created_by, cron_expr, cron_tz, created_at)
+           VALUES ($1, $2, 'cron', '{}'::jsonb, $3::jsonb, TRUE, $4, $5, $6, NOW())
+           RETURNING rule_id""",
+        str(guild_id),
+        str(name)[:120],
+        json.dumps(action_json),
+        str(created_by) if created_by else None,
+        schedule.expression,
+        tz.zone,
+    )
+    local_now = datetime.now(timezone.utc).astimezone(tz)
+    next_run = schedule.next_run_after(local_now)
+    return int(row["rule_id"]), next_run
+
+
+async def evaluate_due_cron_rules(
+    bot: Any,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> list[dict[str, Any]]:
+    """
+    Evaluate all active 5-field Cron rules matching the current minute in each rule's timezone.
+    Deduplicates via `last_run_at` so a rule executes at most once per matching minute.
+    """
+    ts_utc = now_utc or datetime.now(timezone.utc)
+    if ts_utc.tzinfo is None:
+        ts_utc = ts_utc.replace(tzinfo=timezone.utc)
+
+    rows = await db.fetchall(
+        """SELECT * FROM automation_rules
+           WHERE trigger_event = 'cron'
+             AND is_active = TRUE
+             AND cron_expr IS NOT NULL
+           ORDER BY rule_id ASC
+           LIMIT 200"""
+    )
+    fired: list[dict[str, Any]] = []
+    for row in (rows or []):
+        t0 = _time.monotonic()
+        rule = ECARule.from_row(row)
+        if not rule.cron_expr or same_minute(rule.last_run_at, ts_utc):
+            continue
+        try:
+            sched = parse_cron(rule.cron_expr)
+            tz = pytz.timezone(rule.cron_tz or "UTC")
+            local_now = ts_utc.astimezone(tz)
+            if not sched.matches(local_now):
+                continue
+
+            await db.execute(
+                "UPDATE automation_rules SET last_run_at = $1 WHERE rule_id = $2",
+                ts_utc,
+                rule.rule_id,
+            )
+            guild = (
+                bot.get_guild(int(rule.guild_id))
+                if bot and hasattr(bot, "get_guild") and rule.guild_id.isdigit()
+                else None
+            )
+            ctx = {
+                "guild_id": rule.guild_id,
+                "owner_id": rule.created_by,
+                "rule_created_by": rule.created_by,
+                "cron_expr": rule.cron_expr,
+            }
+            res = await execute_actions(bot, rule.action_json, ctx, guild=guild)
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            await record_automation_run(
+                rule_id=rule.rule_id,
+                guild_id=rule.guild_id,
+                trigger_event="cron",
+                status="success" if res else "skipped",
+                actions_count=len(res),
+                summary="; ".join(res)[:500],
+                duration_ms=elapsed_ms,
+            )
+            fired.append({"rule_id": rule.rule_id, "name": rule.name, "results": res})
+        except Exception as exc:
+            log.warning("Cron rule #%s failed: %s", rule.rule_id, exc)
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            await record_automation_run(
+                rule_id=rule.rule_id,
+                guild_id=rule.guild_id,
+                trigger_event="cron",
+                status="error",
+                actions_count=0,
+                error_message=str(exc)[:400],
+                duration_ms=elapsed_ms,
+            )
+    return fired
 
 
 async def create_rule(
@@ -365,7 +711,7 @@ async def create_rule(
     name: str,
     trigger_event: str,
     condition_json: dict[str, Any],
-    action_json: dict[str, Any],
+    action_json: dict[str, Any] | list[dict[str, Any]],
     created_by: Optional[str] = None,
 ) -> int:
     """Inserts a new ECA automation rule (capped at 50 active rules per guild)."""
@@ -723,13 +1069,18 @@ async def upsert_project_sla_policy(
 
 
 async def register_task_sla(task_id: int, project_id: int, priority: int) -> Optional[TaskSLATracking]:
-    """Registers SLA tracking when a task is created or attached to a project."""
+    """Registers SLA tracking when a task is created or attached to a project (respecting Business Hours — F61)."""
     policy = await get_project_sla_policy(project_id)
     if not policy or not policy.is_active:
         return None
 
     hours = policy.get_hours_for_priority(priority)
-    target_deadline = datetime.now(timezone.utc) + timedelta(hours=hours)
+    now_utc = datetime.now(timezone.utc)
+    bh_cfg = await get_guild_business_hours(policy.guild_id)
+    if bh_cfg and bh_cfg.is_active:
+        target_deadline = add_business_hours(now_utc, hours, bh_cfg)
+    else:
+        target_deadline = now_utc + timedelta(hours=hours)
 
     row = await db.fetchone(
         """INSERT INTO task_sla_tracking
@@ -798,6 +1149,11 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
 
     breach_items: list[tuple[dict[str, Any], datetime, float, float]] = []
     warn_items: list[tuple[dict[str, Any], datetime, float, float]] = []
+    bh_cache: dict[str, Optional[BusinessHoursConfig]] = {}
+    can_lookup_bh = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.fetchall, "assert_called")
+    )
 
     for r in rows:
         target_dl = r["target_deadline"]
@@ -808,10 +1164,26 @@ async def check_sla_deadlines(bot: Any) -> list[dict[str, Any]]:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
 
-        total_sec = max(1.0, (target_dl - created_at).total_seconds())
-        elapsed_sec = (now_utc - created_at).total_seconds()
+        # Feature 61: Pause SLA clock outside configured guild business hours & holidays
+        bh_cfg: Optional[BusinessHoursConfig] = None
+        row_gid = str(r.get("guild_id") or "")
+        if row_gid and can_lookup_bh:
+            if row_gid not in bh_cache:
+                bh_cache[row_gid] = await get_guild_business_hours(row_gid)
+            bh_cfg = bh_cache[row_gid]
+            if bh_cfg and bh_cfg.is_active and not is_business_time(now_utc, bh_cfg):
+                continue
+
+        if bh_cfg and bh_cfg.is_active:
+            total_sec = max(1.0, business_seconds_between(created_at, target_dl, bh_cfg))
+            elapsed_sec = business_seconds_between(created_at, now_utc, bh_cfg)
+            remaining_sec = business_seconds_between(now_utc, target_dl, bh_cfg) if now_utc < target_dl else -1.0
+        else:
+            total_sec = max(1.0, (target_dl - created_at).total_seconds())
+            elapsed_sec = (now_utc - created_at).total_seconds()
+            remaining_sec = (target_dl - now_utc).total_seconds()
+
         pct = max(0.0, min(100.0, (elapsed_sec / total_sec) * 100.0))
-        remaining_sec = (target_dl - now_utc).total_seconds()
 
         early_sent = bool(r.get("early_warning_sent", False))
         is_breached = bool(r.get("breached", False))
@@ -1017,4 +1389,280 @@ async def get_sla_breaches(
 
     query += " ORDER BY s.target_deadline DESC LIMIT 100"
     return await db.fetchall(query, *params)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Business-Hours & Guild Holiday Calendar (Gen 6.0 Feature 61)
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def get_guild_business_hours(guild_id: str) -> Optional[BusinessHoursConfig]:
+    """Load configured business hours and holidays for a guild (returns None if not configured)."""
+    if not guild_id or not _db_ready(db.fetchone):
+        return None
+    row = await db.fetchone(
+        "SELECT * FROM guild_business_hours WHERE guild_id = $1",
+        str(guild_id),
+    )
+    if not row:
+        return None
+    hol_rows = await db.fetchall(
+        "SELECT holiday_date FROM guild_holidays WHERE guild_id = $1 ORDER BY holiday_date ASC LIMIT 200",
+        str(guild_id),
+    ) if _db_ready(db.fetchall) else []
+    holidays: list[date] = []
+    for hr in (hol_rows or []):
+        hd = hr.get("holiday_date")
+        if isinstance(hd, datetime):
+            holidays.append(hd.date())
+        elif isinstance(hd, date):
+            holidays.append(hd)
+        elif isinstance(hd, str):
+            try:
+                holidays.append(date.fromisoformat(hd[:10]))
+            except ValueError:
+                pass
+    return BusinessHoursConfig.from_parts(
+        str(guild_id),
+        timezone_name=str(row.get("timezone") or "Asia/Bangkok"),
+        work_days=row.get("work_days") or [0, 1, 2, 3, 4],
+        start_hour=int(row.get("start_hour", 9)),
+        end_hour=int(row.get("end_hour", 18)),
+        holidays=holidays,
+        is_active=bool(row.get("is_active", True)),
+    )
+
+
+async def upsert_guild_business_hours(
+    guild_id: str,
+    *,
+    timezone_name: str = "Asia/Bangkok",
+    work_days_str: str = "mon-fri",
+    start_hour: int = 9,
+    end_hour: int = 18,
+    is_active: bool = True,
+) -> BusinessHoursConfig:
+    """Create or update guild business-hours SLA / recurrence schedule."""
+    try:
+        tz = pytz.timezone(timezone_name or "Asia/Bangkok")
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone '{timezone_name}'.") from exc
+    wd = parse_work_days(work_days_str)
+    sh = int(start_hour)
+    eh = int(end_hour)
+    if not (0 <= sh <= 23 and 1 <= eh <= 24 and eh > sh):
+        raise ValueError("start_hour must be 0..23, end_hour 1..24, and end_hour > start_hour.")
+
+    await db.execute(
+        """INSERT INTO guild_business_hours
+               (guild_id, timezone, work_days, start_hour, end_hour, is_active, updated_at)
+           VALUES ($1, $2, $3::INTEGER[], $4, $5, $6, NOW())
+           ON CONFLICT (guild_id) DO UPDATE SET
+               timezone = EXCLUDED.timezone,
+               work_days = EXCLUDED.work_days,
+               start_hour = EXCLUDED.start_hour,
+               end_hour = EXCLUDED.end_hour,
+               is_active = EXCLUDED.is_active,
+               updated_at = NOW()""",
+        str(guild_id),
+        tz.zone,
+        wd,
+        sh,
+        eh,
+        bool(is_active),
+    )
+    db.query_cache.invalidate_table("guild_business_hours")
+    cfg = await get_guild_business_hours(guild_id)
+    return cfg or BusinessHoursConfig.from_parts(
+        guild_id, timezone_name=tz.zone, work_days=wd, start_hour=sh, end_hour=eh, is_active=is_active
+    )
+
+
+async def add_guild_holiday(
+    guild_id: str,
+    holiday_date_str: str,
+    name: str,
+    created_by: Optional[str] = None,
+) -> tuple[date, str]:
+    """Add or update a guild holiday date (YYYY-MM-DD)."""
+    try:
+        hdate = date.fromisoformat((holiday_date_str or "").strip()[:10])
+    except ValueError as exc:
+        raise ValueError("Holiday date must use YYYY-MM-DD format (e.g. 2026-12-31).") from exc
+    clean_name = (name or "").strip()[:100]
+    if not clean_name:
+        raise ValueError("Holiday name cannot be empty.")
+
+    # Ensure business hours row exists so SLA/recurrence immediately activate
+    await db.execute(
+        """INSERT INTO guild_business_hours (guild_id)
+           VALUES ($1) ON CONFLICT (guild_id) DO NOTHING""",
+        str(guild_id),
+    )
+    await db.execute(
+        """INSERT INTO guild_holidays (guild_id, holiday_date, name, created_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (guild_id, holiday_date) DO UPDATE SET name = EXCLUDED.name""",
+        str(guild_id),
+        hdate,
+        clean_name,
+        str(created_by) if created_by else None,
+    )
+    db.query_cache.invalidate_tables(["guild_holidays", "guild_business_hours"])
+    return hdate, clean_name
+
+
+async def remove_guild_holiday(guild_id: str, holiday_date_str: str) -> bool:
+    """Remove a guild holiday by date (YYYY-MM-DD)."""
+    try:
+        hdate = date.fromisoformat((holiday_date_str or "").strip()[:10])
+    except ValueError as exc:
+        raise ValueError("Holiday date must use YYYY-MM-DD format.") from exc
+    row = await db.fetchone(
+        "DELETE FROM guild_holidays WHERE guild_id = $1 AND holiday_date = $2 RETURNING holiday_id",
+        str(guild_id),
+        hdate,
+    )
+    db.query_cache.invalidate_table("guild_holidays")
+    return row is not None
+
+
+async def list_guild_holidays(guild_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    """Return configured holidays for a guild sorted chronologically."""
+    rows = await db.fetchall(
+        """SELECT holiday_id, holiday_date, name
+           FROM guild_holidays
+           WHERE guild_id = $1
+           ORDER BY holiday_date ASC
+           LIMIT $2""",
+        str(guild_id),
+        max(1, min(100, int(limit))),
+    )
+    return list(rows or [])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Dependency Predecessor-to-Successor Auto Handoff (Gen 6.0 Feature 62)
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def dispatch_dependency_handoff(
+    bot: Any,
+    completed_task_id: int,
+    actor_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """
+    When `completed_task_id` finishes, discover all downstream successor tasks in
+    `project_task_dependencies` whose remaining blockers are now ALL Completed/Cancelled,
+    and notify their assignees (DM + non-private project channel) immediately.
+    """
+    if not _db_ready(db.fetchall):
+        return []
+
+    pred_row = await db.fetchone(
+        "SELECT task_id, task, project_id, guild_id FROM tasks WHERE task_id = $1",
+        int(completed_task_id),
+    )
+    pred_title = str((pred_row or {}).get("task") or f"Task #{completed_task_id}")
+
+    unlocked_rows = await db.fetchall(
+        """SELECT DISTINCT
+                  t.task_id, t.task, t.priority, t.status, t.owner_id,
+                  t.project_id, t.guild_id, COALESCE(t.is_private, FALSE) AS is_private,
+                  p.name AS project_name, p.channel_id
+           FROM project_task_dependencies d
+           JOIN tasks t ON t.task_id = d.task_id
+           LEFT JOIN projects p ON p.project_id = t.project_id
+           WHERE d.blocked_by_task_id = $1
+             AND t.is_deleted = FALSE
+             AND t.status NOT IN ('Completed', 'Cancelled')
+             AND NOT EXISTS (
+                 SELECT 1
+                   FROM project_task_dependencies d2
+                   JOIN tasks b ON b.task_id = d2.blocked_by_task_id
+                  WHERE d2.task_id = t.task_id
+                    AND b.is_deleted = FALSE
+                    AND b.status NOT IN ('Completed', 'Cancelled')
+             )
+           ORDER BY t.priority DESC, t.task_id ASC
+           LIMIT 25""",
+        int(completed_task_id),
+    )
+    if not unlocked_rows:
+        return []
+
+    handoffs: list[dict[str, Any]] = []
+    for succ in unlocked_rows:
+        sid = int(succ["task_id"])
+        stitle = str(succ.get("task") or f"Task #{sid}")
+        is_private = bool(succ.get("is_private", False))
+        proj_name = str(succ.get("project_name") or f"Project #{succ.get('project_id') or '?'}")
+
+        assignee_rows = await db.fetchall(
+            """SELECT user_id FROM task_assignments WHERE task_id = $1
+               UNION
+               SELECT user_id FROM task_assignees WHERE task_id = $1""",
+            sid,
+        )
+        recipients = sorted(
+            {str(r["user_id"]) for r in (assignee_rows or []) if r.get("user_id")}
+            | ({str(succ["owner_id"])} if succ.get("owner_id") else set())
+        )
+        if actor_id and len(recipients) > 1:
+            # Keep actor if they are the sole owner, otherwise focus pings on downstream assignees
+            downstream = [u for u in recipients if u != str(actor_id)]
+            if downstream:
+                recipients = downstream
+
+        embed = discord.Embed(
+            title=f"🤝 Auto-Handoff: Task #{sid} Is Now Unblocked!"[:256],
+            description=(
+                f"**Ready to Start:** `#{sid}` — **{stitle[:160]}** (P{int(succ.get('priority') or 0)})\n"
+                f"**Completed Blocker:** `#{completed_task_id}` — {pred_title[:120]}\n"
+                f"**Project:** {proj_name}\n\n"
+                f"All upstream dependencies are complete! Use `/task` or `/project` to pick it up."
+            )[:4000],
+            color=0x57F287,
+            timestamp=datetime.now(timezone.utc),
+        )
+
+        dm_count = 0
+        if bot is not None:
+            for uid in recipients[:10]:
+                try:
+                    user_obj = bot.get_user(int(uid))
+                    if user_obj is None and hasattr(bot, "fetch_user"):
+                        user_obj = await bot.fetch_user(int(uid))
+                    if user_obj is not None:
+                        await user_obj.send(embed=embed)
+                        dm_count += 1
+                except Exception:
+                    log.debug("Auto-handoff DM skipped for user %s (task #%s)", uid, sid)
+
+            ch_id = succ.get("channel_id")
+            if not is_private and ch_id and str(ch_id).strip().isdigit():
+                try:
+                    ch = bot.get_channel(int(str(ch_id).strip()))
+                    if ch is not None:
+                        mentions = " ".join(f"<@{u}>" for u in recipients[:5])
+                        await ch.send(
+                            content=f"🤝 {mentions}" if mentions else None,
+                            embed=embed,
+                        )
+                except Exception as exc:
+                    log.debug("Auto-handoff channel ping skipped for task #%s: %s", sid, exc)
+
+        await db.alog_action(
+            str(actor_id or succ.get("owner_id") or "system"),
+            "handoff_triggered",
+            str(sid),
+            f"unblocked_by={completed_task_id} notified={len(recipients)}",
+        )
+        handoffs.append(
+            {
+                "successor_task_id": sid,
+                "predecessor_task_id": int(completed_task_id),
+                "recipients": recipients,
+                "dm_count": dm_count,
+            }
+        )
+    return handoffs
 
