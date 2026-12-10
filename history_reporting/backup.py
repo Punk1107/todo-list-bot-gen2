@@ -451,3 +451,275 @@ async def build_backup_bundle(
         warnings=warnings,
     )
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 64: Full .zip Backup Bundle Dry-Run & Idempotent Restore
+# ─────────────────────────────────────────────────────────────────────────────
+
+MAX_RESTORE_ZIP_BYTES = 25 * 1024 * 1024
+MAX_RESTORE_JSON_BYTES = 64 * 1024 * 1024
+
+
+class BundleRestoreError(ValueError):
+    """Raised when an uploaded backup .zip bundle is corrupt, oversized, or invalid."""
+
+
+@dataclass
+class BundleRestoreReport:
+    """Dry-run preview or live execution report for `/admin restore-bundle`."""
+    dry_run: bool
+    scope: str
+    tasks_new: int = 0
+    tasks_duplicate: int = 0
+    checklists_new: int = 0
+    docs_new: int = 0
+    docs_duplicate: int = 0
+    categories_new: int = 0
+    categories_duplicate: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+def parse_backup_bundle_zip(raw_bytes: bytes) -> dict[str, Any]:
+    """Safely validate & parse `tasks.json` from a `/export format:backup` `.zip` archive."""
+    if len(raw_bytes) > MAX_RESTORE_ZIP_BYTES:
+        raise BundleRestoreError("Backup archive exceeds the 25 MB upload limit.")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r")
+    except zipfile.BadZipFile as exc:
+        raise BundleRestoreError("Invalid or corrupted .zip archive.") from exc
+
+    with zf:
+        # Guard against zip-slip path traversal
+        for info in zf.infolist():
+            norm = info.filename.replace("\\", "/")
+            if norm.startswith("/") or ".." in norm.split("/"):
+                raise BundleRestoreError(f"Unsafe archive member path '{info.filename}'.")
+
+        if "tasks.json" not in zf.namelist():
+            raise BundleRestoreError("Backup bundle is missing required 'tasks.json' manifest.")
+
+        t_info = zf.getinfo("tasks.json")
+        if t_info.file_size > MAX_RESTORE_JSON_BYTES:
+            raise BundleRestoreError("Backup 'tasks.json' exceeds the 64 MB uncompressed limit.")
+
+        try:
+            raw_json = zf.read("tasks.json")
+            if len(raw_json) > MAX_RESTORE_JSON_BYTES:
+                raise BundleRestoreError("Backup 'tasks.json' exceeds the 64 MB uncompressed limit.")
+            data = json.loads(raw_json.decode("utf-8-sig"))
+        except BundleRestoreError:
+            raise
+        except Exception as exc:
+            raise BundleRestoreError(f"Could not parse 'tasks.json': {exc}") from exc
+
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        raise BundleRestoreError("Invalid backup schema: expected JSON object with 'tasks' array.")
+    return data
+
+
+def _task_signature(title: str, deadline: Any) -> tuple[str, str]:
+    return (str(title or "").strip().lower(), str(deadline or "").strip()[:19])
+
+
+async def restore_backup_bundle(
+    bundle_data: dict[str, Any],
+    actor_id: str,
+    *,
+    guild_id: Optional[str] = None,
+    dry_run: bool = True,
+) -> BundleRestoreReport:
+    """
+    Preview (`dry_run=True`) or execute (`dry_run=False`) an idempotent restore of a
+    `/export format:backup` `.zip` payload using Safe Remapping & `ON CONFLICT DO NOTHING`.
+    """
+    from core.security import validator
+    from knowledge_base.models import slugify_title
+    from utils.helpers import ensure_user
+
+    uid = str(actor_id)
+    raw_scope = str(bundle_data.get("scope") or "me")
+    eff_scope = "server" if (raw_scope == "server" and guild_id) else "me"
+    eff_gid = str(guild_id) if (eff_scope == "server" and guild_id) else None
+
+    tasks_in = [t for t in list(bundle_data.get("tasks") or [])[:5000] if isinstance(t, dict)]
+    cats_in = [c for c in list(bundle_data.get("categories") or [])[:500] if isinstance(c, dict)]
+    docs_in = [d for d in list(bundle_data.get("wiki_docs") or [])[:500] if isinstance(d, dict)]
+
+    # 1. Load existing signatures to distinguish New vs Duplicate safely
+    if eff_scope == "server" and eff_gid:
+        existing_task_rows = await db.afetchall(
+            "SELECT task, deadline FROM tasks WHERE guild_id = $1 AND is_deleted = FALSE LIMIT 10000",
+            (eff_gid,),
+        )
+    else:
+        existing_task_rows = await db.afetchall(
+            "SELECT task, deadline FROM tasks WHERE owner_id = $1 AND is_deleted = FALSE LIMIT 10000",
+            (uid,),
+        )
+    existing_task_sigs = {
+        _task_signature(r.get("task") or "", r.get("deadline")) for r in (existing_task_rows or [])
+    }
+
+    existing_cat_rows = await db.afetchall(
+        "SELECT category_id, LOWER(name) AS lname FROM categories WHERE owner_id IN ($1, 'system')",
+        (uid,),
+    )
+    existing_cat_map = {str(r["lname"]): int(r["category_id"]) for r in (existing_cat_rows or [])}
+
+    existing_doc_slugs: set[str] = set()
+    if guild_id:
+        doc_rows = await db.afetchall(
+            "SELECT LOWER(slug) AS lslug FROM project_documents WHERE guild_id = $1 AND slug IS NOT NULL",
+            (str(guild_id),),
+        )
+        existing_doc_slugs = {str(r["lslug"]) for r in (doc_rows or []) if r.get("lslug")}
+
+    report = BundleRestoreReport(dry_run=dry_run, scope=eff_scope)
+
+    # 2. Categories (skip 'system' built-ins, remap old category_id -> new category_id)
+    cat_remap: dict[int, int] = {}
+    if not dry_run:
+        await ensure_user(uid)
+
+    for c in cats_in:
+        cname = validator.sanitize(str(c.get("name") or ""), 80)
+        if not cname:
+            continue
+        lname = cname.lower()
+        old_cid = c.get("category_id")
+        if lname in existing_cat_map:
+            report.categories_duplicate += 1
+            if old_cid is not None:
+                cat_remap[int(old_cid)] = existing_cat_map[lname]
+            continue
+
+        report.categories_new += 1
+        if not dry_run:
+            row = await db.afetchone(
+                """INSERT INTO categories (name, color, emoji, owner_id)
+                   VALUES ($1, $2, $3, $4)
+                   ON CONFLICT DO NOTHING
+                   RETURNING category_id""",
+                (
+                    cname,
+                    str(c.get("color") or "#5865F2")[:16],
+                    str(c.get("emoji") or "📁")[:16],
+                    uid,
+                ),
+            )
+            if row and row.get("category_id"):
+                new_cid = int(row["category_id"])
+                existing_cat_map[lname] = new_cid
+                if old_cid is not None:
+                    cat_remap[int(old_cid)] = new_cid
+
+    # 3. Tasks + Checklists
+    valid_statuses = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
+    for t_item in tasks_in:
+        title = validator.sanitize(str(t_item.get("task") or ""), 200)
+        if not title:
+            continue
+        dl = t_item.get("deadline")
+        sig = _task_signature(title, dl)
+        if sig in existing_task_sigs:
+            report.tasks_duplicate += 1
+            continue
+        existing_task_sigs.add(sig)
+        report.tasks_new += 1
+
+        checklists = [ck for ck in list(t_item.get("checklists") or [])[:50] if isinstance(ck, dict)]
+        report.checklists_new += len(checklists)
+
+        if not dry_run:
+            st = str(t_item.get("status") or "Pending")
+            if st not in valid_statuses:
+                st = "Pending"
+            prio = max(0, min(7, int(t_item.get("priority") or 0)))
+            tags = validator.sanitize(str(t_item.get("tags") or ""), 200) or None
+            desc = validator.sanitize(str(t_item.get("description") or ""), 2000) or None
+            rec = str(t_item.get("recurring") or "").strip().lower() or None
+            if rec not in ("daily", "weekly", "monthly"):
+                rec = None
+            old_cat = t_item.get("category_id")
+            mapped_cat = cat_remap.get(int(old_cat)) if old_cat is not None else None
+            cf = t_item.get("custom_fields")
+            cf_json = json.dumps(cf) if isinstance(cf, dict) else "{}"
+
+            ins_row = await db.afetchone(
+                """INSERT INTO tasks
+                       (task, deadline, priority, status, recurring, tags, description,
+                        is_pinned, owner_id, guild_id, category_id, custom_fields, completed_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb,
+                           CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END)
+                   RETURNING task_id""",
+                (
+                    title,
+                    str(dl) if dl else None,
+                    prio,
+                    st,
+                    rec,
+                    tags,
+                    desc,
+                    1 if t_item.get("is_pinned") else 0,
+                    uid,
+                    eff_gid,
+                    mapped_cat,
+                    cf_json,
+                ),
+            )
+            if ins_row and ins_row.get("task_id") and checklists:
+                new_tid = int(ins_row["task_id"])
+                ck_params = []
+                for pos, ck in enumerate(checklists, start=1):
+                    ck_title = validator.sanitize(str(ck.get("title") or ck.get("item_text") or ""), 200)
+                    if ck_title:
+                        ck_params.append((new_tid, ck_title, bool(ck.get("is_done", False)), pos))
+                if ck_params:
+                    await db.aexecutemany(
+                        """INSERT INTO task_checklists (task_id, title, is_done, position)
+                           VALUES ($1, $2, $3, $4)""",
+                        ck_params,
+                    )
+
+    # 4. Wiki Documents (guild-scoped; safe skip on duplicate slug)
+    valid_dtypes = {"requirement", "design", "sop", "onboarding", "general"}
+    if guild_id:
+        for d in docs_in:
+            d_title = validator.sanitize(str(d.get("title") or ""), 150)
+            d_body = validator.sanitize(str(d.get("content_markdown") or ""), 12000)
+            if not d_title or not d_body:
+                continue
+            slug = slugify_title(str(d.get("slug") or d_title))
+            if slug.lower() in existing_doc_slugs:
+                report.docs_duplicate += 1
+                continue
+            existing_doc_slugs.add(slug.lower())
+            report.docs_new += 1
+
+            if not dry_run:
+                dtype = str(d.get("doc_type") or "general").lower()
+                if dtype not in valid_dtypes:
+                    dtype = "general"
+                await db.aexecute(
+                    """INSERT INTO project_documents
+                           (guild_id, project_id, task_id, title, slug, doc_type, content_markdown, author_id)
+                       VALUES ($1, NULL, NULL, $2, $3, $4, $5, $6)
+                       ON CONFLICT DO NOTHING""",
+                    (str(guild_id), d_title, slug, dtype, d_body, uid),
+                )
+    elif docs_in:
+        report.warnings.append(f"Skipped {len(docs_in)} guild wiki docs (run inside a server to restore wiki docs).")
+
+    if not dry_run:
+        db.query_cache.invalidate_tables(["tasks", "task_checklists", "categories", "project_documents"])
+        db.invalidate_stats(uid)
+        await db.alog_action(
+            uid,
+            "bundle_restored",
+            eff_gid or uid,
+            f"tasks={report.tasks_new} checklists={report.checklists_new} docs={report.docs_new}",
+        )
+
+    return report
+
+

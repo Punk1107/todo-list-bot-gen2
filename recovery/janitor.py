@@ -10,12 +10,11 @@ Maintains long-term database health via three scheduled & on-demand operations:
 """
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from core.database import db
 from recovery import service as recovery_service
@@ -456,3 +455,198 @@ async def run_janitor_cycle(
         compacted_audit_logs=compacted,
         dry_run=False,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 65: Archive Time-Travel Search & One-Click Unarchive
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def search_archived_tasks(
+    user_id: str,
+    *,
+    guild_id: Optional[str] = None,
+    query: Optional[str] = None,
+    tag: Optional[str] = None,
+    limit: int = 20,
+    is_guild_admin: bool = False,
+) -> list[dict[str, Any]]:
+    """
+    Search long-term archived tasks in `tasks_archive` (including JSONB `archived_metadata`
+    and `custom_fields`) while strictly enforcing ownership & private-task boundaries.
+    """
+    uid = str(user_id)
+    where = []
+    params: list[Any] = []
+    idx = 1
+
+    if guild_id:
+        if is_guild_admin:
+            where.append(
+                f"(a.owner_id = ${idx} OR (a.guild_id = ${idx + 1} AND COALESCE(a.is_private, FALSE) = FALSE))"
+            )
+            params.extend([uid, str(guild_id)])
+            idx += 2
+        else:
+            where.append(
+                f"(a.owner_id = ${idx} OR ("
+                f"a.guild_id = ${idx + 1} AND a.project_id IS NOT NULL AND COALESCE(a.is_private, FALSE) = FALSE "
+                f"AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = a.project_id AND pm.user_id = ${idx})"
+                f"))"
+            )
+            params.extend([uid, str(guild_id)])
+            idx += 2
+    else:
+        where.append(f"a.owner_id = ${idx}")
+        params.append(uid)
+        idx += 1
+
+    q_clean = (query or "").strip()
+    if q_clean:
+        where.append(
+            f"(a.task ILIKE ${idx} OR COALESCE(a.description, '') ILIKE ${idx} "
+            f"OR COALESCE(a.tags, '') ILIKE ${idx} "
+            f"OR COALESCE(a.archived_metadata::text, '') ILIKE ${idx})"
+        )
+        params.append(f"%{q_clean}%")
+        idx += 1
+
+    t_clean = (tag or "").strip().lstrip("#")
+    if t_clean:
+        where.append(f"COALESCE(a.tags, '') ILIKE ${idx}")
+        params.append(f"%{t_clean}%")
+        idx += 1
+
+    params.append(max(1, min(50, int(limit))))
+    rows = await db.afetchall(
+        f"""SELECT a.task_id, a.task, a.status, a.priority, a.owner_id, a.project_id,
+                   a.guild_id, a.tags, a.description, a.deadline, a.custom_fields,
+                   a.archived_at, a.archived_metadata
+            FROM tasks_archive a
+            WHERE {' AND '.join(where)}
+            ORDER BY a.archived_at DESC, a.task_id DESC
+            LIMIT ${idx}""",
+        tuple(params),
+    )
+    results: list[dict[str, Any]] = []
+    for r in (rows or []):
+        item = dict(r)
+        meta = item.get("archived_metadata")
+        if isinstance(meta, str):
+            try:
+                item["archived_metadata"] = json.loads(meta)
+            except Exception:
+                item["archived_metadata"] = {}
+        elif meta is None:
+            item["archived_metadata"] = {}
+        cf = item.get("custom_fields")
+        if isinstance(cf, str):
+            try:
+                item["custom_fields"] = json.loads(cf)
+            except Exception:
+                item["custom_fields"] = {}
+        elif cf is None:
+            item["custom_fields"] = {}
+        results.append(item)
+    return results
+
+
+async def unarchive_task(
+    task_id: int,
+    actor_id: str,
+    *,
+    guild_id: Optional[str] = None,
+    is_guild_admin: bool = False,
+) -> tuple[bool, str, Optional[int]]:
+    """
+    Restore an archived task from `tasks_archive` back to active `tasks` (`status='In_Progress'`)
+    without losing `custom_fields`, `tags`, `description`, or `project_id`.
+    Returns `(ok, message_key, restored_task_id)`.
+    """
+    uid = str(actor_id)
+    row = await db.afetchone(
+        """SELECT task_id, task, owner_id, project_id, guild_id, priority,
+                  deadline, tags, description, recurring, is_pinned,
+                  COALESCE(is_private, FALSE) AS is_private, custom_fields
+           FROM tasks_archive
+           WHERE task_id = $1""",
+        (int(task_id),),
+    )
+    if not row:
+        return False, "archive_not_found", None
+
+    t_owner = str(row["owner_id"])
+    t_gid = str(row["guild_id"]) if row.get("guild_id") is not None else None
+    t_priv = bool(row.get("is_private", False))
+    same_guild_admin = bool(is_guild_admin and guild_id and t_gid and str(guild_id) == t_gid)
+
+    allowed = (t_owner == uid) or (same_guild_admin and not t_priv)
+    if not allowed and row.get("project_id") is not None and not t_priv and guild_id and t_gid == str(guild_id):
+        from collaboration import service as collab_service
+        role = await collab_service.get_member_role(int(row["project_id"]), uid)
+        allowed = role in ("member", "lead")
+    if not allowed:
+        return False, "permission_denied", None
+
+    cf = row.get("custom_fields")
+    cf_json = json.dumps(cf) if isinstance(cf, dict) else (cf if isinstance(cf, str) else "{}")
+
+    restored = await db.afetchone(
+        """INSERT INTO tasks
+               (task_id, task, owner_id, project_id, guild_id, priority, status,
+                deadline, tags, description, recurring, is_pinned, is_private,
+                is_deleted, custom_fields, completed_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'In_Progress',
+                   $7, $8, $9, $10, $11, $12,
+                   FALSE, $13::jsonb, NULL, NOW())
+           ON CONFLICT (task_id) DO NOTHING
+           RETURNING task_id""",
+        (
+            int(row["task_id"]),
+            str(row["task"]),
+            t_owner,
+            row.get("project_id"),
+            t_gid,
+            int(row.get("priority") or 0),
+            row.get("deadline"),
+            row.get("tags"),
+            row.get("description"),
+            row.get("recurring"),
+            int(row.get("is_pinned") or 0),
+            t_priv,
+            cf_json,
+        ),
+    )
+    if not restored:
+        # Slot already occupied in tasks; insert with fresh task_id so data is never lost
+        restored = await db.afetchone(
+            """INSERT INTO tasks
+                   (task, owner_id, project_id, guild_id, priority, status,
+                    deadline, tags, description, recurring, is_pinned, is_private,
+                    is_deleted, custom_fields, completed_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, 'In_Progress',
+                       $6, $7, $8, $9, $10, $11,
+                       FALSE, $12::jsonb, NULL, NOW())
+               RETURNING task_id""",
+            (
+                str(row["task"]),
+                t_owner,
+                row.get("project_id"),
+                t_gid,
+                int(row.get("priority") or 0),
+                row.get("deadline"),
+                row.get("tags"),
+                row.get("description"),
+                row.get("recurring"),
+                int(row.get("is_pinned") or 0),
+                t_priv,
+                cf_json,
+            ),
+        )
+
+    new_tid = int(restored["task_id"]) if restored else int(task_id)
+    await db.aexecute("DELETE FROM tasks_archive WHERE task_id = $1", (int(task_id),))
+    db.query_cache.invalidate_tables(["tasks", "tasks_archive"])
+    db.invalidate_stats(t_owner)
+    await db.alog_action(uid, "task_unarchived", str(new_tid), f"from_archive={task_id}")
+    return True, "archive_unarchived_ok", new_tid
+

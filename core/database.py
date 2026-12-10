@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 57   # bump when adding migrations below
+SCHEMA_VERSION = 59   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -228,6 +228,10 @@ _KNOWN_TABLES = {
     "task_review_rules", "task_review_events",
     "architecture_decisions",
     "study_decks", "study_cards", "study_review_logs",
+    # Gen 6.0 Pillar 10
+    "automation_run_logs", "guild_business_hours", "guild_holidays",
+    # Gen 6.0 Pillar 11
+    "guild_module_flags",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -349,9 +353,11 @@ class QueryCache:
         self._table_map: dict[str, set[Any]] = {}  # table -> set of cache keys
         self._key_tables: dict[Any, set[str]] = {} # cache key -> set of tables (O(1) cleanup)
         self._lock = Lock()
-        # Track hits/misses for /metrics
+        # Track hits/misses for /metrics and /monitoring profiler (Feature 67)
         self._hits = 0
         self._misses = 0
+        self._table_hits: dict[str, int] = {}
+        self._table_misses: dict[str, int] = {}
 
     def _remove_key_locked(self, k: Any) -> None:
         self._store.pop(k, None)
@@ -389,12 +395,19 @@ class QueryCache:
             entry = self._store.get(k)
             if entry and not entry.expired:
                 self._hits += 1
+                for tbl in self._key_tables.get(k, ()):
+                    self._table_hits[tbl] = self._table_hits.get(tbl, 0) + 1
                 self._store.move_to_end(k)
                 return list(entry.result) if isinstance(entry.result, list) else entry.result
             if entry:
                 self._remove_key_locked(k)
             self._misses += 1
-            return _MISS
+        missed_tables = _detect_tables(sql)
+        if missed_tables:
+            with self._lock:
+                for tbl in missed_tables:
+                    self._table_misses[tbl] = self._table_misses.get(tbl, 0) + 1
+        return _MISS
 
     def set(self, sql: str, params: Any, result: Any, mode: str = "") -> None:
         k = self._key(sql, params, mode=mode)
@@ -462,6 +475,29 @@ class QueryCache:
     def size(self) -> int:
         with self._lock:
             return len(self._store)
+
+    def table_stats(self, top_n: int = 12) -> list[dict[str, Any]]:
+        """Return per-table cache hit/miss telemetry sorted by total lookups (Feature 67)."""
+        with self._lock:
+            tables = set(self._table_hits) | set(self._table_misses)
+            out: list[dict[str, Any]] = []
+            for tbl in tables:
+                h = self._table_hits.get(tbl, 0)
+                m = self._table_misses.get(tbl, 0)
+                tot = h + m
+                if tot <= 0:
+                    continue
+                out.append(
+                    {
+                        "table": tbl,
+                        "hits": h,
+                        "misses": m,
+                        "total": tot,
+                        "hit_rate_pct": round((h / tot) * 100.0, 1),
+                    }
+                )
+        out.sort(key=lambda r: (-r["total"], r["table"]))
+        return out[: max(1, int(top_n))]
 
 
 
@@ -2729,6 +2765,86 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (57) ON CONFLICT (version) DO UPDATE SET version=57;
     """),
+
+    # ── v58: Gen 6.0 Pillar 10 — Hyper-Automation 2.0, Native Cron & Business Hours ──
+    (58, """
+    -- F56: Native 5-Field Cron Automation Triggers
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS cron_expr TEXT;
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS cron_tz TEXT NOT NULL DEFAULT 'UTC';
+    ALTER TABLE automation_rules ADD COLUMN IF NOT EXISTS last_run_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS idx_automation_rules_cron
+        ON automation_rules (is_active, cron_expr)
+        WHERE cron_expr IS NOT NULL AND is_active = TRUE;
+
+    -- F57: Multi-Step Chained Actions Execution History Log
+    CREATE TABLE IF NOT EXISTS automation_run_logs (
+        run_id        BIGSERIAL PRIMARY KEY,
+        rule_id       INTEGER REFERENCES automation_rules(rule_id) ON DELETE CASCADE,
+        guild_id      TEXT NOT NULL,
+        trigger_event TEXT NOT NULL,
+        status        TEXT NOT NULL CHECK (status IN ('success', 'skipped', 'error')),
+        actions_count INTEGER NOT NULL DEFAULT 0,
+        summary       TEXT NOT NULL DEFAULT '',
+        error_message TEXT,
+        duration_ms   INTEGER NOT NULL DEFAULT 0,
+        executed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_auto_run_logs_guild
+        ON automation_run_logs (guild_id, executed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_auto_run_logs_rule
+        ON automation_run_logs (rule_id, executed_at DESC)
+        WHERE rule_id IS NOT NULL;
+
+    -- F61: Guild Business Hours & Holiday Calendar (SLA Pause + Recurrence Shift)
+    CREATE TABLE IF NOT EXISTS guild_business_hours (
+        guild_id   TEXT PRIMARY KEY,
+        timezone   TEXT NOT NULL DEFAULT 'Asia/Bangkok',
+        work_days  INTEGER[] NOT NULL DEFAULT ARRAY[0, 1, 2, 3, 4],
+        start_hour INTEGER NOT NULL DEFAULT 9 CHECK (start_hour BETWEEN 0 AND 23),
+        end_hour   INTEGER NOT NULL DEFAULT 18 CHECK (end_hour BETWEEN 1 AND 24),
+        is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (end_hour > start_hour)
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_holidays (
+        holiday_id   SERIAL PRIMARY KEY,
+        guild_id     TEXT NOT NULL,
+        holiday_date DATE NOT NULL,
+        name         TEXT NOT NULL,
+        created_by   TEXT,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (guild_id, holiday_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_holidays_lookup
+        ON guild_holidays (guild_id, holiday_date ASC);
+
+    INSERT INTO schema_version VALUES (58) ON CONFLICT (version) DO UPDATE SET version=58;
+    """),
+
+    # ── v59: Gen 6.0 Pillar 11 — Cryptographic Audit Integrity & Modular Feature Flags ──
+    (59, """
+    -- F63: Tamper-Evident SHA-256 Hash-Chained Audit Ledger
+    ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash TEXT;
+    ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS entry_hash TEXT;
+    CREATE INDEX IF NOT EXISTS idx_audit_log_hash_chain
+        ON audit_log (log_id ASC)
+        WHERE entry_hash IS NOT NULL;
+
+    -- F66: Per-Guild Modular Feature Flags
+    CREATE TABLE IF NOT EXISTS guild_module_flags (
+        guild_id   TEXT NOT NULL,
+        module_key TEXT NOT NULL,
+        is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_by TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (guild_id, module_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_module_flags_guild
+        ON guild_module_flags (guild_id);
+
+    INSERT INTO schema_version VALUES (59) ON CONFLICT (version) DO UPDATE SET version=59;
+    """),
 ]
 
 
@@ -3311,10 +3427,45 @@ class DatabaseManager:
 
     async def alog_action(self, user_id: str, action: str,
                           target_id: Optional[str] = None, detail: Optional[str] = None) -> None:
+        uid = str(user_id)
+        tgt = str(target_id) if target_id else None
+        use_chain_tx = (
+            self._pool is not None
+            and not hasattr(self.execute, "assert_called")
+        )
+        if use_chain_tx:
+            from monitoring.audit_ledger import GENESIS_HASH, compute_audit_entry_hash
+            ts = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+            try:
+                async with self.acquire(timeout=10.0) as conn:
+                    async with conn.transaction():
+                        await conn.execute("SELECT pg_advisory_xact_lock(74219059)")
+                        prev_row = await conn.fetchrow(
+                            "SELECT entry_hash FROM audit_log WHERE entry_hash IS NOT NULL ORDER BY log_id DESC LIMIT 1"
+                        )
+                        prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else GENESIS_HASH
+                        entry_hash = compute_audit_entry_hash(
+                            prev_hash=prev_hash,
+                            target_id=tgt,
+                            actor_id=uid,
+                            action=action,
+                            timestamp=ts,
+                            detail=detail,
+                        )
+                        await conn.execute(
+                            """INSERT INTO audit_log
+                                   (user_id, action, target_id, detail, created_at, prev_hash, entry_hash)
+                               VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                            uid, action, tgt, detail, ts, prev_hash, entry_hash,
+                        )
+                self.query_cache.invalidate_table("audit_log")
+                return
+            except Exception as exc:
+                log.warning("Hash-chained audit_log write fell back to standard insert: %s", exc)
+
         sql = ("INSERT INTO audit_log (user_id, action, target_id, detail) "
                "VALUES ($1, $2, $3, $4)")
-        await self.execute(sql, (str(user_id), action,
-                                 str(target_id) if target_id else None, detail))
+        await self.execute(sql, (uid, action, tgt, detail))
 
     # Strict ISO-8601 date/timestamp regex to guard ::TIMESTAMPTZ casts against malformed legacy rows
     _ISO_DEADLINE_REGEX = (

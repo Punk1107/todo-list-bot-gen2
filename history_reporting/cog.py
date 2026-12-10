@@ -13,7 +13,12 @@ from discord.ext import commands
 from core.database import db
 from core.security import rate_limit_check
 from history_reporting import service as history_service
-from history_reporting.views import TaskHistoryView, TaskRevisionDiffView, WeeklyRetrospectiveView
+from history_reporting.views import (
+    ArchiveSearchView,
+    TaskHistoryView,
+    TaskRevisionDiffView,
+    WeeklyRetrospectiveView,
+)
 from locales.i18n import t
 from utils.helpers import ensure_user, get_user_lang, progress_bar
 
@@ -196,6 +201,53 @@ class HistoryReportingCog(commands.Cog, name="HistoryReporting"):
             lang=lang,
             is_guild_admin=is_admin,
             guild_id=gid,
+        )
+        await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
+
+    @history.command(
+        name="archive",
+        description="🕰️ ค้นหางานเก่าในคลัง Archive (>90 วัน) และกู้คืนในคลิกเดียว / Search & unarchive old tasks",
+    )
+    @app_commands.describe(
+        query="คำค้นหาชื่อ/รายละเอียด/Metadata ของงานเก่า / Search keyword in archived tasks",
+        tag="กรองตามแท็ก / Optional tag filter",
+    )
+    @rate_limit_check("search")
+    async def history_archive_cmd(
+        self,
+        interaction: discord.Interaction,
+        query: Optional[str] = None,
+        tag: Optional[str] = None,
+    ) -> None:
+        """Gen 6.0 Feature 65: Archive Time-Travel Search & One-Click Unarchive."""
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        await interaction.response.defer(ephemeral=True)
+
+        is_admin = bool(
+            interaction.guild
+            and hasattr(interaction.user, "guild_permissions")
+            and interaction.user.guild_permissions.administrator
+        )
+        gid = str(interaction.guild.id) if interaction.guild else None
+
+        from recovery import janitor
+        items = await janitor.search_archived_tasks(
+            uid,
+            guild_id=gid,
+            query=query,
+            tag=tag,
+            limit=20,
+            is_guild_admin=is_admin,
+        )
+        view = ArchiveSearchView(
+            items,
+            uid,
+            lang,
+            guild_id=gid,
+            is_guild_admin=is_admin,
+            query=query,
         )
         await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
 
