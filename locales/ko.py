@@ -756,6 +756,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ 작업 **#{task_id}**에 `{action}` 피드백을 기록하고 가중치를 업데이트했습니다 (총 {count}회).",
     "rec_rebalance_title":       "적응형 추천 가중치 리밸런서",
     "rec_rebalance_reset_done":  "🔄 개인 가중치와 Bandit 통계가 기본값으로 초기화되었습니다.",
+    "portal_public_url_missing": "⚠️ 웹 포털 URL이 설정되지 않았습니다. 관리자에게 유효한 `PORTAL_PUBLIC_URL`(또는 `CALENDAR_PUBLIC_URL`) `https://` 주소를 설정해 달라고 요청하세요.",
+    "portal_forbidden":          "⛔ 해당 프로젝트의 포털 뷰를 열 권한이 없습니다.",
+    "portal_lead_required":      "⛔ 프로젝트 소유자, 리드 또는 서버 관리자만 이 포털 링크를 관리할 수 있습니다.",
+    "portal_board_title":        "서명된 웹 칸반 & 간트 보드",
+    "portal_status_title":       "실시간 프로젝트 상태 & SLA 페이지",
+    "portal_graph_title":        "인터랙티브 SVG 마인드맵 & 의존성 탐색기",
+    "portal_rss_title":          "인증된 RSS / Atom 피드",
+    "portal_invoice_title":      "인쇄용 타임시트 & 인보이스 뷰",
+    "portal_badge_title":        "동적 SVG 상태 배지",
+    "portal_ephemeral_desc":     "🔒 **범위:** {scope}\n⏱️ **만료:** {expires}\n\n아래 버튼을 눌러 브라우저에서 여세요. 이 비공개 링크는 혼자만 사용하세요.",
+    "portal_status_created":     "📡 읽기 전용 실시간 상태 페이지 URL (60초마다 자동 새로고침):\n`{url}`\n\n⚠️ 언제든 `/portal status` 로 토큰을 교체할 수 있습니다.",
+    "portal_rss_created":        "📰 RSS / Atom 리더에 아래 URL을 구독하세요:\n`{url}`\n\n⚠️ 이 URL을 비공개로 유지하고 유출 시 즉시 교체하세요.",
+    "portal_badge_created":      "🏷️ **실시간 SVG 배지 URL:**\n`{url}`\n\n**Markdown 코드:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "이전 토큰이 즉시 폐기되고 무효화되었습니다.",
+    "portal_token_revoked":      "🚫 포털 링크가 즉시 폐기 및 비활성화되었습니다.",
+    "portal_token_none":         "ℹ️ 해당 범위에서 활성화된 포털 토큰을 찾을 수 없습니다.",
 
 
     # --- Project Dashboard Button Labels ---

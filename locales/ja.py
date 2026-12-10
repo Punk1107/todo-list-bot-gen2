@@ -757,6 +757,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ タスク **#{task_id}** の `{action}` フィードバックを記録し重みを更新しました（計 {count} 件）。",
     "rec_rebalance_title":       "適応型レコメンド重みリバランサー",
     "rec_rebalance_reset_done":  "🔄 個別の重みと Bandit 統計をデフォルトにリセットしました。",
+    "portal_public_url_missing": "⚠️ WebポータルURLが未設定です。管理者に有効な `PORTAL_PUBLIC_URL`（または `CALENDAR_PUBLIC_URL`）の `https://` 設定を依頼してください。",
+    "portal_forbidden":          "⛔ このプロジェクトのポータルビューを開く権限がありません。",
+    "portal_lead_required":      "⛔ このポータルリンクを管理できるのはプロジェクト所有者・リード・サーバー管理者のみです。",
+    "portal_board_title":        "署名付きWebカンバン＆ガントボード",
+    "portal_status_title":       "ライブプロジェクト・SLAステータスページ",
+    "portal_graph_title":        "インタラクティブSVGマインドマップ＆依存関係エクスプローラー",
+    "portal_rss_title":          "認証済み RSS / Atom フィード",
+    "portal_invoice_title":      "印刷用タイムシート＆請求書ビュー",
+    "portal_badge_title":        "動的SVGステータスバッジ",
+    "portal_ephemeral_desc":     "🔒 **対象:** {scope}\n⏱️ **有効期限:** {expires}\n\n下のボタンからブラウザで開けます。この専用リンクは他人に共有しないでください。",
+    "portal_status_created":     "📡 読み取り専用ライブステータスページURL（60秒ごとに自動更新）:\n`{url}`\n\n⚠️ いつでも `/portal status` でトークンを再発行できます。",
+    "portal_rss_created":        "📰 お使いの RSS / Atom リーダーにこのURLを登録してください:\n`{url}`\n\n⚠️ このURLは秘密に保ち、漏洩時は再発行してください。",
+    "portal_badge_created":      "🏷️ **ライブSVGバッジURL:**\n`{url}`\n\n**Markdownスニペット:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "以前のトークンは即座に無効化されました。",
+    "portal_token_revoked":      "🚫 ポータルリンクを無効化しました。",
+    "portal_token_none":         "ℹ️ この対象に有効なポータルトークンは見つかりませんでした。",
 
 
     # --- Project Dashboard Button Labels ---

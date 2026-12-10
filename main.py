@@ -91,6 +91,7 @@ COGS = [
     "assignments.cog",                      # /assign — Multi-Assignees & Role Collective Sign-Off (Gen 5.0)
     "privacy.cog",                          # /privacy — GDPR Right to be Forgotten Compliance (Gen 5.0)
     "forecasting.cog",                      # /forecast — Monte Carlo, What-If, Drift & Smart Due (Gen 6.0)
+    "portal.cog",                           # /portal — Pure In-Process Micro-Portal & Signed Web Views (Gen 6.0)
 ]
 CORE_COGS = {
     "handlers.tasks_cog",

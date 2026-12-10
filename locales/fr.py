@@ -763,6 +763,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ Retour `{action}` enregistré pour **#{task_id}** — poids mis à jour ({count} au total).",
     "rec_rebalance_title":       "Rééquilibreur Adaptatif des Poids de Recommandation",
     "rec_rebalance_reset_done":  "🔄 Les poids personnalisés et statistiques Bandit ont été réinitialisés.",
+    "portal_public_url_missing": "⚠️ L'URL du portail web n'est pas configurée. Demandez à l'administrateur de définir `PORTAL_PUBLIC_URL` (ou `CALENDAR_PUBLIC_URL`) en `https://`.",
+    "portal_forbidden":          "⛔ Vous n'avez pas la permission d'ouvrir une vue portail pour ce projet.",
+    "portal_lead_required":      "⛔ Seul le propriétaire du projet, un responsable ou un administrateur du serveur peut gérer ce lien.",
+    "portal_board_title":        "Tableau Kanban & Gantt Web Signé",
+    "portal_status_title":       "Page d'État Projet & SLA en Direct",
+    "portal_graph_title":        "Explorateur SVG Interactif des Dépendances",
+    "portal_rss_title":          "Flux RSS / Atom Authentifié",
+    "portal_invoice_title":      "Feuille de Temps & Facture Imprimable",
+    "portal_badge_title":        "Badges SVG de Statut Dynamiques",
+    "portal_ephemeral_desc":     "🔒 **Portée :** {scope}\n⏱️ **Expiration :** {expires}\n\nCliquez sur le bouton ci-dessous pour ouvrir votre vue web autonome. Gardez ce lien privé.",
+    "portal_status_created":     "📡 URL de la page d'état en lecture seule (rafraîchissement toutes les 60s) :\n`{url}`\n\n⚠️ Faites tourner le jeton à tout moment via `/portal status`.",
+    "portal_rss_created":        "📰 Abonnez-vous à cette URL dans votre lecteur RSS / Atom :\n`{url}`\n\n⚠️ Gardez cette URL privée et régénérez-la en cas de fuite.",
+    "portal_badge_created":      "🏷️ **URL du Badge SVG en direct :**\n`{url}`\n\n**Extrait Markdown :**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "L'ancien jeton a été révoqué et invalidé immédiatement.",
+    "portal_token_revoked":      "🚫 Lien du portail révoqué et désactivé immédiatement.",
+    "portal_token_none":         "ℹ️ Aucun jeton de portail actif n'a été trouvé pour cette portée.",
 
 
     # --- Project Dashboard Button Labels ---

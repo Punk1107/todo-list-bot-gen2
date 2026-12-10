@@ -756,6 +756,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ Feedback `{action}` registrado para **#{task_id}** — pesos actualizados ({count} en total).",
     "rec_rebalance_title":       "Rebalanceador Adaptativo de Pesos de Recomendación",
     "rec_rebalance_reset_done":  "🔄 Pesos personalizados y estadísticas Bandit restablecidos por defecto.",
+    "portal_public_url_missing": "⚠️ La URL del portal web no está configurada. Pide al administrador que configure `PORTAL_PUBLIC_URL` (o `CALENDAR_PUBLIC_URL`) con un origen `https://` válido.",
+    "portal_forbidden":          "⛔ No tienes permiso para abrir una vista del portal para ese proyecto.",
+    "portal_lead_required":      "⛔ Solo el propietario del proyecto, un líder o un administrador del servidor puede gestionar este enlace.",
+    "portal_board_title":        "Tablero Kanban y Gantt Web Firmado",
+    "portal_status_title":       "Página de Estado del Proyecto y SLA",
+    "portal_graph_title":        "Mapa Mental SVG y Explorador de Dependencias",
+    "portal_rss_title":          "Feed RSS / Atom Autenticado",
+    "portal_invoice_title":      "Hoja de Horas y Factura Imprimible",
+    "portal_badge_title":        "Insignias SVG de Estado Dinámicas",
+    "portal_ephemeral_desc":     "🔒 **Ámbito:** {scope}\n⏱️ **Expira:** {expires}\n\nHaz clic en el botón de abajo para abrir tu vista web autónoma. Mantén este enlace en privado.",
+    "portal_status_created":     "📡 URL de la página de estado de solo lectura (actualización cada 60s):\n`{url}`\n\n⚠️ Puedes rotar el token en cualquier momento con `/portal status`.",
+    "portal_rss_created":        "📰 Suscríbete a esta URL en tu lector RSS / Atom:\n`{url}`\n\n⚠️ Mantén esta URL privada y rótala si se filtra.",
+    "portal_badge_created":      "🏷️ **URL de Insignia SVG en vivo:**\n`{url}`\n\n**Fragmento Markdown:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "El token anterior fue revocado e invalidado de inmediato.",
+    "portal_token_revoked":      "🚫 Enlace del portal revocado y deshabilitado de inmediato.",
+    "portal_token_none":         "ℹ️ No se encontró ningún token de portal activo para ese ámbito.",
 
 
     # --- Project Dashboard Button Labels ---

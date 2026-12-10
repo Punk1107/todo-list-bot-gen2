@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 52   # bump when adding migrations below
+SCHEMA_VERSION = 53   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -209,6 +209,8 @@ _KNOWN_TABLES = {
     # Gen 6.0 Pillar 3
     "task_embeddings_tfidf", "nlp_tag_cooccurrence",
     "user_recommendation_weights", "recommendation_feedback",
+    # Gen 6.0 Pillar 4
+    "portal_tokens",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2152,6 +2154,37 @@ MIGRATIONS: list[tuple[int, str]] = [
         ON recommendation_feedback(user_id, created_at DESC);
 
     INSERT INTO schema_version VALUES (52) ON CONFLICT (version) DO UPDATE SET version=52;
+    """),
+
+    # ── v53: Gen 6.0 Pillar 4 — Pure In-Process Micro-Portal Rotatable Tokens ─
+    (53, """
+    CREATE TABLE IF NOT EXISTS portal_tokens (
+        token_id    BIGSERIAL PRIMARY KEY,
+        token_hash  TEXT NOT NULL UNIQUE,
+        token_type  TEXT NOT NULL CHECK (token_type IN ('status', 'rss', 'badge')),
+        user_id     TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        guild_id    TEXT,
+        project_id  INTEGER REFERENCES projects(project_id) ON DELETE CASCADE,
+        is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        rotated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- 1 active RSS feed token per (user, project or personal=0)
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_tokens_rss_scope
+        ON portal_tokens (token_type, user_id, COALESCE(project_id, 0))
+        WHERE is_active = TRUE AND token_type = 'rss';
+
+    -- 1 active Status or Badge token per (token_type, project_id)
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_tokens_project_scope
+        ON portal_tokens (token_type, project_id)
+        WHERE is_active = TRUE AND token_type IN ('status', 'badge') AND project_id IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_portal_tokens_hash_active
+        ON portal_tokens (token_hash)
+        WHERE is_active = TRUE;
+
+    INSERT INTO schema_version VALUES (53) ON CONFLICT (version) DO UPDATE SET version=53;
     """),
 ]
 

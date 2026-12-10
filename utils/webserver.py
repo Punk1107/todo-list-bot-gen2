@@ -152,12 +152,15 @@ async def _calendar_feed(request: web.Request) -> web.Response:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _build_app() -> web.Application:
+    from portal.routes import register_portal_routes
+
     app = web.Application()
     app.router.add_get("/",       _index)
     app.router.add_get("/health", _health)
     app.router.add_get("/ready",  _ready)
     app.router.add_get("/metrics", _metrics)
     app.router.add_get("/calendar/{token}.ics", _calendar_feed)
+    register_portal_routes(app)
     return app
 
 
@@ -183,7 +186,7 @@ async def start_async() -> Optional[web.AppRunner]:
     )
     await site.start()
     log.info(
-        "Async webserver started on %s:%d (endpoints: / /health /ready /metrics /calendar/{token}.ics)",
+        "Async webserver started on %s:%d (endpoints: / /health /ready /metrics /calendar/{token}.ics /portal/* /feed/{token}.xml /badge/{token}/{metric}.svg)",
         config.webserver.host,
         config.webserver.port,
     )
