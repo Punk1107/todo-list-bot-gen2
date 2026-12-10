@@ -62,9 +62,11 @@ class AutomationCog(commands.Cog, name="Automation"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.escalation_and_sla_loop.start()
+        self.cron_scheduler_loop.start()
 
     def cog_unload(self) -> None:
         self.escalation_and_sla_loop.cancel()
+        self.cron_scheduler_loop.cancel()
 
     # ─────────────────────────────────────────────────────────────────────────
     # Background Task Loop (Every 5 minutes)
@@ -89,6 +91,59 @@ class AutomationCog(commands.Cog, name="Automation"):
     @escalation_and_sla_loop.before_loop
     async def before_escalation_and_sla_loop(self) -> None:
         await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=1)
+    async def cron_scheduler_loop(self) -> None:
+        """Feature 56: Evaluate Native 5-Field Cron automation rules every minute."""
+        try:
+            fired = await engine.evaluate_due_cron_rules(self.bot)
+            if fired:
+                log.info("Executed %d scheduled cron automation rules", len(fired))
+        except Exception as exc:
+            log.exception("Unhandled error in cron_scheduler_loop: %s", exc)
+
+    @cron_scheduler_loop.before_loop
+    async def before_cron_scheduler_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    def _validate_role_actions(
+        self,
+        interaction: discord.Interaction,
+        act_payload: dict[str, Any] | list[dict[str, Any]],
+        lang: str,
+    ) -> Optional[str]:
+        """Validate every assign_role step across single or multi-step chained actions."""
+        steps = act_payload if isinstance(act_payload, list) else [act_payload]
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            role_act = step.get("assign_role")
+            if role_act is None:
+                continue
+            perms = getattr(interaction.user, "guild_permissions", None)
+            if not (perms and (perms.administrator or perms.manage_roles)):
+                return t("proj_no_permission", lang)
+            if not isinstance(role_act, dict) or not interaction.guild:
+                return t("proj_no_permission", lang)
+            try:
+                target_role_id = int(role_act.get("role_id", 0))
+            except (ValueError, TypeError):
+                return "❌ Invalid role_id in assign_role action."
+            target_role = interaction.guild.get_role(target_role_id)
+            if target_role is None or target_role.is_default() or getattr(target_role, "managed", False):
+                return t("proj_no_permission", lang)
+            is_guild_owner = (
+                getattr(interaction.guild, "owner_id", None) is not None
+                and interaction.guild.owner_id == interaction.user.id
+            )
+            actor_top = getattr(interaction.user, "top_role", None)
+            if not is_guild_owner and actor_top is not None and target_role.position >= actor_top.position:
+                return t("proj_no_permission", lang)
+            bot_member = getattr(interaction.guild, "me", None)
+            bot_top = getattr(bot_member, "top_role", None)
+            if bot_top is not None and target_role.position >= bot_top.position:
+                return t("proj_no_permission", lang)
+        return None
 
     # ─────────────────────────────────────────────────────────────────────────
     # Slash Command Group: /automation
@@ -161,45 +216,23 @@ class AutomationCog(commands.Cog, name="Automation"):
             return
 
         try:
-            act_dict = json.loads(action_json) if action_json.strip() else {}
-            if not isinstance(act_dict, dict):
-                raise ValueError("action_json must be a JSON object.")
+            act_payload = json.loads(action_json) if action_json.strip() else {}
+            if not isinstance(act_payload, (dict, list)):
+                raise ValueError("action_json must be a JSON object or array of action objects.")
+            if isinstance(act_payload, list):
+                if not act_payload or any(not isinstance(s, dict) for s in act_payload):
+                    raise ValueError("action_json array must contain 1..10 JSON action objects.")
+                if len(act_payload) > engine.MAX_CHAINED_ACTION_STEPS:
+                    raise ValueError(f"At most {engine.MAX_CHAINED_ACTION_STEPS} chained actions per rule.")
         except Exception as e:
             await interaction.response.send_message(f"❌ รูปแบบ action_json ไม่ถูกต้อง: {e}", ephemeral=True)
             return
 
-        # Guard against privilege escalation via assign_role ECA actions
-        role_act = act_dict.get("assign_role")
-        if role_act is not None:
-            perms = getattr(interaction.user, "guild_permissions", None)
-            if not (perms and (perms.administrator or perms.manage_roles)):
-                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
-                return
-            if not isinstance(role_act, dict) or not interaction.guild:
-                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
-                return
-            try:
-                target_role_id = int(role_act.get("role_id", 0))
-            except (ValueError, TypeError):
-                await interaction.response.send_message("❌ Invalid role_id in assign_role action.", ephemeral=True)
-                return
-            target_role = interaction.guild.get_role(target_role_id)
-            if target_role is None or target_role.is_default() or getattr(target_role, "managed", False):
-                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
-                return
-            is_guild_owner = (
-                getattr(interaction.guild, "owner_id", None) is not None
-                and interaction.guild.owner_id == interaction.user.id
-            )
-            actor_top = getattr(interaction.user, "top_role", None)
-            if not is_guild_owner and actor_top is not None and target_role.position >= actor_top.position:
-                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
-                return
-            bot_member = getattr(interaction.guild, "me", None)
-            bot_top = getattr(bot_member, "top_role", None)
-            if bot_top is not None and target_role.position >= bot_top.position:
-                await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
-                return
+        # Guard against privilege escalation via assign_role ECA actions (single or chained)
+        role_err = self._validate_role_actions(interaction, act_payload, lang)
+        if role_err:
+            await interaction.response.send_message(role_err, ephemeral=True)
+            return
 
         try:
             rule_id = await engine.create_rule(
@@ -207,7 +240,7 @@ class AutomationCog(commands.Cog, name="Automation"):
                 name=name,
                 trigger_event=trigger_event.value,
                 condition_json=cond_dict,
-                action_json=act_dict,
+                action_json=act_payload,
                 created_by=user_id,
             )
         except ValueError as exc:
@@ -259,6 +292,101 @@ class AutomationCog(commands.Cog, name="Automation"):
             await interaction.response.send_message(msg)
         else:
             await interaction.response.send_message(f"❌ ไม่พบ Rule #{rule_id} ในเซิร์ฟเวอร์นี้", ephemeral=True)
+
+    @automation.command(
+        name="cron",
+        description="⏰ ตั้งกฎอัตโนมัติตามตาราง 5-Field Cron (เช่น 0 9 * * 1-5) / Schedule Cron rule",
+    )
+    @app_commands.describe(
+        name="ชื่อกฎ Cron / Rule name",
+        cron_expr="นิพจน์ Cron 5 ช่อง (เช่น '0 9 * * 1' หรือ '*/30 9-17 * * MON-FRI')",
+        action_json="JSON Object หรือ Array ของหลาย Action ที่ต้องการรัน",
+        timezone="เขตเวลา (เช่น Asia/Bangkok หรือ UTC) / Timezone",
+    )
+    async def auto_cron(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        cron_expr: str,
+        action_json: str,
+        timezone: str = "Asia/Bangkok",
+    ) -> None:
+        user_id = str(interaction.user.id)
+        await ensure_user(user_id)
+        lang = await get_user_lang(user_id)
+        if not _has_manage_guild(interaction):
+            await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+            return
+        guild_id = str(interaction.guild_id) if interaction.guild_id else f"dm:{user_id}"
+
+        try:
+            act_payload = json.loads(action_json) if action_json.strip() else {}
+            if not isinstance(act_payload, (dict, list)):
+                raise ValueError("action_json must be a JSON object or array.")
+            if isinstance(act_payload, list) and (
+                not act_payload
+                or any(not isinstance(s, dict) for s in act_payload)
+                or len(act_payload) > engine.MAX_CHAINED_ACTION_STEPS
+            ):
+                raise ValueError(f"action_json array must have 1..{engine.MAX_CHAINED_ACTION_STEPS} objects.")
+        except Exception as exc:
+            await interaction.response.send_message(f"❌ Invalid action_json: {exc}", ephemeral=True)
+            return
+
+        role_err = self._validate_role_actions(interaction, act_payload, lang)
+        if role_err:
+            await interaction.response.send_message(role_err, ephemeral=True)
+            return
+
+        try:
+            rule_id, next_run = await engine.create_cron_rule(
+                guild_id=guild_id,
+                name=name,
+                cron_expr=cron_expr,
+                action_json=act_payload,
+                cron_tz=timezone,
+                created_by=user_id,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+
+        await interaction.response.send_message(
+            f"⏰ {t('auto_cron_created', lang, rule_id=rule_id, name=name, expr=cron_expr, next_run=next_run.strftime('%Y-%m-%d %H:%M %Z'))}"
+        )
+
+    @automation.command(
+        name="history",
+        description="📜 ดูประวัติการรันกฎอัตโนมัติ (Success / Skipped / Error) / Automation run history",
+    )
+    @app_commands.describe(rule_id="กรองตามรหัสกฎ (ไม่บังคับ) / Optional Rule ID filter")
+    async def auto_history(
+        self,
+        interaction: discord.Interaction,
+        rule_id: Optional[int] = None,
+    ) -> None:
+        user_id = str(interaction.user.id)
+        await ensure_user(user_id)
+        lang = await get_user_lang(user_id)
+        guild_id = str(interaction.guild_id) if interaction.guild_id else f"dm:{user_id}"
+
+        logs = await engine.get_automation_run_logs(guild_id, rule_id=rule_id, limit=15)
+        embed = discord.Embed(title=f"📜 {t('auto_history_title', lang)}", color=0x5865F2)
+        if not logs:
+            embed.description = f"> {t('auto_history_empty', lang)}"
+        else:
+            icons = {"success": "🟢", "skipped": "⚪", "error": "🔴"}
+            lines = []
+            for entry in logs:
+                ts = entry.executed_at.strftime("%m-%d %H:%M") if entry.executed_at else "—"
+                detail = entry.error_message or entry.summary or "—"
+                lines.append(
+                    f"{icons.get(entry.status, '⚪')} **Rule #{entry.rule_id or '?'}** (`{entry.trigger_event}`) "
+                    f"· `{entry.actions_count}` acts · `{entry.duration_ms}ms` · `{ts}`\n"
+                    f"   ╰ {detail[:100]}"
+                )
+            embed.description = "\n".join(lines)[:4090]
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     # Subgroup: /automation escalation
     @escalation.command(
@@ -468,6 +596,107 @@ class AutomationCog(commands.Cog, name="Automation"):
         )
         embed = build_sla_breaches_embed(breaches, interaction.guild.name if interaction.guild else "Direct Messages")
         await interaction.response.send_message(embed=embed, ephemeral=include_private)
+
+    @sla.command(
+        name="holidays",
+        description="🗓️ ตั้งเวลาทำการและวันหยุดเซิร์ฟเวอร์สำหรับ SLA & Recurrence / Business hours & holidays",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(
+        action="ดู / ตั้งชั่วโมงทำการ / เพิ่มวันหยุด / ลบวันหยุด",
+        holiday_date="วันที่หยุดรูปแบบ YYYY-MM-DD (เมื่อเพิ่มหรือลบวันหยุด)",
+        holiday_name="ชื่อวันหยุด (เช่น Songkran / New Year)",
+        start_hour="เวลาเริ่มทำงาน (0–23 เช่น 9)",
+        end_hour="เวลาเลิกงาน (1–24 เช่น 18)",
+        work_days="วันทำงาน (เช่น mon-fri หรือ mon,tue,wed,thu,fri)",
+        timezone="เขตเวลา (เช่น Asia/Bangkok)",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="📋 View Schedule & Holidays", value="view"),
+            app_commands.Choice(name="⚙️ Set Business Hours", value="set-hours"),
+            app_commands.Choice(name="➕ Add Holiday", value="add-holiday"),
+            app_commands.Choice(name="➖ Remove Holiday", value="remove-holiday"),
+        ]
+    )
+    async def sla_holidays_cmd(
+        self,
+        interaction: discord.Interaction,
+        action: app_commands.Choice[str],
+        holiday_date: Optional[str] = None,
+        holiday_name: Optional[str] = None,
+        start_hour: Optional[int] = None,
+        end_hour: Optional[int] = None,
+        work_days: Optional[str] = None,
+        timezone: Optional[str] = None,
+    ) -> None:
+        if not interaction.guild_id:
+            return
+        user_id = str(interaction.user.id)
+        await ensure_user(user_id)
+        lang = await get_user_lang(user_id)
+        guild_id = str(interaction.guild_id)
+
+        if action.value != "view" and not _has_manage_guild(interaction):
+            await interaction.response.send_message(t("proj_no_permission", lang), ephemeral=True)
+            return
+
+        try:
+            if action.value == "set-hours":
+                cfg = await engine.upsert_guild_business_hours(
+                    guild_id,
+                    timezone_name=timezone or "Asia/Bangkok",
+                    work_days_str=work_days or "mon-fri",
+                    start_hour=9 if start_hour is None else start_hour,
+                    end_hour=18 if end_hour is None else end_hour,
+                )
+                await interaction.response.send_message(
+                    f"✅ {t('sla_bh_updated', lang, days=cfg.work_days_label, start=cfg.start_hour, end=cfg.end_hour, tz=cfg.timezone)}",
+                    ephemeral=True,
+                )
+                return
+
+            if action.value == "add-holiday":
+                hdate, hname = await engine.add_guild_holiday(
+                    guild_id, holiday_date or "", holiday_name or "", created_by=user_id
+                )
+                await interaction.response.send_message(
+                    f"🗓️ {t('sla_holiday_added', lang, date=hdate.isoformat(), name=hname)}",
+                    ephemeral=True,
+                )
+                return
+
+            if action.value == "remove-holiday":
+                removed = await engine.remove_guild_holiday(guild_id, holiday_date or "")
+                msg_key = "sla_holiday_removed" if removed else "sla_holiday_not_found"
+                await interaction.response.send_message(t(msg_key, lang, date=holiday_date or ""), ephemeral=True)
+                return
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+
+        # Default: view
+        cfg = await engine.get_guild_business_hours(guild_id)
+        holidays = await engine.list_guild_holidays(guild_id)
+        embed = discord.Embed(title=f"🗓️ {t('sla_bh_title', lang)}", color=0x5865F2)
+        if cfg:
+            embed.add_field(
+                name="⏰ Business Hours",
+                value=f"`{cfg.work_days_label}` · `{cfg.start_hour:02d}:00–{cfg.end_hour:02d}:00` (`{cfg.timezone}`)",
+                inline=False,
+            )
+        else:
+            embed.add_field(
+                name="⏰ Business Hours",
+                value=t("sla_bh_not_set", lang),
+                inline=False,
+            )
+        if holidays:
+            hol_lines = [f"• `{str(h['holiday_date'])[:10]}` — **{h['name']}**" for h in holidays[:20]]
+            embed.add_field(name="🎉 Guild Holidays", value="\n".join(hol_lines)[:1024], inline=False)
+        else:
+            embed.add_field(name="🎉 Guild Holidays", value=t("sla_holidays_empty", lang), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

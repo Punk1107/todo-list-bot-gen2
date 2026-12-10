@@ -54,10 +54,25 @@ def next_deadline(
     deadline_val: Any,
     legacy: Optional[str] = None,
     rule: object = None,
+    *,
+    business_hours: Optional[Any] = None,
 ) -> Optional[str]:
-    """Calculate the next deadline, preserving compatibility with legacy rules."""
+    """
+    Calculate the next deadline, preserving compatibility with legacy rules.
+    When ``business_hours`` (BusinessHoursConfig) is supplied (Feature 61),
+    any resulting due date falling on a guild holiday or non-working day is
+    automatically shifted to the next working day.
+    """
     if rule is None:
-        return calculate_next_deadline(deadline_val, legacy or "")
+        raw_next = calculate_next_deadline(deadline_val, legacy or "")
+        if raw_next is None or business_hours is None:
+            return raw_next
+        try:
+            from automation.business_hours import shift_to_next_business_day
+            parsed = datetime.fromisoformat(str(raw_next).replace("Z", "+00:00"))
+            return shift_to_next_business_day(parsed, business_hours).isoformat()
+        except Exception:
+            return raw_next
 
     normalized = validate_rule(rule)
     if isinstance(deadline_val, datetime):
@@ -80,7 +95,28 @@ def next_deadline(
         candidate = current + timedelta(weeks=normalized["interval"])
     else:
         candidate = _next_month_date(current, normalized["days"])
+
+    if business_hours is not None:
+        from automation.business_hours import shift_to_next_business_day
+        candidate = shift_to_next_business_day(candidate, business_hours)
     return candidate.isoformat()
+
+
+async def next_deadline_for_guild(
+    deadline_val: Any,
+    legacy: Optional[str] = None,
+    rule: object = None,
+    guild_id: Optional[str] = None,
+) -> Optional[str]:
+    """Guild-aware recurrence helper that respects Guild Holidays & Business Hours (Feature 61)."""
+    bh_cfg = None
+    if guild_id:
+        try:
+            from automation import engine as auto_engine
+            bh_cfg = await auto_engine.get_guild_business_hours(str(guild_id))
+        except Exception:
+            bh_cfg = None
+    return next_deadline(deadline_val, legacy=legacy, rule=rule, business_hours=bh_cfg)
 
 
 def _next_month_date(current: datetime, days: list[int]) -> datetime:

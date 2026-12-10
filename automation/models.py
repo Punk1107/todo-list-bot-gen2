@@ -14,10 +14,13 @@ class ECARule:
     name: str
     trigger_event: str
     condition_json: dict[str, Any] = field(default_factory=dict)
-    action_json: dict[str, Any] = field(default_factory=dict)
+    action_json: dict[str, Any] | list[dict[str, Any]] = field(default_factory=dict)
     is_active: bool = True
     created_by: Optional[str] = None
     created_at: Optional[datetime] = None
+    cron_expr: Optional[str] = None
+    cron_tz: str = "UTC"
+    last_run_at: Optional[datetime] = None
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> ECARule:
@@ -28,8 +31,10 @@ class ECARule:
             except Exception:
                 cond = {}
 
-        act = row.get("action_json") or {}
-        if isinstance(act, str):
+        act = row.get("action_json")
+        if act is None:
+            act = {}
+        elif isinstance(act, str):
             try:
                 act = json.loads(act)
             except Exception:
@@ -40,11 +45,44 @@ class ECARule:
             guild_id=str(row["guild_id"]),
             name=str(row["name"]),
             trigger_event=str(row.get("trigger_event") or row.get("event_type") or ""),
-            condition_json=cond,
-            action_json=act,
+            condition_json=cond if isinstance(cond, dict) else {},
+            action_json=act if isinstance(act, (dict, list)) else {},
             is_active=bool(row.get("is_active", True)),
             created_by=str(row["created_by"]) if row.get("created_by") else None,
             created_at=row.get("created_at"),
+            cron_expr=str(row["cron_expr"]) if row.get("cron_expr") else None,
+            cron_tz=str(row.get("cron_tz") or "UTC"),
+            last_run_at=row.get("last_run_at"),
+        )
+
+
+@dataclass
+class AutomationRunLog:
+    """Audit record of a single ECA or Cron rule execution (Gen 6.0 Feature 57)."""
+    run_id: int
+    rule_id: Optional[int]
+    guild_id: str
+    trigger_event: str
+    status: str  # success | skipped | error
+    actions_count: int = 0
+    summary: str = ""
+    error_message: Optional[str] = None
+    duration_ms: int = 0
+    executed_at: Optional[datetime] = None
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> "AutomationRunLog":
+        return cls(
+            run_id=int(row["run_id"]),
+            rule_id=int(row["rule_id"]) if row.get("rule_id") is not None else None,
+            guild_id=str(row["guild_id"]),
+            trigger_event=str(row["trigger_event"]),
+            status=str(row["status"]),
+            actions_count=int(row.get("actions_count") or 0),
+            summary=str(row.get("summary") or ""),
+            error_message=row.get("error_message"),
+            duration_ms=int(row.get("duration_ms") or 0),
+            executed_at=row.get("executed_at"),
         )
 
 
