@@ -794,6 +794,20 @@ STRINGS = {
     "forecast_due_title":        "Smarter Termin-Verhandler — Top 3 sichere Termine",
     "workload_contention_title": "Projektübergreifende Auslastungsprüfung",
     "workload_contention_clear": "Keine überlasteten Engpasstage in den nächsten **{days}** Tagen erkannt!",
+    "nlp_local_footer":          "Zero-API Lokale NLP-Engine · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "Wiki-Passagen-Q&A (BM25+)",
+    "doc_ask_no_match":          "🔍 Keine passenden Wiki-Passagen für `{question}` gefunden.",
+    "merge_confirm_title":       "Zusammenführen doppelter Aufgabe bestätigen",
+    "merge_success_title":       "Doppelte Aufgabe atomar zusammengeführt",
+    "quick_parse_empty":         "⚠️ Keine Aufgaben aus der Kurzsyntax erkannt. Beispiel: `Fix bug !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "{count} Aufgabe(n) via Quick-Parser erstellt",
+    "extract_preview_title":     "{count} Aktionspunkt(e) extrahiert — Zum Erstellen auswählen",
+    "extract_created_title":     "{count} Aufgabe(n) aus Nachricht erstellt",
+    "tag_suggest_field":         "Smarter Tag- & Kategorievorschlag",
+    "tag_suggest_applied":       "✅ Vorgeschlagene Tags & Kategorie auf Aufgabe **#{task_id}** angewendet!",
+    "rec_feedback_recorded":     "✅ Feedback `{action}` für **#{task_id}** gespeichert — Gewichte aktualisiert ({count} gesamt).",
+    "rec_rebalance_title":       "Adaptiver Empfehlungsgewichtungs-Rebalancer",
+    "rec_rebalance_reset_done":  "🔄 Persönliche Gewichte und Bandit-Statistiken wurden zurückgesetzt.",
 
 
     # --- Project Dashboard Button Labels ---

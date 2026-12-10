@@ -95,7 +95,7 @@ def test_message_context_menu_is_created_for_task_cog() -> None:
 
 def test_bulk_slash_group_exposes_all_three_actions() -> None:
     assert {command.name for command in BulkActionsCog.bulk.commands} == {
-        "done", "snooze", "delete",
+        "done", "snooze", "delete", "merge",
     }
 
 
@@ -106,11 +106,17 @@ async def test_context_menu_registers_and_unregisters_with_task_cog() -> None:
     bot = MagicMock()
     cog = TasksCog(bot)
     await cog.cog_load()
-    bot.tree.add_command.assert_called_once_with(cog.message_to_task)
+    bot.tree.add_command.assert_any_call(cog.message_to_task)
+    bot.tree.add_command.assert_any_call(cog.extract_actions_menu)
+    assert bot.tree.add_command.call_count == 2
     await cog.cog_unload()
-    bot.tree.remove_command.assert_called_once_with(
+    bot.tree.remove_command.assert_any_call(
         "Add to To-Do", type=cog.message_to_task.type
     )
+    bot.tree.remove_command.assert_any_call(
+        "Extract Action Items", type=cog.extract_actions_menu.type
+    )
+    assert bot.tree.remove_command.call_count == 2
 
 
 def test_discord_native_translations_have_safe_fallback_for_all_languages() -> None:

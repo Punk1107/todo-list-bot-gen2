@@ -317,6 +317,71 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             ephemeral=True,
         )
 
+    @doc.command(
+        name="ask",
+        description="🧠 ถามคำตอบจากวิกิด้วย Local BM25+ / Ask a question across Markdown wiki docs",
+    )
+    @app_commands.describe(
+        question="คำถามหรือหัวข้อที่ต้องการค้นหา / Question to answer from wiki passages",
+        project_id="จำกัดเฉพาะโปรเจกต์ (ไม่บังคับ) / Optional project ID scope",
+    )
+    @rate_limit_check("search")
+    async def doc_ask(
+        self,
+        interaction: discord.Interaction,
+        question: str,
+        project_id: Optional[int] = None,
+    ) -> None:
+        """Local BM25+ Passage Q&A across authorized project_documents (Gen 6.0 Feature 11)."""
+        uid = str(interaction.user.id)
+        gid = str(interaction.guild.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        is_admin = bool(
+            hasattr(interaction.user, "guild_permissions")
+            and interaction.user.guild_permissions.administrator
+        )
+        try:
+            answers = await doc_service.ask_documents(
+                guild_id=gid,
+                user_id=uid,
+                question=question,
+                project_id=project_id,
+                is_guild_admin=is_admin,
+                top_k=3,
+            )
+        except (doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
+            await interaction.followup.send(t(str(exc), lang), ephemeral=True)
+            return
+        except Exception as exc:
+            log.error("doc_ask error: %s", exc, exc_info=True)
+            await interaction.followup.send(t("err_db", lang), ephemeral=True)
+            return
+
+        if not answers:
+            await interaction.followup.send(
+                t("doc_ask_no_match", lang, question=question[:80]),
+                ephemeral=True,
+            )
+            return
+
+        embed = discord.Embed(
+            title=f"🧠 {t('doc_ask_title', lang)}",
+            description=f"**Q:** `{question[:140]}`",
+            color=0x5865F2,
+        )
+        for rank, ans in enumerate(answers, start=1):
+            field_title = f"#{rank} · {ans['title'][:45]} — {ans['heading'][:40]}"
+            field_val = (
+                f"{ans['highlighted']}\n"
+                f"╰ 🔗 Slug: `/doc view document:{ans['slug']}` · `#{ans['doc_id']}` · BM25+ `{ans['score']:.2f}`"
+            )
+            embed.add_field(name=field_title[:256], value=field_val[:1024], inline=False)
+        embed.set_footer(text=t("nlp_local_footer", lang))
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(KnowledgeBaseCog(bot))

@@ -743,6 +743,20 @@ STRINGS = {
     "forecast_due_title":        "智能截止日期协商器 — 3 个最安全日期",
     "workload_contention_title": "跨项目工作负载冲突检查",
     "workload_contention_clear": "未来 **{days}** 天内未检测到过载瓶颈日！",
+    "nlp_local_footer":          "零外部 API 本地 NLP 引擎 · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "知识库段落问答 (BM25+)",
+    "doc_ask_no_match":          "🔍 未找到与 `{question}` 匹配的文档段落。",
+    "merge_confirm_title":       "确认合并重复任务",
+    "merge_success_title":       "重复任务已原子化合并",
+    "quick_parse_empty":         "⚠️ 无法解析快捷语法任务。示例：`修复Bug !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "通过快捷解析创建了 {count} 个任务",
+    "extract_preview_title":     "提取到 {count} 个行动项 — 勾选以创建任务",
+    "extract_created_title":     "已从消息创建 {count} 个任务",
+    "tag_suggest_field":         "智能标签与分类建议",
+    "tag_suggest_applied":       "✅ 已将建议的标签和分类应用于任务 **#{task_id}**！",
+    "rec_feedback_recorded":     "✅ 已记录任务 **#{task_id}** 的 `{action}` 反馈并更新个人权重（共 {count} 次）。",
+    "rec_rebalance_title":       "自适应推荐权重平衡器",
+    "rec_rebalance_reset_done":  "🔄 个人权重与 Bandit 统计已重置为默认值。",
 
 
     # --- Project Dashboard Button Labels ---

@@ -749,6 +749,20 @@ STRINGS = {
     "forecast_due_title":        "Négociateur Intelligent d'Échéance — Top 3 Dates Sûres",
     "workload_contention_title": "Contention de Charge Multi-Projets",
     "workload_contention_clear": "Aucun jour de goulot d'étranglement détecté au cours des **{days}** prochains jours !",
+    "nlp_local_footer":          "Moteur NLP Local Zéro-API · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "Questions-Réponses Wiki par Passages (BM25+)",
+    "doc_ask_no_match":          "🔍 Aucun passage wiki pertinent trouvé pour `{question}`.",
+    "merge_confirm_title":       "Confirmer la Fusion de Tâche Dupliquée",
+    "merge_success_title":       "Tâche Dupliquée Fusionnée Atomiquement",
+    "quick_parse_empty":         "⚠️ Impossible d'analyser des tâches depuis votre saisie rapide. Exemple : `Fix bug !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "{count} tâche(s) créée(s) via Quick-Parser",
+    "extract_preview_title":     "{count} action(s) extraite(s) — Sélectionnez pour créer",
+    "extract_created_title":     "{count} tâche(s) créée(s) depuis le message",
+    "tag_suggest_field":         "Suggestion Intelligente de Tags et Catégorie",
+    "tag_suggest_applied":       "✅ Tags et catégorie suggérés appliqués à la tâche **#{task_id}** !",
+    "rec_feedback_recorded":     "✅ Retour `{action}` enregistré pour **#{task_id}** — poids mis à jour ({count} au total).",
+    "rec_rebalance_title":       "Rééquilibreur Adaptatif des Poids de Recommandation",
+    "rec_rebalance_reset_done":  "🔄 Les poids personnalisés et statistiques Bandit ont été réinitialisés.",
 
 
     # --- Project Dashboard Button Labels ---

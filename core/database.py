@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 51   # bump when adding migrations below
+SCHEMA_VERSION = 52   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -206,6 +206,9 @@ _KNOWN_TABLES = {
     "audit_log_summary", "user_themes", "guild_themes",
     # Gen 6.0 Pillar 2
     "forecast_predictions",
+    # Gen 6.0 Pillar 3
+    "task_embeddings_tfidf", "nlp_tag_cooccurrence",
+    "user_recommendation_weights", "recommendation_feedback",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2085,6 +2088,70 @@ MIGRATIONS: list[tuple[int, str]] = [
         WHERE actual_outcome IS NULL;
 
     INSERT INTO schema_version VALUES (51) ON CONFLICT (version) DO UPDATE SET version=51;
+    """),
+
+    # ── v52: Gen 6.0 Pillar 3 — Local NLP, BM25+, Naive Bayes & Adaptive Weights ──
+    (52, """
+    -- 1. Pure local BM25+ / Char N-Gram TF-IDF index + MinHash signature
+    CREATE TABLE IF NOT EXISTS task_embeddings_tfidf (
+        task_id       INTEGER PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+        owner_id      TEXT NOT NULL,
+        guild_id      TEXT,
+        token_weights JSONB NOT NULL DEFAULT '{}'::jsonb,
+        doc_length    INTEGER NOT NULL DEFAULT 0,
+        minhash_sig   INTEGER[],
+        updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_tfidf_owner
+        ON task_embeddings_tfidf(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_task_tfidf_guild
+        ON task_embeddings_tfidf(guild_id)
+        WHERE guild_id IS NOT NULL;
+
+    -- 2. Multinomial Naive Bayes co-occurrence counts for tag & category auto-suggestion
+    CREATE TABLE IF NOT EXISTS nlp_tag_cooccurrence (
+        scope_type   TEXT NOT NULL CHECK (scope_type IN ('user', 'guild')),
+        scope_id     TEXT NOT NULL,
+        token        TEXT NOT NULL,
+        target_type  TEXT NOT NULL CHECK (target_type IN ('category', 'tag')),
+        target_value TEXT NOT NULL,
+        hit_count    INTEGER NOT NULL DEFAULT 1,
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (scope_type, scope_id, token, target_type, target_value)
+    );
+    CREATE INDEX IF NOT EXISTS idx_nlp_cooc_scope_token
+        ON nlp_tag_cooccurrence(scope_type, scope_id, token);
+
+    -- 3. Personalized recommendation weights (MWU + Thompson Sampling / UCB1 Bandit + WSJF)
+    CREATE TABLE IF NOT EXISTS user_recommendation_weights (
+        user_id        TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        priority       REAL NOT NULL DEFAULT 0.25,
+        urgency        REAL NOT NULL DEFAULT 0.30,
+        overdue        REAL NOT NULL DEFAULT 0.20,
+        age            REAL NOT NULL DEFAULT 0.10,
+        assignment     REAL NOT NULL DEFAULT 0.10,
+        status         REAL NOT NULL DEFAULT 0.05,
+        wsjf_blend     REAL NOT NULL DEFAULT 0.15,
+        bandit_state   JSONB NOT NULL DEFAULT '{}'::jsonb,
+        feedback_count INTEGER NOT NULL DEFAULT 0,
+        updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- 4. Explicit recommendation feedback log (complete / start / skip)
+    CREATE TABLE IF NOT EXISTS recommendation_feedback (
+        feedback_id     BIGSERIAL PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        task_id         INTEGER REFERENCES tasks(task_id) ON DELETE SET NULL,
+        action          TEXT NOT NULL CHECK (action IN ('complete', 'start', 'skip')),
+        reward          REAL NOT NULL,
+        factor_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+        arm_name        TEXT NOT NULL DEFAULT 'adaptive',
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_rec_feedback_user_time
+        ON recommendation_feedback(user_id, created_at DESC);
+
+    INSERT INTO schema_version VALUES (52) ON CONFLICT (version) DO UPDATE SET version=52;
     """),
 ]
 

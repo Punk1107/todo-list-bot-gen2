@@ -13,8 +13,10 @@ import logging
 from typing import Optional
 
 from search_recommendation.fts_engine import FtsEngine
+from search_recommendation.local_nlp import HybridSearchEngine
 from search_recommendation.models import (
     SearchFilter,
+    SearchMode,
     SearchQuery,
     SearchResultPage,
     SortBy,
@@ -40,8 +42,10 @@ class SearchRecommendationService:
         self,
         fts_engine: Optional[FtsEngine] = None,
         rec_engine: Optional[RecommendationEngine] = None,
+        hybrid_engine: Optional[HybridSearchEngine] = None,
     ) -> None:
         self._fts: FtsEngine = fts_engine or FtsEngine()
+        self._hybrid: HybridSearchEngine = hybrid_engine or HybridSearchEngine(self._fts)
         self._rec: RecommendationEngine = rec_engine or RecommendationEngine()
 
     # ── Search ────────────────────────────────────────────────────────────────
@@ -64,6 +68,9 @@ class SearchRecommendationService:
             )
 
         try:
+            mode = getattr(query, "mode", SearchMode.FTS)
+            if mode in (SearchMode.SEMANTIC, SearchMode.HYBRID):
+                return await self._hybrid.search(query)
             return await self._fts.search(query)
         except Exception as exc:
             log.error("SearchRecommendationService.search error: %s", exc, exc_info=True)

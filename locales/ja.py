@@ -743,6 +743,20 @@ STRINGS = {
     "forecast_due_title":        "スマート納期ネゴシエーター — 安全な納期トップ3",
     "workload_contention_title": "プロジェクト横断ワークロード競合チェック",
     "workload_contention_clear": "今後 **{days}** 日間に過負荷のボトルネック日は検出されませんでした！",
+    "nlp_local_footer":          "完全ローカルNLPエンジン · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "ナレッジベース パッセージ Q&A (BM25+)",
+    "doc_ask_no_match":          "🔍 `{question}` に一致するドキュメント箇所が見つかりませんでした。",
+    "merge_confirm_title":       "重複タスクのマージ確認",
+    "merge_success_title":       "重複タスクをアトミックに統合しました",
+    "quick_parse_empty":         "⚠️ 短縮構文からタスクを解析できませんでした。例: `バグ修正 !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "短縮パーサーで {count} 件のタスクを作成しました",
+    "extract_preview_title":     "{count} 件のアクション項目を抽出 — 作成する項目を選択",
+    "extract_created_title":     "メッセージから {count} 件のタスクを作成しました",
+    "tag_suggest_field":         "スマートタグ・カテゴリ提案",
+    "tag_suggest_applied":       "✅ 提案されたタグとカテゴリをタスク **#{task_id}** に適用しました！",
+    "rec_feedback_recorded":     "✅ タスク **#{task_id}** の `{action}` フィードバックを記録し重みを更新しました（計 {count} 件）。",
+    "rec_rebalance_title":       "適応型レコメンド重みリバランサー",
+    "rec_rebalance_reset_done":  "🔄 個別の重みと Bandit 統計をデフォルトにリセットしました。",
 
 
     # --- Project Dashboard Button Labels ---

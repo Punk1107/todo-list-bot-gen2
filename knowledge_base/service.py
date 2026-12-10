@@ -508,3 +508,143 @@ async def list_or_search_documents(
     """
     rows = await db.afetchall(sql, tuple(params))
     return [ProjectDocument.from_row(r) for r in (rows or [])]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Local Knowledge Base Passage Q&A (Gen 6.0 Feature 11 — BM25+ Section Retrieval)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def chunk_markdown_passages(
+    content_markdown: str,
+    *,
+    doc_title: str = "",
+    max_chunk_chars: int = 500,
+) -> list[tuple[str, str]]:
+    """
+    Split Markdown content into (heading_path, passage_text) chunks along
+    # / ## / ### headings and blank-line paragraph boundaries.
+    """
+    import re
+
+    if not content_markdown or not content_markdown.strip():
+        return []
+
+    heading_re = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
+    current_heading = doc_title.strip() or "Overview"
+    buf_lines: list[str] = []
+    passages: list[tuple[str, str]] = []
+
+    def _flush() -> None:
+        raw = "\n".join(buf_lines).strip()
+        buf_lines.clear()
+        if not raw:
+            return
+        # Split oversized paragraphs cleanly by sentences/lines
+        if len(raw) <= max_chunk_chars:
+            passages.append((current_heading, raw))
+        else:
+            start = 0
+            while start < len(raw):
+                piece = raw[start : start + max_chunk_chars].strip()
+                if piece:
+                    passages.append((current_heading, piece))
+                start += max_chunk_chars
+
+    for line in content_markdown.splitlines():
+        m = heading_re.match(line.strip())
+        if m:
+            _flush()
+            current_heading = m.group(2).strip()[:80]
+        elif not line.strip():
+            _flush()
+        else:
+            buf_lines.append(line.rstrip())
+    _flush()
+    return passages
+
+
+def highlight_passage_terms(passage: str, question: str, max_len: int = 380) -> str:
+    """Highlight matched query terms in bold (**term**) inside an excerpt."""
+    import re
+    from search_recommendation.local_nlp import extract_word_tokens
+
+    terms = sorted(
+        {tok for tok in extract_word_tokens(question) if len(tok) >= 2},
+        key=len,
+        reverse=True,
+    )[:8]
+    snippet = passage[:max_len] + ("…" if len(passage) > max_len else "")
+    for term in terms:
+        if len(term) < 2:
+            continue
+        snippet = re.sub(
+            rf"(?i)({re.escape(term)})",
+            r"**\1**",
+            snippet,
+            count=3,
+        )
+    return snippet
+
+
+async def ask_documents(
+    guild_id: str,
+    user_id: str,
+    question: str,
+    *,
+    project_id: Optional[int] = None,
+    is_guild_admin: bool = False,
+    top_k: int = 3,
+) -> list[dict]:
+    """
+    Zero-API Local Knowledge Base Passage Q&A (Feature 11).
+    Fetches authorized guild/project Markdown docs, chunks by headings/paragraphs,
+    ranks passages via Okapi BM25+ (Thai/EN char n-gram + word), and returns Top-K
+    passages with highlighted snippets and source slug references.
+    """
+    from search_recommendation.local_nlp import bm25_plus_rank, build_token_tf_map
+
+    clean_q = (question or "").strip()
+    if not clean_q:
+        raise DocumentValidationError("doc_validation_err")
+
+    docs = await list_or_search_documents(
+        guild_id=guild_id,
+        user_id=user_id,
+        project_id=project_id,
+        limit=60,
+        is_guild_admin=is_guild_admin,
+        include_content=True,
+    )
+    if not docs:
+        return []
+
+    passage_meta: dict[int, dict] = {}
+    bm25_inputs: list[tuple[int, dict[str, float], int]] = []
+    idx = 0
+    for doc in docs:
+        chunks = chunk_markdown_passages(doc.content_markdown, doc_title=doc.title)
+        for heading, text in chunks:
+            combined = f"{doc.title} {heading} {text}"
+            tf_map, dl = build_token_tf_map(combined)
+            if not tf_map:
+                continue
+            passage_meta[idx] = {
+                "doc_id": doc.doc_id,
+                "title": doc.title,
+                "slug": doc.slug or str(doc.doc_id),
+                "doc_type": doc.doc_type,
+                "project_id": doc.project_id,
+                "heading": heading,
+                "passage": text,
+            }
+            bm25_inputs.append((idx, tf_map, dl))
+            idx += 1
+
+    ranked = bm25_plus_rank(clean_q, bm25_inputs)
+    results: list[dict] = []
+    for p_idx, score in ranked[: max(1, min(5, int(top_k)))]:
+        meta = dict(passage_meta[p_idx])
+        meta["score"] = score
+        meta["highlighted"] = highlight_passage_terms(meta["passage"], clean_q)
+        results.append(meta)
+    return results

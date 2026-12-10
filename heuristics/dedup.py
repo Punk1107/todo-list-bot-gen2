@@ -5,9 +5,83 @@ Detects potential duplicate tasks (>= 80% similarity) before or upon task creati
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
+import zlib
 
 from core.database import db
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MinHash + LSH Banding Engine (Gen 6.0 Feature 111)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_MERSENNE_PRIME = 2_147_483_647  # 2^31 - 1
+_MINHASH_PERMS = 64
+# Deterministic universal hash coefficients (a_i * x + b_i) mod P
+_MH_COEFFS: tuple[tuple[int, int], ...] = tuple(
+    (((i * 2654435761 + 1013904223) % (_MERSENNE_PRIME - 1)) + 1,
+     (i * 1664525 + 374761393) % _MERSENNE_PRIME)
+    for i in range(1, _MINHASH_PERMS + 1)
+)
+
+
+def compute_minhash_signature(text: str, *, num_perm: int = _MINHASH_PERMS) -> list[int]:
+    """
+    Compute a deterministic MinHash signature over padded character 3-grams
+    using universal hashing modulo Mersenne prime 2^31 - 1 (Feature 111).
+    """
+    norm = re.sub(r"\s+", " ", (text or "").strip().lower())
+    n = max(4, min(_MINHASH_PERMS, int(num_perm)))
+    if not norm:
+        return [0] * n
+
+    shingles = _extract_trigrams(norm)
+    shingle_hashes = [zlib.crc32(s.encode("utf-8")) & 0x7FFFFFFF for s in shingles]
+    if not shingle_hashes:
+        return [0] * n
+
+    p = _MERSENNE_PRIME
+    sig: list[int] = []
+    for a, b in _MH_COEFFS[:n]:
+        sig.append(min((a * x + b) % p for x in shingle_hashes))
+    return sig
+
+
+def minhash_jaccard(sig1: Sequence[int], sig2: Sequence[int]) -> float:
+    """Estimate Jaccard similarity from two equal-length MinHash signatures."""
+    if not sig1 or len(sig1) != len(sig2):
+        return 0.0
+    matches = sum(1 for a, b in zip(sig1, sig2) if a == b)
+    return matches / float(len(sig1))
+
+
+def lsh_candidate_ids(
+    query_sig: Sequence[int],
+    sig_map: Mapping[Any, Sequence[int]],
+    *,
+    bands: int = 16,
+    rows_per_band: int = 4,
+) -> set[Any]:
+    """
+    Locality-Sensitive Hashing (LSH) banding pre-filter (Feature 111).
+    At 16 bands x 4 rows, P(candidate | s=0.80) = 1 - (1 - 0.8^4)^16 ~= 99.98%.
+    """
+    if not query_sig or not sig_map:
+        return set()
+    needed = bands * rows_per_band
+    if len(query_sig) < needed:
+        return set(sig_map.keys())
+
+    q_bands = [tuple(query_sig[b * rows_per_band : (b + 1) * rows_per_band]) for b in range(bands)]
+    candidates: set[Any] = set()
+    for doc_id, sig in sig_map.items():
+        if len(sig) < needed:
+            candidates.add(doc_id)
+            continue
+        for b in range(bands):
+            if tuple(sig[b * rows_per_band : (b + 1) * rows_per_band]) == q_bands[b]:
+                candidates.add(doc_id)
+                break
+    return candidates
 
 
 def levenshtein_distance(s1: str, s2: str) -> int:
@@ -164,7 +238,28 @@ async def find_potential_duplicate(
         best: Optional[dict[str, Any]] = None
         best_s = 0.0
 
-        for r in rows:
+        # Use MinHash + LSH banding pre-filter for larger candidate pools (> 40 tasks)
+        candidate_rows = rows
+        if len(rows) > 40 and threshold >= 0.70:
+            q_sig = compute_minhash_signature(norm_query)
+            sig_map = {}
+            for idx_r, r in enumerate(rows):
+                raw_sig = r.get("minhash_sig") if hasattr(r, "get") else None
+                if raw_sig and len(raw_sig) >= _MINHASH_PERMS:
+                    sig_map[idx_r] = raw_sig
+                else:
+                    sig_map[idx_r] = compute_minhash_signature(str(r["task"] or ""))
+            hit_indices = lsh_candidate_ids(q_sig, sig_map, bands=16, rows_per_band=4)
+            # Also retain substring-containment candidates so short-title duplicates never miss
+            for idx_r, r in enumerate(rows):
+                if idx_r in hit_indices:
+                    continue
+                et = re.sub(r"\s+", " ", str(r["task"] or "").strip().lower())
+                if et and (norm_query in et or et in norm_query):
+                    hit_indices.add(idx_r)
+            candidate_rows = [rows[i] for i in sorted(hit_indices)]
+
+        for r in candidate_rows:
             tid = int(r["task_id"])
             if exclude_task_id is not None and tid == int(exclude_task_id):
                 continue

@@ -103,6 +103,16 @@ class RuleBasedScorer:
             w_priority + w_urgency + w_overdue + w_age + w_assignment + w_status
         )
 
+        # Feature 99: WSJF diagnostic score (Cost of Delay / Job Size)
+        from search_recommendation.adaptive_weights import compute_wsjf_score
+        est_h = task_row.get("estimated_hours") if hasattr(task_row, "get") else None
+        sp = task_row.get("story_points") if hasattr(task_row, "get") else None
+        wsjf = compute_wsjf_score(
+            raw_priority, raw_urgency, raw_overdue,
+            estimated_hours=float(est_h) if est_h is not None else None,
+            story_points=int(sp) if sp is not None else None,
+        )
+
         return ScoreBreakdown(
             priority   = FactorScore(raw_priority,   round(w_priority, 2),   priority_label,   weights.priority),
             urgency    = FactorScore(raw_urgency,    round(w_urgency, 2),    urgency_label,    weights.urgency),
@@ -111,6 +121,7 @@ class RuleBasedScorer:
             assignment = FactorScore(raw_assignment, round(w_assignment, 2), assignment_label, weights.assignment),
             status     = FactorScore(raw_status,     round(w_status, 2),     status_label,     weights.status),
             total_score= round(total, 2),
+            wsjf_score = wsjf,
         )
 
     # ── Scoring helpers ───────────────────────────────────────────────────────

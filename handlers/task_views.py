@@ -324,6 +324,20 @@ class AddTaskModal(ui.Modal):
             task_id = row["task_id"]
             await db.alog_action(uid, "task_created", str(task_id), task_name)
             db.invalidate_stats(uid)
+            try:
+                from heuristics.tag_suggester import record_task_taxonomy
+                from search_recommendation.local_nlp import upsert_task_tfidf_index
+                if self.category_id is not None or tags:
+                    await record_task_taxonomy(
+                        uid, task_name, category_id=self.category_id, tags=tags,
+                        guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                    )
+                await upsert_task_tfidf_index(
+                    task_id, uid, f"{task_name} {tags or ''} {description or ''}",
+                    guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                )
+            except Exception:
+                pass
         except Exception as exc:
             log.error("Task insert failed: %s", exc)
             await _safe_respond(interaction, t("err_db", lang))

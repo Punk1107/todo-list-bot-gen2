@@ -749,6 +749,20 @@ STRINGS = {
     "forecast_due_title":        "Умный подбор сроков — 3 самых безопасных даты",
     "workload_contention_title": "Проверка кросс-проектной перегрузки",
     "workload_contention_clear": "Перегруженных дней в ближайшие **{days}** дн. не обнаружено!",
+    "nlp_local_footer":          "Локальный NLP-движок без API · Pure Python + PostgreSQL JSONB",
+    "doc_ask_title":             "Ответы по базе знаний (BM25+)",
+    "doc_ask_no_match":          "🔍 Подходящих фрагментов вики по запросу `{question}` не найдено.",
+    "merge_confirm_title":       "Подтвердите слияние дубликата задачи",
+    "merge_success_title":       "Дубликат задачи атомарно объединён",
+    "quick_parse_empty":         "⚠️ Не удалось разобрать задачи из краткой строки. Пример: `Fix bug !p5 @tomorrow #api ~2h`",
+    "quick_created_title":       "Создано задач через Quick-Parser: {count}",
+    "extract_preview_title":     "Извлечено задач: {count} — выберите для создания",
+    "extract_created_title":     "Создано задач из сообщения: {count}",
+    "tag_suggest_field":         "Умная подсказка тегов и категории",
+    "tag_suggest_applied":       "✅ Предложенные теги и категория применены к задаче **#{task_id}**!",
+    "rec_feedback_recorded":     "✅ Отзыв `{action}` для **#{task_id}** сохранён — веса обновлены (всего {count}).",
+    "rec_rebalance_title":       "Адаптивный балансировщик весов рекомендаций",
+    "rec_rebalance_reset_done":  "🔄 Персональные веса и статистика Bandit сброшены к значениям по умолчанию.",
 
 
     # --- Project Dashboard Button Labels ---

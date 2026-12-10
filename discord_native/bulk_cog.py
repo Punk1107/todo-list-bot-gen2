@@ -397,6 +397,61 @@ class BulkActionsCog(commands.Cog, name="Bulk Actions"):
     async def bulk_delete(self, interaction: discord.Interaction) -> None:
         await self._open_picker(interaction, "delete")
 
+    @bulk.command(
+        name="merge",
+        description="🔀 รวมงานซ้ำ 2 งานเข้าด้วยกัน / Atomically merge a duplicate task into a target task",
+    )
+    @app_commands.describe(
+        source_id="รหัสงานซ้ำที่จะรวมแล้วส่งลงถังขยะ / Duplicate source task ID",
+        target_id="รหัสงานหลักที่จะเก็บไว้ / Primary target task ID to keep",
+    )
+    @rate_limit_check("command")
+    async def bulk_merge(
+        self,
+        interaction: discord.Interaction,
+        source_id: int,
+        target_id: int,
+    ) -> None:
+        """Preview & atomically merge source_id into target_id (Gen 6.0 Feature 12)."""
+        await interaction.response.defer(ephemeral=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+
+        if source_id == target_id:
+            await interaction.followup.send("❌ Source and target task IDs must be different.", ephemeral=True)
+            return
+
+        src_row = await db.afetchone(
+            "SELECT task_id, task, status FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+            (source_id,),
+        )
+        tgt_row = await db.afetchone(
+            "SELECT task_id, task, status FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+            (target_id,),
+        )
+        if not src_row:
+            await interaction.followup.send(t("task_not_found", lang, task_id=source_id), ephemeral=True)
+            return
+        if not tgt_row:
+            await interaction.followup.send(t("task_not_found", lang, task_id=target_id), ephemeral=True)
+            return
+
+        from heuristics.merge_service import MergeConfirmView
+
+        embed = discord.Embed(
+            title=f"🔀 {t('merge_confirm_title', lang)}",
+            description=(
+                f"**Source (→ Recycle Bin):** `#{source_id}` {src_row['task'][:60]}\n"
+                f"**Target (Keep Primary):** `#{target_id}` {tgt_row['task'][:60]}\n\n"
+                f"Subtasks, checklists, comments, attachments, time logs, and assignees "
+                f"will be transferred atomically into `#{target_id}`."
+            ),
+            color=0xFEE75C,
+        )
+        view = MergeConfirmView(source_id=source_id, target_id=target_id, uid=uid, lang=lang)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+
     async def _open_picker(self, interaction: discord.Interaction, action: str) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         uid = str(interaction.user.id)

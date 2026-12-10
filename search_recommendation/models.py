@@ -25,6 +25,13 @@ class SortBy(str, Enum):
     CREATED_DESC   = "created_desc"   # newest tasks first
 
 
+class SearchMode(str, Enum):
+    """Search retrieval modes (Gen 6.0 Pillar 3)."""
+    FTS      = "fts"        # PostgreSQL tsvector Full-Text Search
+    SEMANTIC = "semantic"   # Local BM25+ & Character N-Gram retrieval
+    HYBRID   = "hybrid"     # FTS + BM25+ fused via Reciprocal Rank Fusion (F110)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Search Models
 # ─────────────────────────────────────────────────────────────────────────────
@@ -62,6 +69,7 @@ class SearchQuery:
     sort_by:   SortBy                   = SortBy.RELEVANCE
     page:      int                       = 1    # 1-indexed
     page_size: int                       = 10   # results per page (max 25)
+    mode:      SearchMode                = SearchMode.FTS
 
 
 @dataclass
@@ -168,6 +176,7 @@ class ScoreBreakdown:
     assignment: FactorScore
     status:     FactorScore
     total_score: float     # 0–100 final score
+    wsjf_score:  float = 0.0   # Optional WSJF (Cost of Delay / Job Size) score (Feature 99)
 
     def summary_badges(self) -> list[str]:
         """
