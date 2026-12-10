@@ -540,6 +540,108 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
 
         await interaction.response.send_message(response_text, ephemeral=bool(getattr(task, "is_private", False)))
 
+    @workload_group.command(
+        name="contention",
+        description="🔥 ตรวจคอขวดภาระงานข้ามทุกโปรเจกต์ (+ Federation) 7–14 วันข้างหน้า / Cross-project workload contention",
+    )
+    @app_commands.describe(
+        days="Lookahead horizon in days (7–14, default: 14)",
+        member="Optional server member to inspect (scoped to current server & linked federated projects)",
+    )
+    @app_commands.choices(
+        days=[
+            app_commands.Choice(name="Next 7 days", value=7),
+            app_commands.Choice(name="Next 10 days", value=10),
+            app_commands.Choice(name="Next 14 days (Default)", value=14),
+        ]
+    )
+    async def workload_contention(
+        self,
+        interaction: discord.Interaction,
+        days: int = 14,
+        member: Optional[discord.Member] = None,
+    ) -> None:
+        """Cross-project & federation workload bottleneck detector (Gen 6.0 Feature 8)."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+
+        target_uid = str(member.id) if member is not None else uid
+        target_name = member.display_name if member is not None else interaction.user.display_name
+        guild_id = str(interaction.guild_id) if interaction.guild_id else None
+
+        from forecasting import service as forecast_service
+        from forecasting.renderer import render_contention_chart
+
+        try:
+            report = await forecast_service.analyze_workload_contention(
+                target_user_id=target_uid,
+                viewer_user_id=uid,
+                guild_id=guild_id,
+                days=days,
+            )
+        except PermissionError:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+
+        png_buf = await asyncio.to_thread(render_contention_chart, report, target_name)
+
+        bn_cnt = len(report.bottleneck_days)
+        color = 0xED4245 if bn_cnt > 0 else (0xFEE75C if any(s.is_tight for s in report.slots) else 0x57F287)
+        scope_note = "All Personal + Projects + Federated" if report.cross_guild_scoped else "Current Server + Linked Federated Projects"
+
+        embed = discord.Embed(
+            title=f"🔥 {t('workload_contention_title', lang)} — {target_name}",
+            description=(
+                f"**Scope:** {scope_note} · **Horizon:** `{report.horizon_days}d` (`{report.timezone}`)\n"
+                f"**Tasks Scanned:** `{report.total_active_tasks}` across `{report.projects_scanned}` project(s) "
+                f"(`{report.federated_projects_used}` federated)"
+            ),
+            color=color,
+        )
+        embed.add_field(
+            name="🧠 Bayesian Calibration (F103)",
+            value=f"Multiplier: **{report.bias.multiplier:.2f}x**\nSamples: `{report.bias.sample_count}` tasks",
+            inline=True,
+        )
+        embed.add_field(
+            name="⚡ Poisson Interrupt Buffer (F126)",
+            value=f"Reserve: **+{report.interrupt_buffer.buffer_hours_per_day:.1f}h/day**\nArrival λ: `{report.interrupt_buffer.daily_arrival_rate:.2f}/d`",
+            inline=True,
+        )
+        embed.add_field(
+            name="🛡️ Capacity Baseline",
+            value=f"**{report.daily_capacity_hours:.1f}h/day**\n(`{report.weekly_capacity_hours:.0f}h/week`)",
+            inline=True,
+        )
+
+        if report.bottleneck_days:
+            bn_lines = [
+                f"• 🔴 **{s.day_label}** — `{s.total_load_hours:.1f}h / {s.capacity_hours:.1f}h` (**{s.utilization_pct:.0f}%**, `{s.due_task_count}` due) · {', '.join(s.project_names[:3])}"
+                for s in report.bottleneck_days[:6]
+            ]
+            embed.add_field(
+                name=f"🚨 Bottleneck Days Detected ({bn_cnt})",
+                value="\n".join(bn_lines),
+                inline=False,
+            )
+        else:
+            embed.add_field(
+                name="✅ Bottleneck Status",
+                value=t("workload_contention_clear", lang, days=report.horizon_days),
+                inline=False,
+            )
+
+        embed.set_image(url="attachment://workload_contention.png")
+        embed.set_footer(text=t("forecast_footer", lang))
+
+        await interaction.followup.send(
+            embed=embed,
+            file=discord.File(png_buf, filename="workload_contention.png"),
+            ephemeral=True,
+        )
+
 
 async def setup(bot: commands.Bot) -> None:
     """Register TimeTrackingCog."""

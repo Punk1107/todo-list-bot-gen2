@@ -810,6 +810,15 @@ STRINGS = {
     "analytics_flow_title":      "Cycle Time & Lead Time Control Chart",
     "analytics_flow_empty":      "No completed tasks found in the last **{days}** days to plot on the Control Chart.",
     "analytics_flow_forbidden":  "⛔ You don't have permission to view flow analytics for that project.",
+    "forecast_footer":           "Pure In-Bot Statistical Forecasting Engine · Zero External Dependencies",
+    "forecast_forbidden":        "⛔ You don't have permission to run forecasts on that project or task.",
+    "forecast_sim_title":        "Monte Carlo Completion Forecast",
+    "forecast_whatif_title":     "What-If Dependency Slippage Analysis",
+    "forecast_whatif_cycle":     "⚠️ Circular dependency detected in the project DAG — resolve the cycle before running What-If analysis.",
+    "forecast_drift_title":      "Velocity Drift & Scope Creep Detector",
+    "forecast_due_title":        "Smart Deadline Negotiator — Top 3 Safe Due Dates",
+    "workload_contention_title": "Cross-Project Workload Contention",
+    "workload_contention_clear": "No overloaded bottleneck days detected in the next **{days}** days!",
 
     # ─── Project Dashboard Button Labels ─────────────────────────────────────
     "proj_btn_dashboard": "📊 Dashboard",

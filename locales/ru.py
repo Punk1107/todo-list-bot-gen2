@@ -740,6 +740,15 @@ STRINGS = {
     "analytics_flow_title":      "Контрольная карта Cycle Time и Lead Time",
     "analytics_flow_empty":      "За последние **{days}** дней не найдено завершённых задач для построения контрольной карты.",
     "analytics_flow_forbidden":  "⛔ У вас нет прав для просмотра аналитики потока этого проекта.",
+    "forecast_footer":           "100% локальный статистический движок прогнозов · Без внешних зависимостей",
+    "forecast_forbidden":        "⛔ У вас нет прав на запуск прогнозов для этого проекта или задачи.",
+    "forecast_sim_title":        "Прогноз завершения методом Монте-Карло",
+    "forecast_whatif_title":     "What-If анализ сдвига зависимостей",
+    "forecast_whatif_cycle":     "⚠️ Обнаружена циклическая зависимость в DAG проекта — сначала устраните цикл.",
+    "forecast_drift_title":      "Детектор дрейфа скорости и Scope Creep",
+    "forecast_due_title":        "Умный подбор сроков — 3 самых безопасных даты",
+    "workload_contention_title": "Проверка кросс-проектной перегрузки",
+    "workload_contention_clear": "Перегруженных дней в ближайшие **{days}** дн. не обнаружено!",
 
 
     # --- Project Dashboard Button Labels ---

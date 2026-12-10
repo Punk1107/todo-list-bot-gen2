@@ -26,6 +26,11 @@ from analytics.renderer import (
     render_peak_hours_polar_chart,
     render_flow_control_chart,
 )
+from forecasting.renderer import (
+    render_monte_carlo_histogram,
+    render_drift_control_chart,
+    render_contention_chart,
+)
 
 __all__ = [
     "render_block_sparkline",
@@ -39,4 +44,7 @@ __all__ = [
     "render_weekly_snapshot_card",
     "render_peak_hours_polar_chart",
     "render_flow_control_chart",
+    "render_monte_carlo_histogram",
+    "render_drift_control_chart",
+    "render_contention_chart",
 ]

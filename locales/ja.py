@@ -734,6 +734,15 @@ STRINGS = {
     "analytics_flow_title":      "サイクルタイム＆リードタイム管理図 (Control Chart)",
     "analytics_flow_empty":      "過去 **{days}** 日間に管理図を作成できる完了済みタスクがありません。",
     "analytics_flow_forbidden":  "⛔ このプロジェクトのフロー分析を閲覧する権限がありません。",
+    "forecast_footer":           "完全ローカル統計予測エンジン · 外部依存ゼロ",
+    "forecast_forbidden":        "⛔ このプロジェクトまたはタスクで予測を実行する権限がありません。",
+    "forecast_sim_title":        "モンテカルロ完了予測",
+    "forecast_whatif_title":     "What-If 依存遅延シミュレーション",
+    "forecast_whatif_cycle":     "⚠️ プロジェクトの依存関係に循環が検出されました。先に循環を解消してください。",
+    "forecast_drift_title":      "ベロシティ・ドリフト＆スコープクリープ検知",
+    "forecast_due_title":        "スマート納期ネゴシエーター — 安全な納期トップ3",
+    "workload_contention_title": "プロジェクト横断ワークロード競合チェック",
+    "workload_contention_clear": "今後 **{days}** 日間に過負荷のボトルネック日は検出されませんでした！",
 
 
     # --- Project Dashboard Button Labels ---

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 50   # bump when adding migrations below
+SCHEMA_VERSION = 51   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -204,6 +204,8 @@ _KNOWN_TABLES = {
     # Gen 5.0 Pillar 10
     "federation_invites", "task_role_assignments", "task_assignment_signoffs",
     "audit_log_summary", "user_themes", "guild_themes",
+    # Gen 6.0 Pillar 2
+    "forecast_predictions",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2056,6 +2058,33 @@ MIGRATIONS: list[tuple[int, str]] = [
     ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS total_work_seconds INTEGER NOT NULL DEFAULT 0;
 
     INSERT INTO schema_version VALUES (50) ON CONFLICT (version) DO UPDATE SET version=50;
+    """),
+
+    # ── v51: Gen 6.0 Pillar 2 — Monte Carlo Forecast Calibration Table ────────
+    (51, """
+    CREATE TABLE IF NOT EXISTS forecast_predictions (
+        prediction_id   BIGSERIAL PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+        project_id      INTEGER REFERENCES projects(project_id) ON DELETE CASCADE,
+        sprint_id       INTEGER REFERENCES sprints(sprint_id) ON DELETE SET NULL,
+        milestone_id    INTEGER REFERENCES project_milestones(milestone_id) ON DELETE SET NULL,
+        target_date     TIMESTAMPTZ NOT NULL,
+        predicted_prob  REAL NOT NULL CHECK (predicted_prob >= 0.0 AND predicted_prob <= 1.0),
+        p50_days        REAL NOT NULL DEFAULT 0.0,
+        p80_days        REAL NOT NULL DEFAULT 0.0,
+        p95_days        REAL NOT NULL DEFAULT 0.0,
+        remaining_items INTEGER NOT NULL DEFAULT 0,
+        actual_outcome  SMALLINT CHECK (actual_outcome IN (0, 1)),
+        resolved_at     TIMESTAMPTZ,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_forecast_predictions_scope
+        ON forecast_predictions(project_id, user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_forecast_predictions_pending
+        ON forecast_predictions(target_date)
+        WHERE actual_outcome IS NULL;
+
+    INSERT INTO schema_version VALUES (51) ON CONFLICT (version) DO UPDATE SET version=51;
     """),
 ]
 
