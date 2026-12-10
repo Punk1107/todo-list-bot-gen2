@@ -843,6 +843,14 @@ class TasksCog(commands.Cog, name="Tasks"):
             and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
         )
         allow_force_signoff = bool(force and (is_owner or is_same_guild_admin))
+        if not allow_force_signoff:
+            review_ok, review_state = await assign_service.is_review_gate_satisfied(task_id)
+            if not review_ok and review_state is not None:
+                await interaction.followup.send(
+                    f"🛡️ {t('review_gate_blocked', lang, task_id=task_id, done=len(review_state.approved_by), total=review_state.required_approvals)}",
+                    ephemeral=True,
+                )
+                return
         signoff_res = await assign_service.handle_task_completion_attempt(
             task_id, uid, role_member_ids=role_members, force=allow_force_signoff, summary=summary_pre
         )

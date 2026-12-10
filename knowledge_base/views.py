@@ -12,7 +12,13 @@ import discord
 from discord import ui
 
 from knowledge_base import service as doc_service
-from knowledge_base.models import ProjectDocument, extract_snippet, split_markdown_pages
+from knowledge_base.models import (
+    DocBacklink,
+    DocDiffResult,
+    ProjectDocument,
+    extract_snippet,
+    split_markdown_pages,
+)
 from locales.i18n import t
 from utils.helpers import get_user_lang
 
@@ -154,7 +160,7 @@ class DocEditModal(ui.Modal):
 
 
 class DocViewerView(ui.View):
-    """Paginated Markdown Wiki viewer with Edit, Export .md, and Delete actions."""
+    """Paginated Markdown Wiki viewer with Edit, Export .md, History, Backlinks, and Delete actions."""
 
     def __init__(
         self,
@@ -163,12 +169,14 @@ class DocViewerView(ui.View):
         user_id: str,
         lang: str = "th",
         page: int = 0,
+        backlinks: Optional[list[DocBacklink]] = None,
     ) -> None:
         super().__init__(timeout=300)
         self.doc = doc
         self.guild_id = guild_id
         self.user_id = user_id
         self.lang = lang
+        self.backlinks: list[DocBacklink] = list(backlinks or [])
         self.pages = split_markdown_pages(doc.content_markdown)
         self.page = max(0, min(page, len(self.pages) - 1))
         self._sync_buttons()
@@ -206,6 +214,16 @@ class DocViewerView(ui.View):
             description=f"{header}{body}"[:4090],
             color=0x3B82F6,
         )
+        if self.backlinks:
+            ref_lines = [
+                f"• **#{bl.source_doc_id} {bl.source_title}** (`/{bl.source_slug or bl.source_doc_id}`)"
+                for bl in self.backlinks[:8]
+            ]
+            embed.add_field(
+                name=f"🔗 {t('doc_referenced_by', self.lang)}",
+                value="\n".join(ref_lines)[:1024],
+                inline=False,
+            )
         embed.set_footer(
             text=f"📄 {self.page + 1}/{len(self.pages)} · {t('footer_text', self.lang)}"
         )
@@ -303,6 +321,174 @@ class DocViewerView(ui.View):
             content=t("doc_deleted_msg", lang, doc_id=self.doc.doc_id, title=self.doc.title),
             embed=None,
             view=self,
+        )
+
+    @ui.button(label="📜 History", style=discord.ButtonStyle.secondary, row=1)
+    async def history_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if not await self._verify_access(interaction, require_write=False):
+            return
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        is_admin = _is_admin(interaction.user, interaction.guild)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            diff_res = await doc_service.get_doc_revision_diff(
+                guild_id=self.guild_id,
+                doc_ref=self.doc.doc_id,
+                user_id=uid,
+                is_guild_admin=is_admin,
+            )
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
+            await interaction.followup.send(t(str(exc), lang), ephemeral=True)
+            return
+        rev_view = DocRevisionDiffView(diff_res, self.guild_id, uid, lang, is_guild_admin=is_admin)
+        await interaction.followup.send(embed=rev_view.make_embed(), view=rev_view, ephemeral=True)
+
+
+class _DocRevisionSelect(ui.Select):
+    """Select dropdown for browsing historical document revisions (Feature 50)."""
+
+    def __init__(self, parent_view: "DocRevisionDiffView") -> None:
+        sel_id = parent_view.diff.selected_revision.revision_id if parent_view.diff.selected_revision else None
+        options = []
+        for rev in parent_view.diff.revisions[:25]:
+            ts = rev.created_at.strftime("%m-%d %H:%M") if isinstance(rev.created_at, datetime) else str(rev.created_at)[:11]
+            icon = "↩️" if rev.change_source == "rollback" else "✏️"
+            options.append(
+                discord.SelectOption(
+                    label=f"Rev #{rev.revision_id} ({ts})"[:100],
+                    value=str(rev.revision_id),
+                    emoji=icon,
+                    description=f"{rev.previous_title[:45]} -> {rev.new_title[:45]}"[:100],
+                    default=(rev.revision_id == sel_id),
+                )
+            )
+        super().__init__(
+            placeholder=t("doc_rev_select_ph", parent_view.lang)[:150],
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+        self.parent_view = parent_view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if str(interaction.user.id) != self.parent_view.user_id:
+            await interaction.response.send_message(t("permission_denied", self.parent_view.lang), ephemeral=True)
+            return
+        rev_id = int(self.values[0])
+        await interaction.response.defer()
+        new_diff = await doc_service.get_doc_revision_diff(
+            guild_id=self.parent_view.guild_id,
+            doc_ref=self.parent_view.diff.doc_id,
+            user_id=self.parent_view.user_id,
+            revision_id=rev_id,
+            is_guild_admin=self.parent_view.is_guild_admin,
+        )
+        updated_view = DocRevisionDiffView(
+            new_diff,
+            self.parent_view.guild_id,
+            self.parent_view.user_id,
+            self.parent_view.lang,
+            is_guild_admin=self.parent_view.is_guild_admin,
+        )
+        await interaction.edit_original_response(embed=updated_view.make_embed(), view=updated_view)
+
+
+class DocRevisionDiffView(ui.View):
+    """Interactive Unified Diff viewer & One-Click Rollback UI for Wiki Documents (Feature 50)."""
+
+    def __init__(
+        self,
+        diff: DocDiffResult,
+        guild_id: str,
+        user_id: str,
+        lang: str,
+        *,
+        is_guild_admin: bool = False,
+    ) -> None:
+        super().__init__(timeout=300)
+        self.diff = diff
+        self.guild_id = guild_id
+        self.user_id = user_id
+        self.lang = lang
+        self.is_guild_admin = is_guild_admin
+        if diff.revisions:
+            self.add_item(_DocRevisionSelect(self))
+        has_sel = diff.selected_revision is not None
+        self.rollback_btn.disabled = not (has_sel and diff.can_rollback)
+        self.download_diff_btn.disabled = not has_sel
+
+    def make_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title=f"📜 {t('doc_rev_title', self.lang, doc_id=self.diff.doc_id, title=self.diff.doc_title)}"[:256],
+            color=0x5865F2,
+        )
+        if not self.diff.selected_revision:
+            embed.description = f"> {t('doc_rev_empty', self.lang)}"
+            embed.set_footer(text=t("footer_text", self.lang))
+            return embed
+
+        rev = self.diff.selected_revision
+        ts = rev.created_at.strftime("%Y-%m-%d %H:%M UTC") if isinstance(rev.created_at, datetime) else str(rev.created_at)[:16]
+        source_badge = "↩️ Rollback" if rev.change_source == "rollback" else "✏️ Edit"
+        meta = (
+            f"**Rev #{rev.revision_id}** · {source_badge} · ✍️ <@{rev.edited_by or '0'}> · 🕒 `{ts}`\n"
+            f"Diff stats: `+{self.diff.added_lines}` / `-{self.diff.removed_lines}` lines"
+        )
+        diff_body = self.diff.preview_diff or "(no textual line changes)"
+        embed.description = f"{meta}\n```diff\n{diff_body[:3400]}\n```"[:4090]
+        embed.set_footer(text=t("doc_rev_footer", self.lang, count=len(self.diff.revisions)))
+        return embed
+
+    @ui.button(label="↩️ Rollback", style=discord.ButtonStyle.danger, row=1)
+    async def rollback_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
+        if not self.diff.selected_revision:
+            await interaction.response.send_message(t("doc_rev_empty", self.lang), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        rev_id = self.diff.selected_revision.revision_id
+        try:
+            await doc_service.rollback_document(
+                guild_id=self.guild_id,
+                doc_id=self.diff.doc_id,
+                revision_id=rev_id,
+                actor_id=self.user_id,
+                is_guild_admin=self.is_guild_admin,
+            )
+            new_diff = await doc_service.get_doc_revision_diff(
+                guild_id=self.guild_id,
+                doc_ref=self.diff.doc_id,
+                user_id=self.user_id,
+                is_guild_admin=self.is_guild_admin,
+            )
+        except (doc_service.DocumentNotFound, doc_service.DocumentAccessDenied, doc_service.DocumentValidationError) as exc:
+            await interaction.followup.send(t(str(exc), self.lang), ephemeral=True)
+            return
+        updated_view = DocRevisionDiffView(
+            new_diff, self.guild_id, self.user_id, self.lang, is_guild_admin=self.is_guild_admin
+        )
+        await interaction.edit_original_response(
+            content=t("doc_rev_rollback_ok", self.lang, revision_id=rev_id, doc_id=self.diff.doc_id),
+            embed=updated_view.make_embed(),
+            view=updated_view,
+        )
+
+    @ui.button(label="📥 Download .diff", style=discord.ButtonStyle.secondary, row=1)
+    async def download_diff_btn(self, interaction: discord.Interaction, button: ui.Button) -> None:
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
+            return
+        if not self.diff.selected_revision:
+            return
+        payload = (self.diff.full_diff or "(no changes)").encode("utf-8")
+        fname = f"doc-{self.diff.doc_id}-rev-{self.diff.selected_revision.revision_id}.diff"
+        await interaction.response.send_message(
+            file=discord.File(io.BytesIO(payload), filename=fname),
+            ephemeral=True,
         )
 
 

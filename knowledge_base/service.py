@@ -3,18 +3,66 @@ knowledge_base/service.py — CRUD, access control, and PostgreSQL tsvector Hybr
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Optional
+import re
+from typing import Any, Optional
 
 from core.database import db
 from core.security import validator
-from knowledge_base.models import DocType, ProjectDocument, slugify_title
+from knowledge_base.models import (
+    DocBacklink,
+    DocDiffResult,
+    DocRevision,
+    DocType,
+    ProjectDocument,
+    slugify_title,
+)
 from utils.helpers import ensure_user
 
 log = logging.getLogger(__name__)
 
 MAX_DOC_TITLE_LEN = 150
 MAX_DOC_CONTENT_LEN = 12000
+
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_WIKI_LINK_RE = re.compile(r"\[\[([^\[\]\n]{1,120})\]\]")
+_TASK_REF_RE = re.compile(r"^#(\d{1,10})$")
+
+
+def _db_can_query(fn: Any) -> bool:
+    """Return True when DB pool is active or the method is explicitly mocked in unit tests."""
+    return getattr(db, "_pool", None) is not None or hasattr(fn, "assert_called")
+
+
+def parse_wiki_links(content_markdown: str) -> tuple[list[str], list[int]]:
+    """
+    Parse [[doc-slug]] and [[#task_id]] links from Markdown (ignoring fenced code blocks).
+    Supports Obsidian-style aliases like [[doc-slug|Display Label]].
+    Returns (unique_doc_slugs_lower, unique_task_ids).
+    """
+    stripped = _CODE_FENCE_RE.sub("", content_markdown or "")
+    doc_slugs: list[str] = []
+    task_ids: list[int] = []
+    seen_slugs: set[str] = set()
+    seen_tasks: set[int] = set()
+
+    for match in _WIKI_LINK_RE.finditer(stripped):
+        raw = match.group(1).split("|", 1)[0].strip()
+        if not raw:
+            continue
+        t_m = _TASK_REF_RE.match(raw)
+        if t_m:
+            tid = int(t_m.group(1))
+            if 0 < tid <= 2_147_483_647 and tid not in seen_tasks:
+                seen_tasks.add(tid)
+                task_ids.append(tid)
+        else:
+            slug = slugify_title(raw)
+            if slug and slug not in seen_slugs:
+                seen_slugs.add(slug)
+                doc_slugs.append(slug)
+    return doc_slugs, task_ids
 
 
 class DocumentNotFound(Exception):
@@ -203,7 +251,18 @@ async def create_document(
         await collab_service.log_activity(
             resolved_project_id, guild_id, author_id, "doc_created", f"#{row['doc_id']} {clean_title}"
         )
-    return ProjectDocument.from_row(row)
+    created_doc = ProjectDocument.from_row(row)
+    if _db_can_query(db.aexecute):
+        try:
+            await sync_doc_backlinks(
+                doc_id=created_doc.doc_id,
+                guild_id=guild_id,
+                project_id=resolved_project_id,
+                content_markdown=clean_body,
+            )
+        except Exception as exc:
+            log.warning("Backlink sync after create_document(%s) failed: %s", created_doc.doc_id, exc)
+    return created_doc
 
 
 async def get_document(
@@ -304,6 +363,21 @@ async def update_document(
 
     new_type = _normalize_doc_type(doc_type) if doc_type is not None else doc.doc_type
 
+    # Feature 50: Record pre-edit snapshot in doc_revisions whenever title/content changes
+    if (new_title != doc.title or new_body != doc.content_markdown) and _db_can_query(db.aexecute):
+        try:
+            await record_doc_revision(
+                doc_id=doc_id,
+                edited_by=actor_id,
+                previous_title=doc.title,
+                new_title=new_title,
+                previous_content=doc.content_markdown,
+                new_content=new_body,
+                change_source="edit",
+            )
+        except Exception as exc:
+            log.warning("Doc revision snapshot failed for doc %s: %s", doc_id, exc)
+
     row = await db.afetchone(
         """UPDATE project_documents
               SET title = $1,
@@ -322,7 +396,18 @@ async def update_document(
         await collab_service.log_activity(
             doc.project_id, guild_id, actor_id, "doc_updated", f"#{doc_id} {new_title}"
         )
-    return ProjectDocument.from_row(row)
+    updated_doc = ProjectDocument.from_row(row)
+    if _db_can_query(db.aexecute):
+        try:
+            await sync_doc_backlinks(
+                doc_id=updated_doc.doc_id,
+                guild_id=guild_id,
+                project_id=doc.project_id,
+                content_markdown=new_body,
+            )
+        except Exception as exc:
+            log.warning("Backlink sync after update_document(%s) failed: %s", doc_id, exc)
+    return updated_doc
 
 
 async def delete_document(
@@ -648,3 +733,430 @@ async def ask_documents(
         meta["highlighted"] = highlight_passage_terms(meta["passage"], clean_q)
         results.append(meta)
     return results
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 49: Wiki [[slug]] / [[#task_id]] Backlinks & Knowledge Graph
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def sync_doc_backlinks(
+    doc_id: int,
+    guild_id: str,
+    project_id: Optional[int],
+    content_markdown: str,
+) -> int:
+    """Parse internal wiki links and atomically refresh `doc_backlinks` for `doc_id`."""
+    slugs, task_ids = parse_wiki_links(content_markdown)
+
+    await db.aexecute("DELETE FROM doc_backlinks WHERE source_doc_id = $1", (doc_id,))
+
+    inserted = 0
+    if slugs:
+        slug_rows = await db.afetchall(
+            """SELECT doc_id, LOWER(slug) AS slug
+               FROM project_documents
+               WHERE guild_id = $1
+                 AND slug IS NOT NULL
+                 AND LOWER(slug) = ANY($2::TEXT[])""",
+            (guild_id, slugs),
+        )
+        slug_to_id = {str(r["slug"]): int(r["doc_id"]) for r in (slug_rows or [])}
+        for slug in slugs[:40]:
+            target_id = slug_to_id.get(slug)
+            if target_id == doc_id:
+                continue
+            await db.aexecute(
+                """INSERT INTO doc_backlinks
+                       (source_doc_id, target_type, target_doc_id, target_task_id, raw_target, guild_id)
+                   VALUES ($1, 'doc', $2, NULL, $3, $4)
+                   ON CONFLICT (source_doc_id, target_type, raw_target) DO UPDATE
+                     SET target_doc_id = EXCLUDED.target_doc_id""",
+                (doc_id, target_id, slug, guild_id),
+            )
+            inserted += 1
+
+    if task_ids:
+        t_rows = await db.afetchall(
+            """SELECT task_id
+               FROM tasks
+               WHERE task_id = ANY($1::INTEGER[])
+                 AND is_deleted = FALSE
+                 AND (guild_id = $2 OR project_id = $3)""",
+            (task_ids, guild_id, project_id or -1),
+        )
+        valid_tids = {int(r["task_id"]) for r in (t_rows or [])}
+        for tid in task_ids[:40]:
+            await db.aexecute(
+                """INSERT INTO doc_backlinks
+                       (source_doc_id, target_type, target_doc_id, target_task_id, raw_target, guild_id)
+                   VALUES ($1, 'task', NULL, $2, $3, $4)
+                   ON CONFLICT (source_doc_id, target_type, raw_target) DO UPDATE
+                     SET target_task_id = EXCLUDED.target_task_id""",
+                (doc_id, tid if tid in valid_tids else None, f"#{tid}", guild_id),
+            )
+            inserted += 1
+
+    db.query_cache.invalidate_table("doc_backlinks")
+    return inserted
+
+
+async def get_doc_backlinks(doc_id: int, guild_id: str, limit: int = 12) -> list[DocBacklink]:
+    """Return documents that link to `doc_id` via `[[slug]]` (Referenced By)."""
+    if not _db_can_query(db.afetchall):
+        return []
+    rows = await db.afetchall(
+        """SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
+           FROM doc_backlinks b
+           JOIN project_documents pd ON pd.doc_id = b.source_doc_id
+           WHERE b.target_doc_id = $1
+             AND b.guild_id = $2
+           ORDER BY pd.updated_at DESC
+           LIMIT $3""",
+        (doc_id, guild_id, max(1, min(25, int(limit)))),
+    )
+    return [
+        DocBacklink(
+            source_doc_id=int(r["source_doc_id"]),
+            source_title=str(r["source_title"]),
+            source_slug=r.get("source_slug"),
+            raw_target=str(r["raw_target"]),
+        )
+        for r in (rows or [])
+    ]
+
+
+async def build_knowledge_graph_data(
+    guild_id: str,
+    user_id: str,
+    *,
+    project_id: Optional[int] = None,
+    is_guild_admin: bool = False,
+) -> dict[str, Any]:
+    """
+    Build authorized Wiki Knowledge Graph with PageRank (F109) & Louvain Modularity (F128).
+    """
+    from portal.graph_math import compute_louvain_communities, compute_pagerank
+
+    docs = await list_or_search_documents(
+        guild_id=guild_id,
+        user_id=user_id,
+        project_id=project_id,
+        limit=60,
+        is_guild_admin=is_guild_admin,
+        include_content=False,
+    )
+    if not docs:
+        return {
+            "nodes": [],
+            "edges": [],
+            "pagerank": {},
+            "communities": {},
+            "modularity": 0.0,
+            "keystone_docs": [],
+        }
+
+    doc_ids = [d.doc_id for d in docs]
+    doc_id_set = set(doc_ids)
+    nodes: list[dict[str, Any]] = [
+        {"id": f"doc:{d.doc_id}", "label": d.slug or d.title, "title": d.title, "doc_id": d.doc_id, "kind": "doc"}
+        for d in docs
+    ]
+    node_set = {n["id"] for n in nodes}
+
+    link_rows = await db.afetchall(
+        """SELECT source_doc_id, target_type, target_doc_id, target_task_id, raw_target
+           FROM doc_backlinks
+           WHERE source_doc_id = ANY($1::INTEGER[])
+             AND guild_id = $2""",
+        (doc_ids, guild_id),
+    )
+
+    edges: list[tuple[str, str]] = []
+    weighted_edges: list[tuple[str, str, float]] = []
+    seen_edges: set[tuple[str, str]] = set()
+
+    for r in (link_rows or []):
+        src = f"doc:{int(r['source_doc_id'])}"
+        if r["target_type"] == "doc" and r.get("target_doc_id") is not None:
+            td = int(r["target_doc_id"])
+            if td not in doc_id_set:
+                continue
+            dst = f"doc:{td}"
+        elif r["target_type"] == "task" and r.get("target_task_id") is not None:
+            tt = int(r["target_task_id"])
+            dst = f"task:{tt}"
+            if dst not in node_set:
+                nodes.append({"id": dst, "label": f"Task #{tt}", "title": f"Task #{tt}", "kind": "task"})
+                node_set.add(dst)
+        else:
+            continue
+
+        if src != dst and (src, dst) not in seen_edges:
+            seen_edges.add((src, dst))
+            edges.append((src, dst))
+            weighted_edges.append((src, dst, 1.0))
+
+    all_node_ids = [n["id"] for n in nodes]
+    pr = compute_pagerank(all_node_ids, edges)
+    communities, modularity = compute_louvain_communities(all_node_ids, weighted_edges)
+
+    doc_nodes = [n for n in nodes if n["kind"] == "doc"]
+    keystone_docs = sorted(
+        [
+            {
+                "doc_id": n["doc_id"],
+                "title": n["title"],
+                "slug": n["label"],
+                "pagerank": round(pr.get(n["id"], 0.0), 4),
+                "cluster": communities.get(n["id"], 0),
+            }
+            for n in doc_nodes
+        ],
+        key=lambda x: (-x["pagerank"], x["doc_id"]),
+    )[:5]
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "pagerank": pr,
+        "communities": communities,
+        "modularity": modularity,
+        "keystone_docs": keystone_docs,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 50: Document Revision History, Unified Diff & Rollback
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def record_doc_revision(
+    doc_id: int,
+    edited_by: str,
+    previous_title: str,
+    new_title: str,
+    previous_content: str,
+    new_content: str,
+    change_source: str = "edit",
+) -> None:
+    """Persist a historical snapshot before updating or rolling back a wiki document."""
+    src = change_source if change_source in ("edit", "rollback") else "edit"
+    await ensure_user(str(edited_by))
+    await db.aexecute(
+        """INSERT INTO doc_revisions
+               (doc_id, edited_by, previous_title, new_title, previous_content, new_content, change_source)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+        (doc_id, str(edited_by), previous_title, new_title, previous_content, new_content, src),
+    )
+    db.query_cache.invalidate_table("doc_revisions")
+
+
+async def get_doc_revisions(
+    guild_id: str,
+    doc_ref: str | int,
+    user_id: str,
+    *,
+    is_guild_admin: bool = False,
+    limit: int = 25,
+) -> tuple[ProjectDocument, list[DocRevision]]:
+    """Fetch authorized wiki document and its recent revisions (newest first)."""
+    doc = await get_document(guild_id, doc_ref, user_id, is_guild_admin=is_guild_admin)
+    rows = await db.afetchall(
+        """SELECT revision_id, doc_id, edited_by, previous_title, new_title,
+                  previous_content, new_content, change_source, created_at
+           FROM doc_revisions
+           WHERE doc_id = $1
+           ORDER BY created_at DESC, revision_id DESC
+           LIMIT $2""",
+        (doc.doc_id, max(1, min(50, int(limit)))),
+    )
+    return doc, [DocRevision.from_row(r) for r in (rows or [])]
+
+
+async def get_doc_revision_diff(
+    guild_id: str,
+    doc_ref: str | int,
+    user_id: str,
+    *,
+    revision_id: Optional[int] = None,
+    is_guild_admin: bool = False,
+) -> DocDiffResult:
+    """Build unified diff payload comparing selected revision snapshot vs current/new version."""
+    from history_reporting.service import compute_unified_diff
+
+    doc, revisions = await get_doc_revisions(
+        guild_id, doc_ref, user_id, is_guild_admin=is_guild_admin
+    )
+
+    can_rollback = False
+    if doc.project_id is not None:
+        try:
+            await _verify_scope_access(
+                guild_id=guild_id,
+                user_id=user_id,
+                project_id=doc.project_id,
+                require_write=True,
+                is_guild_admin=is_guild_admin,
+            )
+            can_rollback = True
+        except (DocumentAccessDenied, DocumentValidationError):
+            can_rollback = False
+    else:
+        can_rollback = (doc.author_id == user_id) or is_guild_admin
+
+    if not revisions:
+        return DocDiffResult(
+            doc_id=doc.doc_id,
+            doc_title=doc.title,
+            doc_slug=doc.slug,
+            revisions=[],
+            selected_revision=None,
+            preview_diff="",
+            full_diff="",
+            added_lines=0,
+            removed_lines=0,
+            truncated=False,
+            can_rollback=can_rollback,
+        )
+
+    selected = next(
+        (r for r in revisions if revision_id is not None and r.revision_id == revision_id),
+        revisions[0],
+    )
+    preview, added, removed, full_diff, truncated = await asyncio.to_thread(
+        compute_unified_diff,
+        selected.previous_content,
+        selected.new_content,
+        f"doc-{doc.doc_id}@rev-{selected.revision_id}-before",
+        f"doc-{doc.doc_id}@rev-{selected.revision_id}-after",
+    )
+    return DocDiffResult(
+        doc_id=doc.doc_id,
+        doc_title=doc.title,
+        doc_slug=doc.slug,
+        revisions=revisions,
+        selected_revision=selected,
+        preview_diff=preview,
+        full_diff=full_diff,
+        added_lines=added,
+        removed_lines=removed,
+        truncated=truncated,
+        can_rollback=can_rollback,
+    )
+
+
+async def rollback_document(
+    guild_id: str,
+    doc_id: int,
+    revision_id: int,
+    actor_id: str,
+    *,
+    is_guild_admin: bool = False,
+) -> ProjectDocument:
+    """
+    Revert a wiki document to `revision.previous_title` and `revision.previous_content`,
+    recording a non-destructive compensating `rollback` snapshot first.
+    """
+    doc = await get_document(guild_id, doc_id, actor_id, is_guild_admin=is_guild_admin)
+    if doc.project_id is not None:
+        await _verify_scope_access(
+            guild_id=guild_id,
+            user_id=actor_id,
+            project_id=doc.project_id,
+            require_write=True,
+            is_guild_admin=is_guild_admin,
+        )
+    elif doc.author_id != actor_id and not is_guild_admin:
+        raise DocumentAccessDenied("permission_denied")
+
+    rev_row = await db.afetchone(
+        """SELECT revision_id, doc_id, previous_title, previous_content
+           FROM doc_revisions
+           WHERE revision_id = $1 AND doc_id = $2""",
+        (revision_id, doc_id),
+    )
+    if not rev_row:
+        raise DocumentNotFound("doc_rev_not_found")
+
+    target_title = str(rev_row["previous_title"])
+    target_content = str(rev_row["previous_content"])
+
+    await record_doc_revision(
+        doc_id=doc_id,
+        edited_by=actor_id,
+        previous_title=doc.title,
+        new_title=target_title,
+        previous_content=doc.content_markdown,
+        new_content=target_content,
+        change_source="rollback",
+    )
+    updated_row = await db.afetchone(
+        """UPDATE project_documents
+              SET title = $1,
+                  content_markdown = $2,
+                  updated_at = NOW()
+            WHERE doc_id = $3
+           RETURNING doc_id, guild_id, project_id, task_id, title, slug, doc_type,
+                     content_markdown, author_id, created_at, updated_at""",
+        (target_title, target_content, doc_id),
+    )
+    db.query_cache.invalidate_tables(["project_documents", "doc_revisions"])
+    await db.alog_action(actor_id, "doc_rollback", str(doc_id), f"rev={revision_id}")
+
+    updated = ProjectDocument.from_row(updated_row)
+    if _db_can_query(db.aexecute):
+        try:
+            await sync_doc_backlinks(
+                doc_id=updated.doc_id,
+                guild_id=guild_id,
+                project_id=doc.project_id,
+                content_markdown=target_content,
+            )
+        except Exception as exc:
+            log.warning("Backlink sync after rollback_document(%s) failed: %s", doc_id, exc)
+    return updated
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gen 6.0 Feature 55: Project Onboarding Handbook Bundle
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def get_project_onboarding_bundle(
+    project_id: int,
+    guild_id: str,
+) -> dict[str, list[ProjectDocument]]:
+    """
+    Fetch `onboarding` handbook docs and top essential SOP/Requirement/Design docs
+    for a project so new members receive an automated onboarding DM.
+    """
+    if not _db_can_query(db.afetchall):
+        return {"onboarding_docs": [], "essential_docs": []}
+    rows = await db.afetchall(
+        """SELECT doc_id, guild_id, project_id, task_id, title, slug, doc_type,
+                  content_markdown, author_id, created_at, updated_at
+           FROM project_documents
+           WHERE project_id = $1
+             AND (guild_id = $2 OR guild_id IS NULL)
+             AND doc_type IN ('onboarding', 'sop', 'requirement', 'design')
+           ORDER BY CASE doc_type
+                        WHEN 'onboarding' THEN 0
+                        WHEN 'sop' THEN 1
+                        WHEN 'requirement' THEN 2
+                        ELSE 3
+                    END,
+                    updated_at DESC
+           LIMIT 12""",
+        (int(project_id), str(guild_id)),
+    )
+    onboarding_docs: list[ProjectDocument] = []
+    essential_docs: list[ProjectDocument] = []
+    for r in (rows or []):
+        doc = ProjectDocument.from_row(r)
+        if doc.doc_type == DocType.ONBOARDING.value:
+            onboarding_docs.append(doc)
+        else:
+            essential_docs.append(doc)
+    return {
+        "onboarding_docs": onboarding_docs[:3],
+        "essential_docs": essential_docs[:5],
+    }
+

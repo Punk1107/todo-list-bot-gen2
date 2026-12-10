@@ -464,6 +464,7 @@ async def add_member(
     await require_role(project, actor_id, "lead", is_guild_admin, caller_guild_id=guild_id)
     from utils.helpers import ensure_user
     await ensure_user(target_user_id)
+    prior = await get_member_role(project_id, target_user_id)
     await db.execute(
         """INSERT INTO project_members (project_id, user_id, role)
            VALUES ($1,$2,$3)
@@ -472,6 +473,8 @@ async def add_member(
     )
     await log_activity(project_id, guild_id, actor_id, "member_added",
                        f"{target_user_id} as {role}")
+    # Tag whether this user is brand-new to the project (used by Feature 55 Onboarding Auto-DM)
+    setattr(project, "_is_new_member", prior is None)
     return project
 
 
@@ -558,12 +561,82 @@ async def send_project_invite_dm(
 
     try:
         await target_user.send(embed=embed)
+        # Feature 55: Auto-DM Project Onboarding Handbook & Essential Docs for newly added members
+        if getattr(project, "_is_new_member", True):
+            await send_project_onboarding_dm(target_user, project, lang=lang)
         return True
     except discord.Forbidden:
         log.debug("Could not send project invite DM to %s (DMs disabled)", target_user.id)
         return False
     except Exception as exc:
         log.warning("send_project_invite_dm failed for %s: %s", target_user.id, exc)
+        return False
+
+
+async def send_project_onboarding_dm(
+    target_user: discord.User | discord.Member,
+    project: Project,
+    *,
+    lang: Optional[str] = None,
+) -> bool:
+    """
+    Gen 6.0 Feature 55: Send the project's `onboarding` Wiki handbook & essential docs list
+    via DM when a new member joins the project. Silently no-ops if no onboarding docs exist.
+    """
+    from knowledge_base import service as doc_service
+    from locales.i18n import t
+    from utils.helpers import get_user_lang
+
+    try:
+        bundle = await doc_service.get_project_onboarding_bundle(project.project_id, project.guild_id)
+    except Exception as exc:
+        log.warning("Could not load onboarding docs for project %s: %s", project.project_id, exc)
+        return False
+
+    onboarding_docs = bundle.get("onboarding_docs") or []
+    essential_docs = bundle.get("essential_docs") or []
+    if not onboarding_docs:
+        return False
+
+    eff_lang = lang
+    if not eff_lang:
+        try:
+            eff_lang = await get_user_lang(str(target_user.id))
+        except Exception:
+            eff_lang = "th"
+
+    primary = onboarding_docs[0]
+    preview_body = (primary.content_markdown or "").strip()
+    if len(preview_body) > 2200:
+        preview_body = preview_body[:2190].rstrip() + "\n… *(use `/doc view` for full handbook)*"
+
+    embed = discord.Embed(
+        title=f"🎒 {t('doc_onboarding_dm_title', eff_lang, project=project.name)}"[:256],
+        description=f"**{primary.title}** (`/{primary.slug or primary.doc_id}`)\n\n{preview_body}"[:4090],
+        color=0x57F287,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+    extra_docs = onboarding_docs[1:] + essential_docs
+    if extra_docs:
+        doc_lines = [
+            f"• {d.type_emoji} **{d.title}** — `/doc view document:{d.slug or d.doc_id}`"
+            for d in extra_docs[:6]
+        ]
+        embed.add_field(
+            name=f"📚 {t('doc_onboarding_essential_field', eff_lang)}",
+            value="\n".join(doc_lines)[:1024],
+            inline=False,
+        )
+    embed.set_footer(text=f"🎒 Onboarding Handbook · {project.emoji} {project.name}")
+
+    try:
+        await target_user.send(embed=embed)
+        return True
+    except discord.Forbidden:
+        return False
+    except Exception as exc:
+        log.warning("Failed to send onboarding handbook DM to %s: %s", target_user.id, exc)
         return False
 
 
@@ -1524,6 +1597,15 @@ async def update_task_status(
 
     if new_status == "Completed":
         if task.status != "Completed":
+            if not is_home_admin:
+                from assignments import service as assign_service
+                review_ok, review_state = await assign_service.is_review_gate_satisfied(task_id)
+                if not review_ok and review_state is not None:
+                    raise ProjectPermissionError(
+                        f"Task #{task_id} requires Peer Review approval "
+                        f"({len(review_state.approved_by)}/{review_state.required_approvals}). "
+                        f"Use /assign review task_id:{task_id}."
+                    )
             if getattr(task, "assignment_mode", "first_wins") == "all_signoff":
                 from assignments import service as assign_service
                 try:
@@ -1566,6 +1648,7 @@ async def update_task_status(
 
     action_map = {
         "In_Progress": "task_started",
+        "In_Review":   "task_in_review",
         "Completed":   "task_completed",
         "Cancelled":   "task_cancelled",
         "Pending":     "task_created",   # re-open
@@ -1683,7 +1766,7 @@ async def get_project_board(
     return BoardData(
         project     = project,
         pending     = [t for t in tasks if t.status == "Pending"],
-        in_progress = [t for t in tasks if t.status == "In_Progress"],
+        in_progress = [t for t in tasks if t.status in ("In_Progress", "In_Review")],
         completed   = [t for t in tasks if t.status == "Completed"],
         cancelled   = [t for t in tasks if t.status == "Cancelled"],
         wip_limit   = wip_limit,
@@ -1706,10 +1789,10 @@ async def get_project_stats(project_id: int, guild_id: str) -> ProjectStats:
     count_sql = """SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='Pending'     THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN status='In_Progress' THEN 1 ELSE 0 END) AS in_progress,
+            SUM(CASE WHEN status IN ('In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS in_progress,
             SUM(CASE WHEN status='Completed'   THEN 1 ELSE 0 END) AS completed,
             SUM(CASE WHEN status='Cancelled'   THEN 1 ELSE 0 END) AS cancelled,
-            SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+            SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
                       AND NULLIF(TRIM(deadline), '') IS NOT NULL
                       AND deadline < $1 THEN 1 ELSE 0 END) AS overdue
            FROM tasks

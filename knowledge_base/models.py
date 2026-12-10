@@ -14,6 +14,7 @@ class DocType(str, Enum):
     REQUIREMENT = "requirement"
     DESIGN      = "design"
     SOP         = "sop"
+    ONBOARDING  = "onboarding"
     GENERAL     = "general"
 
 
@@ -21,6 +22,7 @@ DOC_TYPE_EMOJI: dict[str, str] = {
     DocType.REQUIREMENT.value: "📋",
     DocType.DESIGN.value:      "🎨",
     DocType.SOP.value:         "📘",
+    DocType.ONBOARDING.value:  "🎒",
     DocType.GENERAL.value:     "📄",
 }
 
@@ -151,4 +153,61 @@ class ProjectDocument:
             project_name=row.get("project_name"),
             rank=float(row.get("rank") or 0.0),
         )
+
+
+@dataclass(frozen=True)
+class DocBacklink:
+    """Incoming reference from another wiki document via [[slug]] syntax (Feature 49)."""
+    source_doc_id: int
+    source_title: str
+    source_slug: Optional[str]
+    raw_target: str
+
+
+@dataclass(frozen=True)
+class DocRevision:
+    """Historical snapshot of a wiki document before an edit or rollback (Feature 50)."""
+    revision_id: int
+    doc_id: int
+    edited_by: Optional[str]
+    previous_title: str
+    new_title: str
+    previous_content: str
+    new_content: str
+    change_source: str = "edit"
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "DocRevision":
+        created = row.get("created_at") or datetime.now(timezone.utc)
+        if isinstance(created, str):
+            created = datetime.fromisoformat(created)
+        return cls(
+            revision_id=int(row["revision_id"]),
+            doc_id=int(row["doc_id"]),
+            edited_by=str(row["edited_by"]) if row.get("edited_by") is not None else None,
+            previous_title=str(row.get("previous_title") or ""),
+            new_title=str(row.get("new_title") or ""),
+            previous_content=str(row.get("previous_content") or ""),
+            new_content=str(row.get("new_content") or ""),
+            change_source=str(row.get("change_source") or "edit"),
+            created_at=created,
+        )
+
+
+@dataclass
+class DocDiffResult:
+    """Computed unified diff payload for a selected wiki document revision (Feature 50)."""
+    doc_id: int
+    doc_title: str
+    doc_slug: Optional[str]
+    revisions: list[DocRevision]
+    selected_revision: Optional[DocRevision]
+    preview_diff: str
+    full_diff: str
+    added_lines: int
+    removed_lines: int
+    truncated: bool
+    can_rollback: bool
+
 

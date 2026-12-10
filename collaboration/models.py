@@ -31,6 +31,7 @@ class ProjectRole(str, Enum):
 class SharedTaskStatus(str, Enum):
     PENDING     = "Pending"
     IN_PROGRESS = "In_Progress"
+    IN_REVIEW   = "In_Review"
     COMPLETED   = "Completed"
     CANCELLED   = "Cancelled"
 
@@ -226,6 +227,7 @@ class ProjectTask:
         return {
             "Pending":     "📋",
             "In_Progress": "⚡",
+            "In_Review":   "🔎",
             "Completed":   "✅",
             "Cancelled":   "❌",
         }.get(self.status, "❓")
