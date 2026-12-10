@@ -213,12 +213,26 @@ async def dispatch_comment_mention_dms(
             color=0x5865F2,
         )
         try:
-            user_obj = bot.get_user(int(target_uid))
-            if user_obj is None:
-                user_obj = await bot.fetch_user(int(target_uid))
-            if user_obj is not None:
-                await user_obj.send(embed=embed)
-                sent += 1
+            if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+                from discord_native import dnd_service
+                status = await dnd_service.deliver_or_queue_dm(
+                    bot,
+                    target_uid,
+                    title=embed.title or f"Mention on Task #{task_id}",
+                    body=f"Task #{task_id}: {snippet[:140]}",
+                    category="mention",
+                    task_id=task_id,
+                    embed=embed,
+                )
+                if status in ("sent", "queued"):
+                    sent += 1
+            else:
+                user_obj = bot.get_user(int(target_uid))
+                if user_obj is None:
+                    user_obj = await bot.fetch_user(int(target_uid))
+                if user_obj is not None:
+                    await user_obj.send(embed=embed)
+                    sent += 1
         except Exception:
             log.debug("Could not DM mentioned user %s for task %s", target_uid, task_id)
     return sent

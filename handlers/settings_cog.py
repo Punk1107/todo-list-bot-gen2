@@ -677,6 +677,67 @@ class SettingsCog(commands.Cog, name="Settings"):
             f"✅ {t('display_mode_updated', lang, mode=saved)}", ephemeral=True
         )
 
+    @settings_group.command(
+        name="dnd",
+        description="🌙 ตั้งช่วงเวลางดแจ้งเตือน DM ตาม Timezone (Quiet Hours) / Configure Quiet Hours DND",
+    )
+    @app_commands.describe(
+        enabled="เปิดหรือปิดโหมดงดรบกวน / Enable or disable Quiet Hours DND",
+        start="เวลาเริ่มงดแจ้งเตือน เช่น 22:00 (24 ชม.) / Quiet hours start (HH:MM)",
+        end="เวลาสิ้นสุดงดแจ้งเตือน เช่น 07:30 (24 ชม.) / Quiet hours end (HH:MM)",
+    )
+    @rate_limit_check("command")
+    async def settings_dnd(
+        self,
+        interaction: discord.Interaction,
+        enabled: Optional[bool] = None,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+    ) -> None:
+        from discord_native import dnd_service
+
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        await ensure_user(uid, lang)
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            if enabled is None and start is None and end is None:
+                cfg = await dnd_service.get_user_dnd_config(uid)
+            else:
+                cfg = await dnd_service.set_user_dnd_config(
+                    uid, enabled=enabled, start=start, end=end
+                )
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        queued_cnt = await dnd_service.get_pending_queue_count(uid)
+        active_now = dnd_service.is_in_quiet_hours(
+            enabled=cfg.enabled,
+            start_hhmm=cfg.start,
+            end_hhmm=cfg.end,
+            tz_name=cfg.timezone,
+        )
+        state_badge = "🌙 ON" if cfg.enabled else "🔔 OFF"
+        now_badge = "🔕 Currently in Quiet Hours" if active_now else "✅ Delivering DMs normally"
+        embed = discord.Embed(
+            title=t("dnd_settings_title", lang)[:256],
+            description=t(
+                "dnd_settings_desc",
+                lang,
+                status=state_badge,
+                start=cfg.start,
+                end=cfg.end,
+                tz=cfg.timezone,
+                queued=queued_cnt,
+            ),
+            color=0x5865F2 if cfg.enabled else 0x95A5A6,
+        )
+        embed.add_field(name="⏱️ Live Status", value=now_badge, inline=False)
+        embed.set_footer(text=t("footer_text", lang))
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
     theme_group = app_commands.Group(
         name="theme",
         description="🎨 ปรับแต่งสี ธีม และสร้างจานสี Hex ประจำตัว / Personalize & create custom palettes",

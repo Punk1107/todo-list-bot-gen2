@@ -304,6 +304,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
         self.deadline_dm_loop.start()
         self.weekly_retrospective_loop.start()
         self.janitor_loop.start()
+        self.dnd_flush_loop.start()
 
         log.info(
             "RemindersCog started — reminder=%dmin recurring=%dmin dm_reminder=%dmin",
@@ -320,6 +321,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
         self.deadline_dm_loop.cancel()
         self.weekly_retrospective_loop.cancel()
         self.janitor_loop.cancel()
+        self.dnd_flush_loop.cancel()
 
     # ── Reminder loop ─────────────────────────────────────────────────────────
 
@@ -337,7 +339,10 @@ class RemindersCog(commands.Cog, name="Reminders"):
             rows = await db.afetchall(
                 """SELECT t.task_id, t.task, t.deadline, t.is_pinned, t.priority,
                           COALESCE(t.is_private, FALSE) AS is_private, t.guild_id,
-                          u.user_id, u.channel_id, u.timezone, u.lang, u.notify_enabled
+                          u.user_id, u.channel_id, u.timezone, u.lang, u.notify_enabled,
+                          COALESCE(u.dnd_enabled, FALSE) AS dnd_enabled,
+                          COALESCE(u.dnd_start, '22:00') AS dnd_start,
+                          COALESCE(u.dnd_end, '07:30') AS dnd_end
                    FROM tasks t
                    JOIN users u ON t.owner_id = u.user_id
                    WHERE t.status IN ('Pending', 'In_Progress')
@@ -457,7 +462,23 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             fetched_users[uid_int] = dm_user
                         if dm_user is None:
                             continue
-                        await dm_user.send(embed=embed)
+                        from discord_native import dnd_service
+                        if dnd_service.is_in_quiet_hours(
+                            enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
+                            start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
+                            end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
+                            tz_name=tz_name,
+                            now_utc=now,
+                        ):
+                            await dnd_service.queue_dnd_notification(
+                                uid_str,
+                                embed.title or "Task Reminder",
+                                msg,
+                                category="reminder",
+                                task_id=tid,
+                            )
+                        else:
+                            await dm_user.send(embed=embed)
                     else:
                         await channel.send(f"<@{row['user_id']}>", embed=embed)
 
@@ -986,7 +1007,10 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
                 rows = await db.afetchall(
                     """SELECT t.task_id, t.task, t.deadline, t.dm_reminded,
-                              u.user_id, u.timezone, u.lang, u.notify_enabled
+                              u.user_id, u.timezone, u.lang, u.notify_enabled,
+                              COALESCE(u.dnd_enabled, FALSE) AS dnd_enabled,
+                              COALESCE(u.dnd_start, '22:00') AS dnd_start,
+                              COALESCE(u.dnd_end, '07:30') AS dnd_end
                        FROM tasks t
                        JOIN users u ON t.owner_id = u.user_id
                        WHERE t.status IN ('Pending', 'In_Progress')
@@ -1089,12 +1113,28 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         )
                         embed.set_footer(text=footer)
 
-                        await user.send(embed=embed)
-                        log.debug(
-                            "DM reminder (%s) sent: task_id=%d user=%s", label_key, tid, uid
-                        )
-                        # Rate-limit pacing: avoid hitting Discord HTTP 429 when many DMs fire
-                        await asyncio.sleep(0.2)
+                        from discord_native import dnd_service
+                        if dnd_service.is_in_quiet_hours(
+                            enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
+                            start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
+                            end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
+                            tz_name=tz_name,
+                            now_utc=now,
+                        ):
+                            await dnd_service.queue_dnd_notification(
+                                uid_str,
+                                embed.title or "Deadline Reminder",
+                                body,
+                                category="deadline_dm",
+                                task_id=tid,
+                            )
+                        else:
+                            await user.send(embed=embed)
+                            log.debug(
+                                "DM reminder (%s) sent: task_id=%d user=%s", label_key, tid, uid
+                            )
+                            # Rate-limit pacing: avoid hitting Discord HTTP 429 when many DMs fire
+                            await asyncio.sleep(0.2)
 
                         # Mark this bit as sent and flush every 15 sends
                         _queue_dm_bit(tid, dl_raw)
@@ -1124,6 +1164,23 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
     @deadline_dm_loop.before_loop
     async def before_deadline_dm(self) -> None:
+        await self.bot.wait_until_ready()
+
+    # ── Quiet Hours / DND Summary Flush loop (Feature 71) ────────────────────
+
+    @tasks.loop(minutes=5)
+    async def dnd_flush_loop(self) -> None:
+        """Deliver bundled Quiet Hours Summary DMs once users exit their DND window."""
+        try:
+            from discord_native import dnd_service
+            sent = await dnd_service.flush_due_dnd_summaries(self.bot)
+            if sent:
+                log.info("DND Quiet Summary delivered to %d user(s)", sent)
+        except Exception as exc:
+            log.error("Unexpected error in dnd_flush_loop: %s", exc, exc_info=True)
+
+    @dnd_flush_loop.before_loop
+    async def before_dnd_flush(self) -> None:
         await self.bot.wait_until_ready()
 
 

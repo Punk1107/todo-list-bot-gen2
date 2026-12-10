@@ -94,6 +94,7 @@ COGS = [
     "portal.cog",                           # /portal — Pure In-Process Micro-Portal & Signed Web Views (Gen 6.0)
     "goals_habits.cog",                     # /goal & /habit — Multi-Tier OKRs & Dedicated Habit Tracker 2.0 (Gen 6.0)
     "study.cog",                            # /study — Spaced Repetition Flashcards SM-2+ & Ebbinghaus (Gen 6.0)
+    "discord_native.ux_cog",                # /macro, /inbox, /vote, /my — Discord UI/UX Polish & Macros (Gen 6.0)
 ]
 CORE_COGS = {
     "handlers.tasks_cog",

@@ -1069,7 +1069,12 @@ async def send_weekly_retrospective_dm(
     Enforces user preference (weekly_retrospective == 1) and idempotency.
     """
     user_row = await db.afetchone(
-        "SELECT weekly_retrospective, last_retrospective_date, lang FROM users WHERE user_id = $1",
+        """SELECT weekly_retrospective, last_retrospective_date, lang,
+                  COALESCE(timezone, 'Asia/Bangkok') AS timezone,
+                  COALESCE(dnd_enabled, FALSE) AS dnd_enabled,
+                  COALESCE(dnd_start, '22:00') AS dnd_start,
+                  COALESCE(dnd_end, '07:30') AS dnd_end
+           FROM users WHERE user_id = $1""",
         (user_id,),
     )
     if not user_row or not user_row.get("weekly_retrospective", 1):
@@ -1205,7 +1210,21 @@ async def send_weekly_retrospective_dm(
                     (prev_retro_date, user_id, retro_data.week_str),
                 )
             return False
-        await user_obj.send(embed=embed, view=view)
+        from discord_native import dnd_service
+        if dnd_service.is_in_quiet_hours(
+            enabled=bool(user_row.get("dnd_enabled")),
+            start_hhmm=str(user_row.get("dnd_start") or "22:00"),
+            end_hhmm=str(user_row.get("dnd_end") or "07:30"),
+            tz_name=str(user_row.get("timezone") or "Asia/Bangkok"),
+        ):
+            await dnd_service.queue_dnd_notification(
+                str(user_id),
+                embed.title or "Weekly Retrospective",
+                retro_data.coaching_tip or "Your weekly retrospective summary is ready (/retrospective).",
+                category="retrospective",
+            )
+        else:
+            await user_obj.send(embed=embed, view=view)
     except (discord.Forbidden, discord.NotFound):
         # Permanent delivery failure (DMs closed / deleted user): keep claim so we don't spam retries all evening
         log.warning("Cannot send weekly retrospective DM to user %s: DMs closed or user not found", user_id)
