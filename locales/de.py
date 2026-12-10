@@ -856,6 +856,23 @@ STRINGS = {
     "habit2_calendar_title":     "Monatliche Gewohnheits-Matrix",
     "habit2_empty":              "ℹ️ Du hast noch keine aktiven Gewohnheiten. Erstelle die erste mit `/habit create`!",
     "analytics_wrapped_title":   "Productivity Wrapped Poster",
+    "boss_spawned_title":        "Wöchentlicher Gilden-Boss erschienen!",
+    "boss_no_active":            "ℹ️ Kein aktiver Gilden-Boss vorhanden. Admins können einen mit `/quest boss action:spawn` spawnen.",
+    "boss_strike_hit":           "⚔️ **{damage:,} Schaden** an **{boss}** verursacht! Verbleibende HP: `{hp:,}/{max_hp:,}`.",
+    "boss_defeated_msg":         "**{boss}** wurde BESIEGT! Shapley-Belohnungen fair an **{raiders}** Teilnehmer verteilt!",
+    "trophy_roles_synced":       "🎖️ Trophäen-Rolle(n) automatisch synchronisiert: **{roles}**!",
+    "trophy_roles_none_new":     "ℹ️ Du besitzt bereits alle qualifizierten Trophäen-Rollen.",
+    "trophy_roles_empty":        "ℹ️ Auf diesem Server sind noch keine Trophäen-Rollen konfiguriert.",
+    "trophy_role_removed":       "🗑️ Trophäen-Rollen-Zuordnung entfernt.",
+    "trophy_role_saved":         "✅ `{trigger}` ➔ {role} für automatische Rollenvergabe gespeichert!",
+    "shop_title":                "Focus-Coins Belohnungs-Shop",
+    "shop_purchased":            "🎉 **{item}** für `🪙 {price:,} Focus Coins` gekauft! Restguthaben: `{balance:,}`.",
+    "shop_item_added":           "✅ Shop-Artikel **#{item_id} {name}** (`🪙 {price:,} Focus Coins`) hinzugefügt.",
+    "shop_inventory_title":      "Dein Belohnungs-Inventar",
+    "league_title":              "Saisonale Gilden-Liga",
+    "league_advanced":           "🏆 **Saison #{season}** gestartet! Aufgestiegen: `{promoted}` · Abgestiegen: `{demoted}` · Soft-Reset durchgeführt.",
+    "duel_opponent_only":        "⛔ Nur der herausgeforderte Gegner kann dieses Duell annehmen oder ablehnen.",
+    "duel_none":                 "ℹ️ Du hast derzeit keine aktiven oder offenen Produktivitäts-Duelle.",
 
 
     # --- Project Dashboard Button Labels ---

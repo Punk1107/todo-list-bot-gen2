@@ -804,6 +804,23 @@ STRINGS = {
     "habit2_calendar_title":     "월간 습관 캘린더 매트릭스",
     "habit2_empty":              "ℹ️ 아직 활성화된 습관이 없습니다. `/habit create` 로 첫 습관을 만들어 보세요!",
     "analytics_wrapped_title":   "생산성 Wrapped 포스터",
+    "boss_spawned_title":        "주간 길드 보스가 등장했습니다!",
+    "boss_no_active":            "ℹ️ 현재 활성화된 길드 보스가 없습니다. 관리자가 `/quest boss action:spawn` 으로 소환할 수 있습니다.",
+    "boss_strike_hit":           "⚔️ **{boss}** 에게 **{damage:,} 피해**! 남은 HP: `{hp:,}/{max_hp:,}`.",
+    "boss_defeated_msg":         "**{boss}** 처치 완료! Shapley 공정 보상이 **{raiders}** 명의 레이더에게 지급되었습니다!",
+    "trophy_roles_synced":       "🎖️ 트로피 역할 자동 동기화 완료: **{roles}**!",
+    "trophy_roles_none_new":     "ℹ️ 현재 자격이 되는 모든 트로피 역할을 이미 보유하고 있습니다.",
+    "trophy_roles_empty":        "ℹ️ 이 서버에 설정된 트로피 역할 매핑이 없습니다.",
+    "trophy_role_removed":       "🗑️ 트로피 역할 매핑이 삭제되었습니다.",
+    "trophy_role_saved":         "✅ `{trigger}` ➔ {role} 자동 역할 매핑이 저장되었습니다!",
+    "shop_title":                "포커스 코인 길드 보상 상점",
+    "shop_purchased":            "🎉 **{item}** 구매 완료 (`🪙 {price:,} 코인`)! 남은 잔액: `{balance:,}`.",
+    "shop_item_added":           "✅ 상점 상품 **#{item_id} {name}** (`🪙 {price:,} 코인`) 등록 완료.",
+    "shop_inventory_title":      "내 보상 인벤토리",
+    "league_title":              "시즌제 길드 리그",
+    "league_advanced":           "🏆 **시즌 #{season}** 시작! 승급: `{promoted}` · 강등: `{demoted}` · 점수 소프트 리셋 완료.",
+    "duel_opponent_only":        "⛔ 도전을 받은 상대방만 수락하거나 거절할 수 있습니다.",
+    "duel_none":                 "ℹ️ 현재 대기 중이거나 진행 중인 생산성 듀얼이 없습니다.",
 
 
     # --- Project Dashboard Button Labels ---

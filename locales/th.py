@@ -882,6 +882,23 @@ STRINGS = {
     "habit2_calendar_title":     "ตารางปฏิทินนิสัยประจำเดือน (Habit Matrix)",
     "habit2_empty":              "ℹ️ คุณยังไม่มี Habit ที่เปิดใช้งาน เริ่มสร้างนิสัยแรกด้วย `/habit create` ได้เลย!",
     "analytics_wrapped_title":   "โปสเตอร์สรุปผล Productivity Wrapped",
+    "boss_spawned_title":        "บอสกิลด์ประจำสัปดาห์ปรากฏตัวแล้ว!",
+    "boss_no_active":            "ℹ️ ยังไม่มีบอสกิลด์ในเซิร์ฟเวอร์นี้ แอดมินสามารถเรียกบอสด้วย `/quest boss action:spawn`",
+    "boss_strike_hit":           "⚔️ โจมตี **{boss}** ทำดาเมจ **{damage:,} DMG**! HP คงเหลือ: `{hp:,}/{max_hp:,}`",
+    "boss_defeated_msg":         "ปราบ **{boss}** สำเร็จแล้ว! แจกรางวัลตามสัดส่วน Shapley Value ให้ผู้ร่วมตี **{raiders}** คนเรียบร้อย!",
+    "trophy_roles_synced":       "🎖️ มอบยศ Trophy Role อัตโนมัติแล้ว: **{roles}**!",
+    "trophy_roles_none_new":     "ℹ️ คุณได้รับยศ Trophy Role ทั้งหมดที่ถึงเกณฑ์ในขณะนี้ครบแล้ว",
+    "trophy_roles_empty":        "ℹ️ ยังไม่มีการตั้งค่า Trophy Role ในเซิร์ฟเวอร์นี้",
+    "trophy_role_removed":       "🗑️ ลบการแมป Trophy Role เรียบร้อยแล้ว",
+    "trophy_role_saved":         "✅ ผูกเงื่อนไข `{trigger}` ➔ {role} สำหรับระบบมอบยศอัตโนมัติเรียบร้อย!",
+    "shop_title":                "ร้านค้ารางวัล Focus Coins ประจำเซิร์ฟเวอร์",
+    "shop_purchased":            "🎉 แลกซื้อ **{item}** สำเร็จ (`🪙 {price:,} Focus Coins`)! คงเหลือ `{balance:,}` เหรียญ",
+    "shop_item_added":           "✅ เพิ่มสินค้ารางวัล **#{item_id} {name}** (`🪙 {price:,} Focus Coins`) เข้าสู่ร้านค้าแล้ว",
+    "shop_inventory_title":      "กระเป๋าของรางวัลของคุณ",
+    "league_title":              "ลีกประจำซีซันของกิลด์",
+    "league_advanced":           "🏆 เข้าสู่ **Season #{season}** แล้ว! เลื่อนขั้น: `{promoted}` · ตกชั้น: `{demoted}` · รีเซ็ตคะแนนแบบ Soft-Reset",
+    "duel_opponent_only":        "⛔ เฉพาะผู้ถูกท้าดวลเท่านั้นที่สามารถกดตอบรับหรือปฏิเสธได้",
+    "duel_none":                 "ℹ️ คุณยังไม่มีการท้าดวล Productivity ที่กำลังแข่งอยู่ในขณะนี้",
 
 
     # --- Project Dashboard Button Labels ---

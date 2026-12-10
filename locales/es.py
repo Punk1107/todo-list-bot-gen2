@@ -804,6 +804,23 @@ STRINGS = {
     "habit2_calendar_title":     "Matriz Mensual de Hábitos",
     "habit2_empty":              "ℹ️ Aún no tienes hábitos activos. Crea el primero con `/habit create`.",
     "analytics_wrapped_title":   "Póster Productivity Wrapped",
+    "boss_spawned_title":        "¡Jefe Semanal del Gremio Apareció!",
+    "boss_no_active":            "ℹ️ No hay ningún Jefe activo en este servidor. Los admins pueden invocar uno con `/quest boss action:spawn`.",
+    "boss_strike_hit":           "⚔️ ¡Infligiste **{damage:,} DMG** a **{boss}**! HP restante: `{hp:,}/{max_hp:,}`.",
+    "boss_defeated_msg":         "¡**{boss}** ha sido DERROTADO! Recompensas Shapley distribuidas a **{raiders}** participantes.",
+    "trophy_roles_synced":       "🎖️ Rol(es) de Trofeo sincronizados automáticamente: **{roles}**.",
+    "trophy_roles_none_new":     "ℹ️ Ya tienes todos los Roles de Trofeo para los que calificas.",
+    "trophy_roles_empty":        "ℹ️ No hay asignaciones de Roles de Trofeo configuradas en este servidor.",
+    "trophy_role_removed":       "🗑️ Asignación de Rol de Trofeo eliminada.",
+    "trophy_role_saved":         "✅ Vinculado `{trigger}` ➔ {role} para sincronización automática.",
+    "shop_title":                "Tienda de Recompensas Focus Coins",
+    "shop_purchased":            "🎉 Compraste **{item}** por `🪙 {price:,} Focus Coins`. Saldo restante: `{balance:,}`.",
+    "shop_item_added":           "✅ Artículo **#{item_id} {name}** (`🪙 {price:,} Focus Coins`) añadido a la tienda.",
+    "shop_inventory_title":      "Tu Inventario de Recompensas",
+    "league_title":              "Liga Estacional del Gremio",
+    "league_advanced":           "🏆 ¡Iniciada la **Temporada #{season}**! Ascendidos: `{promoted}` · Descendidos: `{demoted}` · Soft-Reset aplicado.",
+    "duel_opponent_only":        "⛔ Solo el oponente desafiado puede aceptar o rechazar este duelo.",
+    "duel_none":                 "ℹ️ No tienes duelos de productividad activos ni pendientes.",
 
 
     # --- Project Dashboard Button Labels ---

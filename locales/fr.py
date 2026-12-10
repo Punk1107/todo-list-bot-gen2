@@ -811,6 +811,23 @@ STRINGS = {
     "habit2_calendar_title":     "Matrice Mensuelle des Habitudes",
     "habit2_empty":              "ℹ️ Vous n'avez pas encore d'habitude active. Créez-en une avec `/habit create` !",
     "analytics_wrapped_title":   "Poster Productivity Wrapped",
+    "boss_spawned_title":        "Boss de Guilde Hebdomadaire Apparu !",
+    "boss_no_active":            "ℹ️ Aucun Boss de Guilde actif. Un admin peut en invoquer un avec `/quest boss action:spawn`.",
+    "boss_strike_hit":           "⚔️ **{damage:,} DMG** infligés à **{boss}** ! PV restants : `{hp:,}/{max_hp:,}`.",
+    "boss_defeated_msg":         "**{boss}** est VAINCU ! Récompenses Shapley distribuées à **{raiders}** participant(s) !",
+    "trophy_roles_synced":       "🎖️ Rôle(s) Trophée synchronisé(s) : **{roles}** !",
+    "trophy_roles_none_new":     "ℹ️ Vous possédez déjà tous les Rôles Trophée débloqués.",
+    "trophy_roles_empty":        "ℹ️ Aucun mappage de Rôle Trophée n'est configuré sur ce serveur.",
+    "trophy_role_removed":       "🗑️ Mappage de Rôle Trophée supprimé.",
+    "trophy_role_saved":         "✅ `{trigger}` ➔ {role} enregistré pour l'attribution automatique !",
+    "shop_title":                "Boutique Focus Coins du Serveur",
+    "shop_purchased":            "🎉 **{item}** acheté pour `🪙 {price:,} Focus Coins` ! Solde restant : `{balance:,}`.",
+    "shop_item_added":           "✅ Article **#{item_id} {name}** (`🪙 {price:,} Focus Coins`) ajouté à la boutique.",
+    "shop_inventory_title":      "Votre Inventaire de Récompenses",
+    "league_title":              "Ligue Saisonnière de Guilde",
+    "league_advanced":           "🏆 Passage à la **Saison #{season}** ! Promus : `{promoted}` · Relégués : `{demoted}` · Soft-Reset appliqué.",
+    "duel_opponent_only":        "⛔ Seul l'adversaire défié peut accepter ou refuser ce duel.",
+    "duel_none":                 "ℹ️ Vous n'avez aucun duel de productivité actif ou en attente.",
 
 
     # --- Project Dashboard Button Labels ---
