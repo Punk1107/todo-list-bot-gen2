@@ -82,12 +82,11 @@ async def test_bot_close_stops_cogs_and_clients_before_database():
         ),
         patch("realtime.service.stop_realtime", new=AsyncMock(side_effect=lambda: events.append("realtime"))),
         patch("storage.service.close_client", new=AsyncMock(side_effect=lambda: events.append("storage"))),
-        patch("analytics.cog.close_client", new=AsyncMock(side_effect=lambda: events.append("analytics"))),
         patch("core.database.db.close", new=AsyncMock(side_effect=lambda: events.append("database"))),
     ):
         await bot_inst.close()
 
-    assert events == ["cogs", "realtime", "storage", "analytics", "webserver", "database"]
+    assert events == ["cogs", "realtime", "storage", "webserver", "database"]
 
 
 @pytest.mark.asyncio

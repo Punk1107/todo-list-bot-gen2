@@ -800,6 +800,16 @@ STRINGS = {
     "analytics_field_completed": "✅ Completed",
     "analytics_field_ontime":    "⏱️ On-Time Rate",
     "analytics_weekly_status":   "Weekly Digest",
+    "analytics_local_report_title": "Weekly Productivity Snapshot",
+    "analytics_local_footer":    "Pure In-Bot Local Analytics · PostgreSQL + Pillow (Zero External APIs)",
+    "analytics_field_focus":     "⏱️ Focus & Time Logs",
+    "analytics_field_streak":    "🔥 Streak Status",
+    "analytics_weekly_enabled_day": "✅ Weekly productivity digest **enabled**! You'll receive a Snapshot PNG + Sparkline every **{day}** (your local timezone).",
+    "analytics_peak_title":      "Personal Energy & Peak Productivity Clock (24h)",
+    "analytics_peak_empty":      "No completed tasks or Pomodoro sessions recorded in the last **{days}** days yet. Complete a few tasks to unlock your Golden Focus Windows!",
+    "analytics_flow_title":      "Cycle Time & Lead Time Control Chart",
+    "analytics_flow_empty":      "No completed tasks found in the last **{days}** days to plot on the Control Chart.",
+    "analytics_flow_forbidden":  "⛔ You don't have permission to view flow analytics for that project.",
 
     # ─── Project Dashboard Button Labels ─────────────────────────────────────
     "proj_btn_dashboard": "📊 Dashboard",

@@ -723,6 +723,16 @@ STRINGS = {
     "analytics_field_completed": "✅ 완료됨",
     "analytics_field_ontime":    "⏱️ 정시 완료율",
     "analytics_weekly_status":   "주간 다이제스트",
+    "analytics_local_report_title": "주간 생산성 스냅샷",
+    "analytics_local_footer":    "100% 로컬 분석 · PostgreSQL + Pillow (외부 API 없음)",
+    "analytics_field_focus":     "⏱️ 집중 및 시간 기록",
+    "analytics_field_streak":    "🔥 스트릭 상태",
+    "analytics_weekly_enabled_day": "✅ 주간 생산성 다이제스트가 **활성화**되었습니다! 매주 **{day}** (현지 시간대)에 스냅샷 PNG와 스파크라인을 보내드립니다.",
+    "analytics_peak_title":      "개인 에너지 및 피크 집중 시계 (24시간)",
+    "analytics_peak_empty":      "최근 **{days}**일 동안 완료된 작업이나 뽀모도로 기록이 없습니다. 작업을 몇 개 완료하면 골든 포커스 시간대가 열립니다!",
+    "analytics_flow_title":      "사이클 타임 및 리드 타임 관리도 (Control Chart)",
+    "analytics_flow_empty":      "최근 **{days}**일 동안 관리도에 표시할 완료된 작업이 없습니다.",
+    "analytics_flow_forbidden":  "⛔ 해당 프로젝트의 플로우 분석을 볼 권한이 없습니다.",
 
 
     # --- Project Dashboard Button Labels ---

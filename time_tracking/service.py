@@ -67,6 +67,13 @@ async def log_time(
         (task_id, user_id, clean_hours, billable, clean_note),
     )
     db.query_cache.invalidate_table("task_time_logs")
+    try:
+        await db.execute(
+            "UPDATE tasks SET started_at=COALESCE(started_at, NOW()) WHERE task_id=$1 AND started_at IS NULL",
+            (task_id,),
+        )
+    except Exception:
+        pass
     db.invalidate_stats(user_id)
 
     # Fetch task and project names for complete model
@@ -125,6 +132,13 @@ async def start_timer(user_id: str, task_id: int, note: Optional[str] = None) ->
         (user_id, task_id, clean_note),
     )
     db.query_cache.invalidate_table("active_time_timers")
+    try:
+        await db.execute(
+            "UPDATE tasks SET started_at=COALESCE(started_at, NOW()) WHERE task_id=$1 AND started_at IS NULL",
+            (task_id,),
+        )
+    except Exception:
+        pass
 
     merged = dict(row) if row else {}
     if t_row:

@@ -730,6 +730,16 @@ STRINGS = {
     "analytics_field_completed": "✅ Выполнено",
     "analytics_field_ontime":    "⏱️ Процент своевременных выполнений",
     "analytics_weekly_status":   "Еженедельный дайджест",
+    "analytics_local_report_title": "Еженедельный снимок продуктивности",
+    "analytics_local_footer":    "100% локальная аналитика · PostgreSQL + Pillow (без внешних API)",
+    "analytics_field_focus":     "⏱️ Фокус и учёт времени",
+    "analytics_field_streak":    "🔥 Статус серии",
+    "analytics_weekly_enabled_day": "✅ Еженедельный дайджест **включён**! Вы будете получать PNG-отчёт + Sparkline каждый **{day}** (по вашему часовому поясу).",
+    "analytics_peak_title":      "Часы личной энергии и пиковой продуктивности (24ч)",
+    "analytics_peak_empty":      "За последние **{days}** дней нет завершённых задач или сессий Помодоро. Выполните несколько задач, чтобы открыть золотые окна фокуса!",
+    "analytics_flow_title":      "Контрольная карта Cycle Time и Lead Time",
+    "analytics_flow_empty":      "За последние **{days}** дней не найдено завершённых задач для построения контрольной карты.",
+    "analytics_flow_forbidden":  "⛔ У вас нет прав для просмотра аналитики потока этого проекта.",
 
 
     # --- Project Dashboard Button Labels ---

@@ -724,6 +724,16 @@ STRINGS = {
     "analytics_field_completed": "✅ 已完成",
     "analytics_field_ontime":    "⏱️ 准时完成率",
     "analytics_weekly_status":   "每周摘要",
+    "analytics_local_report_title": "每周效率快照报告",
+    "analytics_local_footer":    "纯本地内建分析 · PostgreSQL + Pillow（零外部 API）",
+    "analytics_field_focus":     "⏱️ 专注与工时记录",
+    "analytics_field_streak":    "🔥 连续打卡状态",
+    "analytics_weekly_enabled_day": "✅ 已开启每周效率摘要！您将在每个 **{day}**（按您的本地时区）收到快照图和趋势线。",
+    "analytics_peak_title":      "个人精力与高效黄金时段时钟 (24小时)",
+    "analytics_peak_empty":      "过去 **{days}** 天内暂无已完成任务或番茄钟记录。完成几个任务即可解锁您的黄金专注时段！",
+    "analytics_flow_title":      "周期时间与前置时间控制图 (Control Chart)",
+    "analytics_flow_empty":      "过去 **{days}** 天内没有已完成的任务可绘制控制图。",
+    "analytics_flow_forbidden":  "⛔ 您无权查看该项目的流程分析数据。",
 
 
     # --- Project Dashboard Button Labels ---

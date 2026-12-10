@@ -724,6 +724,16 @@ STRINGS = {
     "analytics_field_completed": "✅ 完了",
     "analytics_field_ontime":    "⏱️ 期限厳守率",
     "analytics_weekly_status":   "週次ダイジェスト",
+    "analytics_local_report_title": "週間生産性スナップショット",
+    "analytics_local_footer":    "完全ローカル分析 · PostgreSQL + Pillow（外部API不使用）",
+    "analytics_field_focus":     "⏱️ フォーカス＆作業時間",
+    "analytics_field_streak":    "🔥 ストリーク状況",
+    "analytics_weekly_enabled_day": "✅ 週次ダイジェストを**有効化**しました！毎週 **{day}**（ローカルタイムゾーン）にスナップショットPNGとスパークラインをお届けします。",
+    "analytics_peak_title":      "パーソナルエネルギー＆ピーク時間帯クロック (24時間)",
+    "analytics_peak_empty":      "過去 **{days}** 日間に完了したタスクまたはポモドーロ記録がありません。いくつか完了するとゴールデンフォーカス時間帯が解放されます！",
+    "analytics_flow_title":      "サイクルタイム＆リードタイム管理図 (Control Chart)",
+    "analytics_flow_empty":      "過去 **{days}** 日間に管理図を作成できる完了済みタスクがありません。",
+    "analytics_flow_forbidden":  "⛔ このプロジェクトのフロー分析を閲覧する権限がありません。",
 
 
     # --- Project Dashboard Button Labels ---

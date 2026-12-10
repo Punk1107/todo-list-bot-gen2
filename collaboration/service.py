@@ -1169,7 +1169,7 @@ async def assign_task_role(
     target_guild = task.guild_id or project.guild_id
     if task.status == "Pending":
         await db.execute(
-            """UPDATE tasks SET status='In_Progress', updated_at=NOW()
+            """UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()
                WHERE task_id=$1 AND project_id=$2 AND guild_id=$3""",
             (task_id, project_id, target_guild),
         )
@@ -1269,7 +1269,7 @@ async def claim_task(
                 )
                 if task.status == "Pending":
                     await conn.execute(
-                        "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                        "UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()"
                         " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
                         task_id, project_id, target_guild,
                     )
@@ -1304,7 +1304,7 @@ async def claim_task(
         # Move to In_Progress if still Pending
         if task.status == "Pending":
             await db.execute(
-                "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                "UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()"
                 " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
                 (task_id, project_id, target_guild),
             )
@@ -1370,7 +1370,7 @@ async def assign_task(
                 )
                 if task.status == "Pending":
                     await conn.execute(
-                        "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                        "UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()"
                         " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
                         task_id, project_id, target_guild,
                     )
@@ -1403,7 +1403,7 @@ async def assign_task(
         )
         if task.status == "Pending":
             await db.execute(
-                "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                "UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()"
                 " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
                 (task_id, project_id, target_guild),
             )
@@ -1503,7 +1503,7 @@ async def update_task_status(
                     if cnt >= wip_limit:
                         raise WipLimitExceeded(cnt, wip_limit)
                 await conn.execute(
-                    "UPDATE tasks SET status='In_Progress', updated_at=NOW()"
+                    "UPDATE tasks SET status='In_Progress', started_at=COALESCE(started_at, NOW()), updated_at=NOW()"
                     " WHERE task_id=$1 AND project_id=$2 AND guild_id=$3",
                     task_id, project_id, target_guild,
                 )
@@ -1553,7 +1553,9 @@ async def update_task_status(
             return task
     else:
         await db.execute(
-            "UPDATE tasks SET status=$1, completed_at=NULL, updated_at=NOW()"
+            "UPDATE tasks SET status=$1, completed_at=NULL,"
+            " started_at=CASE WHEN $1='In_Progress' THEN COALESCE(started_at, NOW()) ELSE started_at END,"
+            " updated_at=NOW()"
             " WHERE task_id=$2 AND project_id=$3 AND guild_id=$4",
             (new_status, task_id, project_id, target_guild),
         )

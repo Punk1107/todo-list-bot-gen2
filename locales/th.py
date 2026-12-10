@@ -801,6 +801,16 @@ STRINGS = {
     "analytics_field_completed": "✅ เสร็จสิ้น",
     "analytics_field_ontime":    "⏱️ อัตราส่งตรงเวลา",
     "analytics_weekly_status":   "สรุปรายสัปดาห์",
+    "analytics_local_report_title": "รายงานสรุปประสิทธิภาพประจำสัปดาห์",
+    "analytics_local_footer":    "ระบบวิเคราะห์ภายในบอท 100% · PostgreSQL + Pillow (ไม่พึ่งพา API ภายนอก)",
+    "analytics_field_focus":     "⏱️ โฟกัส & บันทึกเวลา",
+    "analytics_field_streak":    "🔥 สถานะ Streak",
+    "analytics_weekly_enabled_day": "✅ เปิดใช้งานสรุปรายสัปดาห์แล้ว! คุณจะได้รับบัตร Snapshot PNG + Sparkline ทุก **{day}** ตามเขตเวลาของคุณ",
+    "analytics_peak_title":      "นาฬิกาพลังงานและช่วงเวลาโฟกัสสูงสุด (24 ชม.)",
+    "analytics_peak_empty":      "ยังไม่มีประวัติการทำงานเสร็จหรือรอบ Pomodoro ในช่วง **{days}** วันที่ผ่านมา ลองเคลียร์งานสักเล็กน้อยเพื่อปลดล็อก Golden Focus Windows!",
+    "analytics_flow_title":      "กราฟควบคุม Cycle Time & Lead Time (Control Chart)",
+    "analytics_flow_empty":      "ยังไม่พบงานที่เสร็จสิ้นในช่วง **{days}** วันที่ผ่านมาสำหรับสร้าง Control Chart",
+    "analytics_flow_forbidden":  "⛔ คุณไม่มีสิทธิ์เข้าถึงสถิติ Flow ของโปรเจกต์นี้",
 
 
     # --- Project Dashboard Button Labels ---
