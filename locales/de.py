@@ -785,6 +785,15 @@ STRINGS = {
     "analytics_flow_title":      "Cycle-Time- & Lead-Time-Kontrolldiagramm",
     "analytics_flow_empty":      "Keine abgeschlossenen Aufgaben in den letzten **{days}** Tagen für das Kontrolldiagramm gefunden.",
     "analytics_flow_forbidden":  "⛔ Du hast keine Berechtigung, die Flow-Analyse dieses Projekts anzuzeigen.",
+    "forecast_footer":           "100 % Lokale Statistische Prognose-Engine · Keine externen Abhängigkeiten",
+    "forecast_forbidden":        "⛔ Du hast keine Berechtigung, Prognosen für dieses Projekt oder diese Aufgabe auszuführen.",
+    "forecast_sim_title":        "Monte-Carlo-Fertigstellungsprognose",
+    "forecast_whatif_title":     "What-If-Abhängigkeitsverzögerungsanalyse",
+    "forecast_whatif_cycle":     "⚠️ Zirkuläre Abhängigkeit im Projekt-DAG erkannt — bitte zuerst auflösen.",
+    "forecast_drift_title":      "Velocity-Drift- & Scope-Creep-Detektor",
+    "forecast_due_title":        "Smarter Termin-Verhandler — Top 3 sichere Termine",
+    "workload_contention_title": "Projektübergreifende Auslastungsprüfung",
+    "workload_contention_clear": "Keine überlasteten Engpasstage in den nächsten **{days}** Tagen erkannt!",
 
 
     # --- Project Dashboard Button Labels ---

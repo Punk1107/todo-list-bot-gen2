@@ -733,6 +733,15 @@ STRINGS = {
     "analytics_flow_title":      "Gráfico de Control de Cycle Time y Lead Time",
     "analytics_flow_empty":      "No se encontraron tareas completadas en los últimos **{days}** días para graficar.",
     "analytics_flow_forbidden":  "⛔ No tienes permiso para ver las métricas de flujo de ese proyecto.",
+    "forecast_footer":           "Motor Estadístico de Pronóstico Local · Cero Dependencias Externas",
+    "forecast_forbidden":        "⛔ No tienes permiso para ejecutar pronósticos en ese proyecto o tarea.",
+    "forecast_sim_title":        "Pronóstico Monte Carlo de Finalización",
+    "forecast_whatif_title":     "Análisis What-If de Retraso en Dependencias",
+    "forecast_whatif_cycle":     "⚠️ Se detectó una dependencia circular en el grafo del proyecto. Resuélvela primero.",
+    "forecast_drift_title":      "Detector de Deriva de Velocidad y Scope Creep",
+    "forecast_due_title":        "Negociador Inteligente de Fechas — 3 Fechas Más Seguras",
+    "workload_contention_title": "Contención de Carga entre Proyectos",
+    "workload_contention_clear": "¡No se detectaron días cuello de botella en los próximos **{days}** días!",
 
 
     # --- Project Dashboard Button Labels ---

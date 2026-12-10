@@ -811,6 +811,15 @@ STRINGS = {
     "analytics_flow_title":      "กราฟควบคุม Cycle Time & Lead Time (Control Chart)",
     "analytics_flow_empty":      "ยังไม่พบงานที่เสร็จสิ้นในช่วง **{days}** วันที่ผ่านมาสำหรับสร้าง Control Chart",
     "analytics_flow_forbidden":  "⛔ คุณไม่มีสิทธิ์เข้าถึงสถิติ Flow ของโปรเจกต์นี้",
+    "forecast_footer":           "ระบบพยากรณ์เชิงสถิติภายในบอท 100% · ไม่พึ่งพาบริการภายนอก",
+    "forecast_forbidden":        "⛔ คุณไม่มีสิทธิ์รันการพยากรณ์บนโปรเจกต์หรืองานนี้",
+    "forecast_sim_title":        "การพยากรณ์วันจบงานด้วย Monte Carlo",
+    "forecast_whatif_title":     "การจำลองผลกระทบงานล่าช้า (What-If DAG)",
+    "forecast_whatif_cycle":     "⚠️ พบความสัมพันธ์วนลูป (Circular Dependency) ในโปรเจกต์ กรุณาแก้ไขก่อนรัน What-If",
+    "forecast_drift_title":      "ระบบตรวจจับ Velocity Drift & Scope Creep",
+    "forecast_due_title":        "ตัวช่วยต่อรองวันส่งงานอัจฉริยะ — 3 วันส่งที่ปลอดภัยที่สุด",
+    "workload_contention_title": "การตรวจสอบคอขวดภาระงานข้ามโปรเจกต์",
+    "workload_contention_clear": "ไม่พบวันคอขวดที่ภาระงานเกินความจุในช่วง **{days}** วันข้างหน้า!",
 
 
     # --- Project Dashboard Button Labels ---

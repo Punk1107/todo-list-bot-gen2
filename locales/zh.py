@@ -734,6 +734,15 @@ STRINGS = {
     "analytics_flow_title":      "周期时间与前置时间控制图 (Control Chart)",
     "analytics_flow_empty":      "过去 **{days}** 天内没有已完成的任务可绘制控制图。",
     "analytics_flow_forbidden":  "⛔ 您无权查看该项目的流程分析数据。",
+    "forecast_footer":           "纯本地统计预测引擎 · 零外部依赖",
+    "forecast_forbidden":        "⛔ 您无权对该项目或任务运行预测。",
+    "forecast_sim_title":        "蒙特卡洛完工预测",
+    "forecast_whatif_title":     "What-If 依赖延期影响分析",
+    "forecast_whatif_cycle":     "⚠️ 检测到项目依赖图存在循环依赖，请先解决循环后再运行分析。",
+    "forecast_drift_title":      "速率漂移与范围蔓延检测器",
+    "forecast_due_title":        "智能截止日期协商器 — 3 个最安全日期",
+    "workload_contention_title": "跨项目工作负载冲突检查",
+    "workload_contention_clear": "未来 **{days}** 天内未检测到过载瓶颈日！",
 
 
     # --- Project Dashboard Button Labels ---

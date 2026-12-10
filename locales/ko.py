@@ -733,6 +733,15 @@ STRINGS = {
     "analytics_flow_title":      "사이클 타임 및 리드 타임 관리도 (Control Chart)",
     "analytics_flow_empty":      "최근 **{days}**일 동안 관리도에 표시할 완료된 작업이 없습니다.",
     "analytics_flow_forbidden":  "⛔ 해당 프로젝트의 플로우 분석을 볼 권한이 없습니다.",
+    "forecast_footer":           "100% 로컬 통계 예측 엔진 · 외부 의존성 없음",
+    "forecast_forbidden":        "⛔ 해당 프로젝트나 작업에서 예측을 실행할 권한이 없습니다.",
+    "forecast_sim_title":        "몬테카를로 완료 예측",
+    "forecast_whatif_title":     "What-If 의존성 지연 영향 분석",
+    "forecast_whatif_cycle":     "⚠️ 프로젝트 의존성 그래프에서 순환 의존성이 감지되었습니다. 먼저 해결해 주세요.",
+    "forecast_drift_title":      "속도 드리프트 및 스코프 크립 감지기",
+    "forecast_due_title":        "스마트 마감일 협상기 — 안전한 마감일 TOP 3",
+    "workload_contention_title": "교차 프로젝트 작업 부하 경합 점검",
+    "workload_contention_clear": "향후 **{days}**일 동안 과부하 병목일이 감지되지 않았습니다!",
 
 
     # --- Project Dashboard Button Labels ---
