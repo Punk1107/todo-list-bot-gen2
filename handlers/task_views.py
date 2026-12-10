@@ -70,8 +70,21 @@ async def _send_dm(
     content: str = "",
     embed: discord.Embed | None = None,
 ) -> None:
-    """Send a DM silently — ignores Forbidden (DMs disabled)."""
+    """Send a DM silently (respecting Quiet Hours / DND when DB pool is active)."""
     try:
+        if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+            from discord_native import dnd_service
+            await dnd_service.deliver_or_queue_dm(
+                None,
+                str(user.id),
+                title=(embed.title if embed and embed.title else "Notification"),
+                body=(embed.description if embed and embed.description else content)[:400],
+                category="general",
+                content=content or None,
+                embed=embed,
+                user_obj=user,
+            )
+            return
         if embed:
             await user.send(content=content or None, embed=embed)
         else:

@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 59   # bump when adding migrations below
+SCHEMA_VERSION = 60   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -232,6 +232,8 @@ _KNOWN_TABLES = {
     "automation_run_logs", "guild_business_hours", "guild_holidays",
     # Gen 6.0 Pillar 11
     "guild_module_flags",
+    # Gen 6.0 Pillar 12
+    "command_macros", "consensus_polls", "consensus_votes", "dnd_notification_queue",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2844,6 +2846,84 @@ MIGRATIONS: list[tuple[int, str]] = [
         ON guild_module_flags (guild_id);
 
     INSERT INTO schema_version VALUES (59) ON CONFLICT (version) DO UPDATE SET version=59;
+    """),
+
+    # ── v60: Gen 6.0 Pillar 12 — Command Macros, Consensus Polls & Quiet Hours DND ──
+    (60, """
+    -- F68: Personal & Guild Command Macros
+    CREATE TABLE IF NOT EXISTS command_macros (
+        macro_id    SERIAL PRIMARY KEY,
+        name        TEXT NOT NULL,
+        scope       TEXT NOT NULL DEFAULT 'personal',
+        owner_id    TEXT NOT NULL,
+        guild_id    TEXT,
+        description TEXT NOT NULL DEFAULT '',
+        steps_json  JSONB NOT NULL DEFAULT '[]'::jsonb,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_macros_personal
+        ON command_macros (owner_id, LOWER(name))
+        WHERE scope = 'personal';
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_macros_guild
+        ON command_macros (guild_id, LOWER(name))
+        WHERE scope = 'guild';
+    CREATE INDEX IF NOT EXISTS idx_command_macros_owner
+        ON command_macros (owner_id);
+    CREATE INDEX IF NOT EXISTS idx_command_macros_guild
+        ON command_macros (guild_id) WHERE guild_id IS NOT NULL;
+
+    -- F70: Weighted & Ranked-Choice Consensus Polls (IRV / Schulze / Bradley-Terry / Impact-Effort)
+    CREATE TABLE IF NOT EXISTS consensus_polls (
+        poll_id      SERIAL PRIMARY KEY,
+        guild_id     TEXT,
+        channel_id   TEXT,
+        message_id   TEXT,
+        creator_id   TEXT NOT NULL,
+        title        TEXT NOT NULL,
+        mode         TEXT NOT NULL DEFAULT 'schulze',
+        options_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        weights_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        status       TEXT NOT NULL DEFAULT 'open',
+        closes_at    TIMESTAMPTZ,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_consensus_polls_guild_status
+        ON consensus_polls (guild_id, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS consensus_votes (
+        vote_id     SERIAL PRIMARY KEY,
+        poll_id     INTEGER NOT NULL REFERENCES consensus_polls(poll_id) ON DELETE CASCADE,
+        user_id     TEXT NOT NULL,
+        weight      DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        ballot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (poll_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_consensus_votes_poll
+        ON consensus_votes (poll_id);
+
+    -- F71: Timezone-Aware Quiet Hours / Do Not Disturb
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS dnd_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS dnd_start   TEXT NOT NULL DEFAULT '22:00';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS dnd_end     TEXT NOT NULL DEFAULT '07:30';
+
+    CREATE TABLE IF NOT EXISTS dnd_notification_queue (
+        queue_id     SERIAL PRIMARY KEY,
+        user_id      TEXT NOT NULL,
+        category     TEXT NOT NULL DEFAULT 'general',
+        title        TEXT NOT NULL,
+        body         TEXT NOT NULL,
+        task_id      INTEGER,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        delivered_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_dnd_queue_pending
+        ON dnd_notification_queue (user_id, created_at ASC)
+        WHERE delivered_at IS NULL;
+
+    INSERT INTO schema_version VALUES (60) ON CONFLICT (version) DO UPDATE SET version=60;
     """),
 ]
 
