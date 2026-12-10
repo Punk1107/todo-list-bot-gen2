@@ -763,6 +763,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ Отзыв `{action}` для **#{task_id}** сохранён — веса обновлены (всего {count}).",
     "rec_rebalance_title":       "Адаптивный балансировщик весов рекомендаций",
     "rec_rebalance_reset_done":  "🔄 Персональные веса и статистика Bandit сброшены к значениям по умолчанию.",
+    "portal_public_url_missing": "⚠️ URL веб-портала не настроен. Попросите администратора задать `PORTAL_PUBLIC_URL` (или `CALENDAR_PUBLIC_URL`) с валидным `https://` адресом.",
+    "portal_forbidden":          "⛔ У вас нет прав на просмотр портала этого проекта.",
+    "portal_lead_required":      "⛔ Управлять этой ссылкой портала могут только владелец проекта, лид или администратор сервера.",
+    "portal_board_title":        "Подписанная веб-доска Kanban и Gantt",
+    "portal_status_title":       "Страница статуса проекта и SLA",
+    "portal_graph_title":        "Интерактивный SVG-граф зависимостей",
+    "portal_rss_title":          "Приватный RSS / Atom фид",
+    "portal_invoice_title":      "Табель времени и счет для печати (PDF)",
+    "portal_badge_title":        "Динамические SVG-бейджи статуса",
+    "portal_ephemeral_desc":     "🔒 **Область:** {scope}\n⏱️ **Истекает:** {expires}\n\nНажмите кнопку ниже, чтобы открыть автономную веб-страницу. Храните эту ссылку в секрете.",
+    "portal_status_created":     "📡 Ссылка на страницу статуса (только чтение, автообновление каждые 60с):\n`{url}`\n\n⚠️ Вы можете обновить токен в любой момент командой `/portal status`.",
+    "portal_rss_created":        "📰 Добавьте эту ссылку в ваш RSS / Atom клиент:\n`{url}`\n\n⚠️ Держите ссылку в секрете и перевыпустите при утечке.",
+    "portal_badge_created":      "🏷️ **URL живого SVG-бейджа:**\n`{url}`\n\n**Markdown-код:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "Предыдущий токен немедленно отозван и недействителен.",
+    "portal_token_revoked":      "🚫 Ссылка портала немедленно отозвана и отключена.",
+    "portal_token_none":         "ℹ️ Активный токен портала для этой области не найден.",
 
 
     # --- Project Dashboard Button Labels ---

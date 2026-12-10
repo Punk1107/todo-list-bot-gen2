@@ -174,16 +174,24 @@ class WebserverConfig:
     host: str
     port: int
     public_url: Optional[str] = None
+    portal_hmac_secret: Optional[str] = None
+    portal_token_ttl_sec: int = 900
 
     @classmethod
     def from_env(cls) -> "WebserverConfig":
         # Check PORT first (standard on Render/Railway/Heroku), fallback to WEBSERVER_PORT
         port = _env_int("PORT", _env_int("WEBSERVER_PORT", 8080))
+        pub = (_env("PORTAL_PUBLIC_URL", "") or _env("CALENDAR_PUBLIC_URL", "") or "").rstrip("/") or None
+        raw_ttl = _env_int("PORTAL_TOKEN_TTL_SEC", 900)
+        ttl = max(60, min(3600, raw_ttl))
+        secret = (_env("PORTAL_HMAC_SECRET", "") or "").strip() or None
         return cls(
             enabled=_env_bool("WEBSERVER_ENABLED", True),
             host=_env("WEBSERVER_HOST", "0.0.0.0"),
             port=port,
-            public_url=(_env("CALENDAR_PUBLIC_URL", "") or "").rstrip("/") or None,
+            public_url=pub,
+            portal_hmac_secret=secret,
+            portal_token_ttl_sec=ttl,
         )
 
 

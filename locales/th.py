@@ -834,6 +834,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ บันทึก Feedback `{action}` สำหรับงาน **#{task_id}** และปรับน้ำหนักส่วนตัวแล้ว (สะสม {count} ครั้ง)",
     "rec_rebalance_title":       "ตัวปรับน้ำหนักแนะนำงานอัตโนมัติ (MWU + Bandit + WSJF)",
     "rec_rebalance_reset_done":  "🔄 รีเซ็ตน้ำหนักส่วนบุคคลและสถิติ Bandit กลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว",
+    "portal_public_url_missing": "⚠️ ยังไม่ได้ตั้งค่า URL ของเว็บพอร์ทัล กรุณาให้ผู้ดูแลบอทกำหนด `PORTAL_PUBLIC_URL` (หรือ `CALENDAR_PUBLIC_URL`) เป็น `https://` ที่ถูกต้อง",
+    "portal_forbidden":          "⛔ คุณไม่มีสิทธิ์เปิดดูหน้าเว็บพอร์ทัลของโปรเจกต์นี้",
+    "portal_lead_required":      "⛔ เฉพาะเจ้าของโปรเจกต์, Project Lead หรือแอดมินเซิร์ฟเวอร์เท่านั้นที่จัดการลิงก์พอร์ทัลนี้ได้",
+    "portal_board_title":        "บอร์ด Kanban & Gantt บนเว็บ (ลิงก์ลายเซ็น HMAC)",
+    "portal_status_title":       "หน้าสถานะโปรเจกต์ & SLA แบบเรียลไทม์",
+    "portal_graph_title":        "แผนภาพ SVG Mindmap & Dependency Explorer",
+    "portal_rss_title":          "ฟีด RSS / Atom แจ้งกำหนดส่งและกิจกรรม",
+    "portal_invoice_title":      "หน้าสรุป Timesheet & Invoice (พร้อมพิมพ์ PDF)",
+    "portal_badge_title":        "ป้ายสถานะ SVG แบบไดนามิก (Live Badges)",
+    "portal_ephemeral_desc":     "🔒 **ขอบเขต:** {scope}\n⏱️ **หมดอายุ:** {expires}\n\nกดปุ่มด้านล่างเพื่อเปิดดูหน้าเว็บแบบ Self-Contained (ลิงก์นี้เป็นความลับส่วนตัว)",
+    "portal_status_created":     "📡 ลิงก์หน้า Status Page แบบ Read-Only (รีเฟรชอัตโนมัติทุก 60 วินาที):\n`{url}`\n\n⚠️ สามารถหมุนเวียน Token ใหม่ได้ทุกเมื่อด้วย `/portal status`",
+    "portal_rss_created":        "📰 นำลิงก์ด้านล่างไปเพิ่มในแอปอ่าน RSS / Atom ของคุณ:\n`{url}`\n\n⚠️ เก็บลิงก์นี้เป็นความลับ หากหลุดสามารถหมุนเวียนใหม่ได้ทันที",
+    "portal_badge_created":      "🏷️ **ลิงก์ SVG Status Badge สด:**\n`{url}`\n\n**โค้ด Markdown สำหรับฝังใน Wiki / README:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "Token เก่าถูกยกเลิกทันทีและไม่สามารถใช้งานต่อได้",
+    "portal_token_revoked":      "🚫 ยกเลิกและปิดการใช้งานลิงก์พอร์ทัลเรียบร้อยแล้ว",
+    "portal_token_none":         "ℹ️ ไม่พบ Token ของพอร์ทัลที่กำลังเปิดใช้งานในขอบเขตนี้",
 
 
     # --- Project Dashboard Button Labels ---

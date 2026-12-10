@@ -757,6 +757,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ 已记录任务 **#{task_id}** 的 `{action}` 反馈并更新个人权重（共 {count} 次）。",
     "rec_rebalance_title":       "自适应推荐权重平衡器",
     "rec_rebalance_reset_done":  "🔄 个人权重与 Bandit 统计已重置为默认值。",
+    "portal_public_url_missing": "⚠️ 未配置 Web Portal 地址。请联系管理员设置有效的 `PORTAL_PUBLIC_URL`（或 `CALENDAR_PUBLIC_URL`）`https://` 地址。",
+    "portal_forbidden":          "⛔ 您没有权限查看该项目的 Web Portal 视图。",
+    "portal_lead_required":      "⛔ 只有项目所有者、负责人或服务器管理员可以管理此 Portal 链接。",
+    "portal_board_title":        "HMAC 签名网页看板与甘特图",
+    "portal_status_title":       "实时项目健康与 SLA 状态页",
+    "portal_graph_title":        "交互式 SVG 思维导图与依赖关系浏览器",
+    "portal_rss_title":          "认证 RSS / Atom 订阅源",
+    "portal_invoice_title":      "可打印客户工时表与账单视图",
+    "portal_badge_title":        "动态 SVG 状态徽章",
+    "portal_ephemeral_desc":     "🔒 **范围：** {scope}\n⏱️ **过期时间：** {expires}\n\n点击下方按钮打开独立网页视图，请妥善保管此私密链接。",
+    "portal_status_created":     "📡 只读实时状态页地址（每 60 秒自动刷新）：\n`{url}`\n\n⚠️ 随时可通过 `/portal status` 轮换 Token。",
+    "portal_rss_created":        "📰 在您的 RSS / Atom 阅读器中订阅此链接：\n`{url}`\n\n⚠️ 请妥善保管此链接，如泄露可随时轮换。",
+    "portal_badge_created":      "🏷️ **实时 SVG 徽章地址：**\n`{url}`\n\n**Markdown 代码：**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "旧 Token 已立即吊销并失效。",
+    "portal_token_revoked":      "🚫 Portal 链接已立即吊销并停用。",
+    "portal_token_none":         "ℹ️ 该范围内未找到有效的 Portal Token。",
 
 
     # --- Project Dashboard Button Labels ---

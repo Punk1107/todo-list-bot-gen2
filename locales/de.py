@@ -808,6 +808,22 @@ STRINGS = {
     "rec_feedback_recorded":     "✅ Feedback `{action}` für **#{task_id}** gespeichert — Gewichte aktualisiert ({count} gesamt).",
     "rec_rebalance_title":       "Adaptiver Empfehlungsgewichtungs-Rebalancer",
     "rec_rebalance_reset_done":  "🔄 Persönliche Gewichte und Bandit-Statistiken wurden zurückgesetzt.",
+    "portal_public_url_missing": "⚠️ Die Web-Portal-URL ist nicht konfiguriert. Bitte den Admin, `PORTAL_PUBLIC_URL` (oder `CALENDAR_PUBLIC_URL`) auf eine gültige `https://`-URL zu setzen.",
+    "portal_forbidden":          "⛔ Du hast keine Berechtigung, eine Portal-Ansicht für dieses Projekt zu öffnen.",
+    "portal_lead_required":      "⛔ Nur der Projekteigentümer, ein Projektleiter oder ein Server-Administrator kann diesen Link verwalten.",
+    "portal_board_title":        "Signiertes Web-Kanban & Gantt-Board",
+    "portal_status_title":       "Live Projektstatus- & SLA-Seite",
+    "portal_graph_title":        "Interaktive SVG-Mindmap & Abhängigkeits-Explorer",
+    "portal_rss_title":          "Authentifizierter RSS- / Atom-Feed",
+    "portal_invoice_title":      "Druckbare Zeiterfassung & Rechnung (PDF)",
+    "portal_badge_title":        "Dynamische SVG-Status-Badges",
+    "portal_ephemeral_desc":     "🔒 **Bereich:** {scope}\n⏱️ **Läuft ab:** {expires}\n\nKlicke unten, um deine eigenständige Web-Ansicht zu öffnen. Halte diesen Link privat.",
+    "portal_status_created":     "📡 Schreibgeschützte Live-Status-URL (aktualisiert alle 60s):\n`{url}`\n\n⚠️ Token jederzeit mit `/portal status` rotierbar.",
+    "portal_rss_created":        "📰 Abonniere diese URL in deinem RSS- / Atom-Reader:\n`{url}`\n\n⚠️ Halte diese URL privat und rotiere sie bei Bedarf.",
+    "portal_badge_created":      "🏷️ **Live-SVG-Badge-URL:**\n`{url}`\n\n**Markdown-Snippet:**\n```md\n{markdown}\n```",
+    "portal_token_rotated_footer": "Das vorherige Token wurde sofort widerrufen und ungültig gemacht.",
+    "portal_token_revoked":      "🚫 Portal-Link wurde sofort widerrufen und deaktiviert.",
+    "portal_token_none":         "ℹ️ Kein aktives Portal-Token für diesen Bereich gefunden.",
 
 
     # --- Project Dashboard Button Labels ---
