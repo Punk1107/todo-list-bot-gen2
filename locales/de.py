@@ -1458,4 +1458,11 @@ STRINGS = {
     'help_scope_project': '🤝 Projektmitglied',
     'help_scope_admin': '🔐 Server-Admin / Server verwalten',
     'help_scope_owner': '👑 Nur Bot-Eigentümer',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'Kanban-Swimlane-Snapshot',
+    'viz_radar_title': '6-Achsen-Produktivitätsradar',
+    'viz_dag_title': 'Topologischer DAG & Kritischer Pfad',
+    'viz_workload_chart_title': 'Teamkapazität vs. zugewiesene Last',
+    'viz_workload_empty': 'Für diesen Bereich sind noch keine Auslastungsdaten vorhanden.',
 }

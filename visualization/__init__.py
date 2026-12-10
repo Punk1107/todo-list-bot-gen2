@@ -31,6 +31,13 @@ from forecasting.renderer import (
     render_drift_control_chart,
     render_contention_chart,
 )
+from visualization.studio_renderers import (
+    render_eisenhower_matrix_png,
+    render_kanban_swimlane_png,
+    render_productivity_radar_png,
+    render_cpm_dag_png,
+    render_workload_capacity_png,
+)
 
 __all__ = [
     "render_block_sparkline",
@@ -47,4 +54,9 @@ __all__ = [
     "render_monte_carlo_histogram",
     "render_drift_control_chart",
     "render_contention_chart",
+    "render_eisenhower_matrix_png",
+    "render_kanban_swimlane_png",
+    "render_productivity_radar_png",
+    "render_cpm_dag_png",
+    "render_workload_capacity_png",
 ]

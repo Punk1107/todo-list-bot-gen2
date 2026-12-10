@@ -1484,4 +1484,11 @@ STRINGS = {
     'help_scope_project': '🤝 สมาชิกในโปรเจกต์',
     'help_scope_admin': '🔐 Admin เซิร์ฟเวอร์ / Manage Guild',
     'help_scope_owner': '👑 เจ้าของบอทเท่านั้น (Bot Owner)',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'ภาพบอร์ด Kanban Swimlane',
+    'viz_radar_title': 'กราฟเรดาร์ประสิทธิภาพ 6 มิติ',
+    'viz_dag_title': 'แผนผัง Topological DAG & เส้นทางวิกฤต',
+    'viz_workload_chart_title': 'กราฟความจุทีมเทียบภาระงาน',
+    'viz_workload_empty': 'ยังไม่มีข้อมูลภาระงานของสมาชิกในขอบเขตนี้',
 }

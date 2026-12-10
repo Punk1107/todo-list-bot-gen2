@@ -1408,4 +1408,11 @@ STRINGS = {
     'help_scope_project': '🤝 项目成员',
     'help_scope_admin': '🔐 服务器管理员 / 管理服务器权限',
     'help_scope_owner': '👑 仅限机器人所有者',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': '看板泳道快照',
+    'viz_radar_title': '六维生产力雷达图',
+    'viz_dag_title': '拓扑 DAG 与关键路径图',
+    'viz_workload_chart_title': '团队容量与负载对比图',
+    'viz_workload_empty': '当前范围内暂无团队工作负载数据。',
 }

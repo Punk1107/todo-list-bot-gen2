@@ -8,6 +8,7 @@ Commands:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Dict, Optional
@@ -197,6 +198,76 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
                 f"❌ #{task_id}",
                 ephemeral=True,
             )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 47: /roadmap graph — Topological DAG & Critical Path Visualizer PNG
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @roadmap.command(
+        name="graph",
+        description="🕸️ Render Topological DAG & Critical Path Visualizer PNG (Slack=0 + Betweenness)",
+    )
+    @app_commands.describe(project_id="Project ID number to visualize")
+    @rate_limit_check("command")
+    async def roadmap_graph(self, interaction: discord.Interaction, project_id: int) -> None:
+        from portal.graph_math import compute_brandes_betweenness
+        from visualization.studio_renderers import render_cpm_dag_png
+
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        if not await _guild_only(interaction, lang):
+            return
+        await ensure_user(uid, lang)
+        await interaction.response.defer(thinking=True)
+
+        guild_id = str(interaction.guild.id)
+        try:
+            project = await collab_service.get_project(project_id, guild_id)
+        except collab_service.ProjectNotFound:
+            await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+            return
+
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        is_home_admin = is_admin and str(project.guild_id) == guild_id
+        if not is_home_admin and project.owner_id != uid:
+            role = await collab_service.get_member_role(project_id, uid)
+            if role is None:
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
+
+        cpm_res = await cpm_engine.build_project_cpm_graph(project_id, guild_id)
+        if cpm_res.has_cycle:
+            await interaction.followup.send(
+                t("cpm_cycle_error", lang, project_id=project_id),
+                ephemeral=True,
+            )
+            return
+
+        node_ids = [f"task:{tid}" for tid in cpm_res.nodes.keys()]
+        edges = [
+            (f"task:{tid}", f"task:{s}")
+            for tid, node in cpm_res.nodes.items()
+            for s in node.successors
+            if s in cpm_res.nodes
+        ]
+        bc_map = compute_brandes_betweenness(node_ids, edges, directed=False, normalized=True)
+        png_buf = await asyncio.to_thread(
+            render_cpm_dag_png,
+            f"{project.emoji} {project.name}",
+            cpm_res,
+            bc_map,
+        )
+        embed = discord.Embed(
+            title=f"🕸️ {t('viz_dag_title', lang)} — {project.name}",
+            description=(
+                f"**Nodes:** `{len(cpm_res.nodes)}` · **Critical Path:** `{len(cpm_res.critical_path)}` tasks "
+                f"(`{cpm_res.total_duration_hours:.1f}h`)\n"
+                f"Red = Critical Path (`Slack = 0`) · Gold `[HUB]` = High Betweenness Centrality (F109)"
+            ),
+            color=0xED4245 if cpm_res.is_at_risk else 0x5865F2,
+        )
+        embed.set_image(url="attachment://cpm_dag.png")
+        await interaction.followup.send(embed=embed, file=discord.File(png_buf, filename="cpm_dag.png"))
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -1408,4 +1408,11 @@ STRINGS = {
     'help_scope_project': '🤝 プロジェクトメンバー',
     'help_scope_admin': '🔐 サーバー管理者 / サーバー管理権限',
     'help_scope_owner': '👑 Botオーナー限定',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'カンバン・スイムレーン画像',
+    'viz_radar_title': '6軸生産性レーダーチャート',
+    'viz_dag_title': 'トポロジカルDAG & クリティカルパス',
+    'viz_workload_chart_title': 'チームキャパシティ vs 割当負荷',
+    'viz_workload_empty': 'この範囲にはまだチーム負荷データがありません。',
 }

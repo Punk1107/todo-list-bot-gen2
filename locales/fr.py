@@ -1414,4 +1414,11 @@ STRINGS = {
     'help_scope_project': '🤝 Membre du projet',
     'help_scope_admin': '🔐 Admin serveur / Gérer le serveur',
     'help_scope_owner': '👑 Propriétaire du bot uniquement',
+
+    # ─── Gen 6.0 Pillar 8: Advanced Visualization Studio ──────────────────────
+    'viz_kanban_png_title': 'Instantané Kanban',
+    'viz_radar_title': 'Radar de Productivité (6 Axes)',
+    'viz_dag_title': 'DAG Topologique & Chemin Critique',
+    'viz_workload_chart_title': 'Capacité d’Équipe vs Charge Assignée',
+    'viz_workload_empty': 'Aucune donnée de charge d’équipe disponible pour ce périmètre.',
 }

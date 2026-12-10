@@ -642,6 +642,104 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             ephemeral=True,
         )
 
+    # ─────────────────────────────────────────────────────────────────────────
+    # Feature 48: /workload chart — Team Capacity vs Burnout Chart PNG + Jain/Gini
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @workload_group.command(
+        name="chart",
+        description="📊 Render Team Capacity vs 100% Burnout Chart PNG (Jain's Fairness & Gini)",
+    )
+    @app_commands.describe(
+        project_id="Optional project ID to chart team workload balance",
+    )
+    async def workload_chart(
+        self,
+        interaction: discord.Interaction,
+        project_id: Optional[int] = None,
+    ) -> None:
+        from visualization.studio_math import compute_workload_fairness
+        from visualization.studio_renderers import render_workload_capacity_png
+
+        if not interaction.guild:
+            await interaction.response.send_message("❌ This command can only be used in a server.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        uid = str(interaction.user.id)
+        lang = await get_user_lang(uid)
+        guild_id = str(interaction.guild.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+
+        scope_title = interaction.guild.name
+        target_uids: list[str] = []
+        if project_id is not None:
+            from collaboration import service as collab_service
+            try:
+                project = await collab_service.get_project(project_id, guild_id)
+            except collab_service.ProjectNotFound:
+                await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
+                return
+            is_home_admin = is_admin and str(project.guild_id) == guild_id
+            if not is_home_admin and project.owner_id != uid:
+                role = await collab_service.get_member_role(project_id, uid)
+                if role is None:
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                    return
+            scope_title = f"{project.emoji} {project.name}"
+            rows = await db.fetchall(
+                "SELECT user_id FROM project_members WHERE project_id = $1 LIMIT 30",
+                (project_id,),
+            )
+            target_uids = [str(r["user_id"]) for r in (rows or [])]
+        else:
+            rows = await db.fetchall(
+                """
+                SELECT DISTINCT ta.user_id
+                  FROM task_assignments ta
+                  JOIN tasks t ON ta.task_id = t.task_id
+                  JOIN projects p ON t.project_id = p.project_id
+                 WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress') AND t.is_deleted = FALSE
+                 LIMIT 20
+                """,
+                (guild_id,),
+            )
+            target_uids = [str(r["user_id"]) for r in (rows or [])]
+            if uid not in target_uids:
+                target_uids.insert(0, uid)
+
+        metrics_list = await service.calculate_members_workload_capacity(guild_id, target_uids)
+        if not metrics_list:
+            await interaction.followup.send(t("viz_workload_empty", lang), ephemeral=True)
+            return
+
+        fairness = compute_workload_fairness([m.workload_pct for m in metrics_list])
+        name_map = {}
+        for m in metrics_list:
+            if m.user_id.isdigit():
+                mem = interaction.guild.get_member(int(m.user_id))
+                if mem:
+                    name_map[m.user_id] = mem.display_name
+
+        png_buf = await asyncio.to_thread(
+            render_workload_capacity_png,
+            scope_title,
+            metrics_list,
+            fairness,
+            name_map=name_map,
+        )
+        overloaded = sum(1 for m in metrics_list if m.is_overloaded)
+        embed = discord.Embed(
+            title=f"📊 {t('viz_workload_chart_title', lang)} — {scope_title}",
+            description=(
+                f"**Members Analyzed:** `{len(metrics_list)}` · **Overloaded (>=100%):** `{overloaded}`\n"
+                f"**Jain's Fairness Index (F107):** `{fairness.jain_index:.3f}` · "
+                f"**Gini Coefficient:** `{fairness.gini_coeff:.3f}` (**{fairness.balance_label}**)"
+            ),
+            color=0xED4245 if overloaded > 0 else 0x57F287,
+        )
+        embed.set_image(url="attachment://workload_capacity.png")
+        await interaction.followup.send(embed=embed, file=discord.File(png_buf, filename="workload_capacity.png"))
+
 
 async def setup(bot: commands.Bot) -> None:
     """Register TimeTrackingCog."""
