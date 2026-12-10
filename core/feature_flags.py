@@ -76,9 +76,9 @@ GUILD_MODULES: tuple[ModuleDef, ...] = (
     ModuleDef(
         key="analytics",
         emoji="📈",
-        label_en="Analytics, Forecasting & Web Portal",
-        label_th="สถิติวิเคราะห์ พยากรณ์ Monte Carlo และ Web Portal",
-        commands=frozenset({"analytics", "forecast", "portal"}),
+        label_en="Analytics, Forecasting, Math Optimizer & Web Portal",
+        label_th="สถิติวิเคราะห์ พยากรณ์ คณิตศาสตร์ (/optimize) และ Web Portal",
+        commands=frozenset({"analytics", "forecast", "portal", "optimize"}),
     ),
     ModuleDef(
         key="automation",

@@ -96,6 +96,7 @@ COGS = [
     "study.cog",                            # /study — Spaced Repetition Flashcards SM-2+ & Ebbinghaus (Gen 6.0)
     "discord_native.ux_cog",                # /macro, /inbox, /vote, /my — Discord UI/UX Polish & Macros (Gen 6.0)
     "native_flow.cog",                      # /flow — Native DAG Workflow Automation Studio & 24/7 Daemon (Gen 6.0)
+    "math_engine.cog",                      # /optimize — Applied Math, Statistics, Graph & OR Engine (Gen 6.0)
 ]
 CORE_COGS = {
     "handlers.tasks_cog",

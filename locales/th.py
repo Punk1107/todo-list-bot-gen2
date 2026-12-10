@@ -1621,4 +1621,16 @@ STRINGS = {
     'flow_list_empty': 'ยังไม่มี Workflow เริ่มสร้างได้ทันทีด้วย /flow quick, /flow templates หรือ /flow autopilot!',
     'flow_autopilot_title': '🤖 ศูนย์ควบคุมอัตโนมัติ 24/7 (Zero-CLI Autopilot)',
     'flow_autopilot_select_ph': 'เลือกแพ็ก Autopilot 24/7 เพื่อเปิด/ปิดอัตโนมัติ...',
+
+    # ─── Gen 6.0 Pillar 14: Applied Mathematical, Statistical, Graph & OR Engine
+    'opt_score_title': '📊 จัดอันดับงานด้วย Exponential-Decay WSJF (F99)',
+    'opt_empty_tasks': 'ไม่พบงานค้างที่ต้องคำนวณจัดลำดับในขณะนี้',
+    'opt_schedule_title': '⏱️ ตารางงานเหมาะสมที่สุด (0–1 Knapsack DP & Moore–Hodgson)',
+    'opt_weekplan_title': '📅 แผนงานข้ามหลายวันด้วย Simulated Annealing & 2-Opt (F125)',
+    'opt_wip_title': "🚦 คำนวณ WIP Limit ด้วย Little's Law & Erlang-C (F102)",
+    'opt_entropy_title': '🧠 ดัชนีการสลับบริบท Shannon Entropy (F106)',
+    'opt_markov_title': '🔮 ทำนายวงจรชีวิตงาน Absorbing Markov Chain (F119)',
+    'opt_pareto_title': '💎 Golden Pareto Frontier 4 มิติ — NSGA-II Layer 0 (F131)',
+    'opt_risk_title': '⚠️ วิเคราะห์ความเสี่ยง Kaplan–Meier, Weibull 48h & PERT CP',
+    'opt_calibrate_title': '🎛️ สอบเทียบ Brier Score, Drift & คลัง 38 Math Engines',
 }
