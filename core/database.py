@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 60   # bump when adding migrations below
+SCHEMA_VERSION = 61   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -234,6 +234,10 @@ _KNOWN_TABLES = {
     "guild_module_flags",
     # Gen 6.0 Pillar 12
     "command_macros", "consensus_polls", "consensus_votes", "dnd_notification_queue",
+    # Gen 6.0 Pillar 13 (NativeFlow DAG Studio)
+    "native_workflows", "workflow_versions", "workflow_runs", "workflow_suspended_runs",
+    "workflow_dlq", "workflow_static_data", "workflow_trigger_panels",
+    "workflow_exec_queue", "workflow_pin_fixtures", "workflow_signals",
 }
 
 _SQL_COMMENT_RE = re.compile(r"^\s*(?:--[^\n]*(?:\n|$)|/\*.*?\*/\s*)+", re.DOTALL)
@@ -2924,6 +2928,176 @@ MIGRATIONS: list[tuple[int, str]] = [
         WHERE delivered_at IS NULL;
 
     INSERT INTO schema_version VALUES (60) ON CONFLICT (version) DO UPDATE SET version=60;
+    """),
+
+    # ── v61: Gen 6.0 Pillar 13 — Native DAG Workflow Automation Studio (Self-Contained n8n Engine) ──
+    (61, """
+    -- F73-F98: Core DAG Workflow Definitions
+    CREATE TABLE IF NOT EXISTS native_workflows (
+        workflow_id          SERIAL PRIMARY KEY,
+        guild_id             TEXT,
+        owner_id             TEXT NOT NULL,
+        name                 TEXT NOT NULL,
+        description          TEXT NOT NULL DEFAULT '',
+        status               TEXT NOT NULL DEFAULT 'draft',
+        version              INTEGER NOT NULL DEFAULT 1,
+        priority_tier        INTEGER NOT NULL DEFAULT 1,
+        business_hours_only  BOOLEAN NOT NULL DEFAULT FALSE,
+        dag_json             JSONB NOT NULL DEFAULT '{"nodes":[],"edges":[]}'::jsonb,
+        manifest_json        JSONB NOT NULL DEFAULT '{}'::jsonb,
+        error_workflow_id    INTEGER,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        circuit_opened_at    TIMESTAMPTZ,
+        is_autopilot         BOOLEAN NOT NULL DEFAULT FALSE,
+        autopilot_key        TEXT,
+        run_count            INTEGER NOT NULL DEFAULT 0,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_native_workflows_guild_status
+        ON native_workflows (guild_id, status);
+    CREATE INDEX IF NOT EXISTS idx_native_workflows_owner
+        ON native_workflows (owner_id);
+
+    -- F86: Versioned Workflow Snapshots & Rollback
+    CREATE TABLE IF NOT EXISTS workflow_versions (
+        version_id     SERIAL PRIMARY KEY,
+        workflow_id    INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        version_num    INTEGER NOT NULL,
+        dag_json       JSONB NOT NULL,
+        manifest_json  JSONB NOT NULL DEFAULT '{}'::jsonb,
+        change_summary TEXT NOT NULL DEFAULT '',
+        created_by     TEXT NOT NULL,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (workflow_id, version_num)
+    );
+
+    -- F82/F90: Execution Runs & Per-Node Trace Telemetry
+    CREATE TABLE IF NOT EXISTS workflow_runs (
+        run_id         SERIAL PRIMARY KEY,
+        workflow_id    INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        guild_id       TEXT,
+        trigger_type   TEXT NOT NULL DEFAULT 'manual',
+        correlation_id TEXT NOT NULL,
+        hop_count      INTEGER NOT NULL DEFAULT 0,
+        status         TEXT NOT NULL DEFAULT 'running',
+        is_dry_run     BOOLEAN NOT NULL DEFAULT FALSE,
+        input_json     JSONB NOT NULL DEFAULT '[]'::jsonb,
+        output_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
+        trace_json     JSONB NOT NULL DEFAULT '[]'::jsonb,
+        error_message  TEXT,
+        started_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        finished_at    TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf_started
+        ON workflow_runs (workflow_id, started_at DESC);
+
+    -- F78/F94: Durable Wait, Delay & Human-in-the-Loop Approval / Quorum Runs
+    CREATE TABLE IF NOT EXISTS workflow_suspended_runs (
+        suspend_id          SERIAL PRIMARY KEY,
+        run_id              INTEGER NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
+        workflow_id         INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        guild_id            TEXT,
+        node_id             TEXT NOT NULL,
+        suspend_type        TEXT NOT NULL DEFAULT 'timer',
+        resume_at           TIMESTAMPTZ,
+        context_json        JSONB NOT NULL DEFAULT '{}'::jsonb,
+        approval_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        status              TEXT NOT NULL DEFAULT 'waiting',
+        created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_suspended_waiting
+        ON workflow_suspended_runs (status, resume_at ASC)
+        WHERE status = 'waiting';
+
+    -- F81: Dead-Letter Queue & 1-Click Replay
+    CREATE TABLE IF NOT EXISTS workflow_dlq (
+        dlq_id           SERIAL PRIMARY KEY,
+        workflow_id      INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        run_id           INTEGER,
+        guild_id         TEXT,
+        failed_node_id   TEXT NOT NULL,
+        payload_json     JSONB NOT NULL DEFAULT '[]'::jsonb,
+        error_message    TEXT NOT NULL,
+        auto_retry_count INTEGER NOT NULL DEFAULT 0,
+        status           TEXT NOT NULL DEFAULT 'pending',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        replayed_at      TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_dlq_pending
+        ON workflow_dlq (guild_id, status, created_at DESC)
+        WHERE status = 'pending';
+
+    -- F83: Scoped Workflow Static Data & Idempotency Store
+    CREATE TABLE IF NOT EXISTS workflow_static_data (
+        workflow_id INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        data_key    TEXT NOT NULL,
+        value_json  JSONB NOT NULL DEFAULT 'null'::jsonb,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workflow_id, data_key)
+    );
+
+    -- F89: Persistent Discord Button & Modal Form Trigger Panels
+    CREATE TABLE IF NOT EXISTS workflow_trigger_panels (
+        panel_id     SERIAL PRIMARY KEY,
+        workflow_id  INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        guild_id     TEXT,
+        channel_id   TEXT NOT NULL,
+        message_id   TEXT NOT NULL,
+        panel_type   TEXT NOT NULL DEFAULT 'button',
+        title        TEXT NOT NULL,
+        button_label TEXT NOT NULL DEFAULT 'Run Workflow',
+        fields_json  JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_by   TEXT NOT NULL,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- F95: Priority Execution Queue (P0 Realtime / P1 Standard / P2 Background + Business-Hour Drain)
+    CREATE TABLE IF NOT EXISTS workflow_exec_queue (
+        queue_id       SERIAL PRIMARY KEY,
+        workflow_id    INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        guild_id       TEXT,
+        priority_tier  INTEGER NOT NULL DEFAULT 1,
+        trigger_type   TEXT NOT NULL DEFAULT 'event',
+        payload_json   JSONB NOT NULL DEFAULT '[]'::jsonb,
+        correlation_id TEXT NOT NULL,
+        hop_count      INTEGER NOT NULL DEFAULT 0,
+        not_before     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        status         TEXT NOT NULL DEFAULT 'queued',
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_exec_queue_ready
+        ON workflow_exec_queue (priority_tier ASC, not_before ASC, queue_id ASC)
+        WHERE status = 'queued';
+
+    -- F96: Pin-Data Mock Fixtures & Regression Assertions
+    CREATE TABLE IF NOT EXISTS workflow_pin_fixtures (
+        fixture_id      SERIAL PRIMARY KEY,
+        workflow_id     INTEGER NOT NULL REFERENCES native_workflows(workflow_id) ON DELETE CASCADE,
+        name            TEXT NOT NULL DEFAULT 'default',
+        payload_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
+        assertions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_by      TEXT NOT NULL,
+        updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (workflow_id, name)
+    );
+
+    -- F91: Webhook-Free Internal Pub/Sub Signal Log
+    CREATE TABLE IF NOT EXISTS workflow_signals (
+        signal_id          SERIAL PRIMARY KEY,
+        guild_id           TEXT,
+        topic              TEXT NOT NULL,
+        payload_json       JSONB NOT NULL DEFAULT '{}'::jsonb,
+        source_workflow_id INTEGER,
+        correlation_id     TEXT NOT NULL,
+        hop_count          INTEGER NOT NULL DEFAULT 0,
+        created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_signals_guild_topic
+        ON workflow_signals (guild_id, topic, created_at DESC);
+
+    INSERT INTO schema_version VALUES (61) ON CONFLICT (version) DO UPDATE SET version=61;
     """),
 ]
 

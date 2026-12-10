@@ -1613,4 +1613,12 @@ STRINGS = {
     'dnd_summary_desc': 'รวมแจ้งเตือนทั้งหมด **{count}** รายการที่เกิดขึ้นระหว่างช่วง Quiet Hours ({window}):',
     'workspace_title': 'ศูนย์บัญชาการส่วนตัว (My Workspace)',
     'workspace_no_tasks': 'ไม่มีงานค้างในทุกเซิร์ฟเวอร์ของคุณขณะนี้',
+
+    # ─── Gen 6.0 Pillar 13: Native DAG Workflow Automation Studio
+    'flow_not_found': '❌ ไม่พบ Workflow #{wf_id}',
+    'flow_created_ok': '✅ สร้าง NativeFlow Workflow **#{wf_id}** ({name}) เรียบร้อย เพิ่มโหนดด้วย /flow add-node หรือดูภาพด้วย /flow view!',
+    'flow_list_title': '⚡ รายการ NativeFlow DAG Workflows',
+    'flow_list_empty': 'ยังไม่มี Workflow เริ่มสร้างได้ทันทีด้วย /flow quick, /flow templates หรือ /flow autopilot!',
+    'flow_autopilot_title': '🤖 ศูนย์ควบคุมอัตโนมัติ 24/7 (Zero-CLI Autopilot)',
+    'flow_autopilot_select_ph': 'เลือกแพ็ก Autopilot 24/7 เพื่อเปิด/ปิดอัตโนมัติ...',
 }

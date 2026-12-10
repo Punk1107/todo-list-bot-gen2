@@ -366,13 +366,45 @@ async def _portal_badge(request: web.Request) -> web.Response:
     )
 
 
+async def _portal_flow(request: web.Request) -> web.Response:
+    """Feature 73 / 98C: HMAC-Signed Interactive HTML5 + Inline SVG NativeFlow Canvas."""
+    _enforce_rate_limit(request)
+    token = request.query.get("token", "").strip()
+    try:
+        payload = verify_ephemeral_token(token, "flow")
+    except PortalTokenError as exc:
+        status = 401 if exc.reason == "expired" else 403
+        return _html_response(render_error_html(status, "Invalid Flow Link", exc.message), status=status)
+
+    wf_id = int(payload.opts.get("workflow_id") or 0)
+    if wf_id <= 0:
+        return _html_response(render_error_html(400, "Missing Workflow ID", "Workflow ID missing in token."), status=400)
+
+    try:
+        from native_flow import math_nodes, renderer as nf_renderer, store as nf_store
+        async with _get_portal_semaphore():
+            wf = await nf_store.get_workflow(wf_id)
+            if not wf:
+                return _html_response(render_error_html(404, "Workflow Not Found", f"Workflow #{wf_id} was not found."), status=404)
+            runs = await nf_store.list_recent_runs(wf.workflow_id, limit=1)
+            latest = runs[0] if runs else None
+            tel = math_nodes.flow_telemetry.snapshot(wf.workflow_id)
+            html_body = nf_renderer.render_portal_flow_html(wf, latest_run=latest, telemetry=tel)
+    except Exception:
+        log.exception("Portal flow canvas render failed")
+        return _html_response(render_error_html(500, "Render Error", "Could not render workflow canvas."), status=500)
+
+    return _html_response(html_body, status=200)
+
+
 # ── App Registration ──────────────────────────────────────────────────────────
 
 def register_portal_routes(app: web.Application) -> None:
-    """Mount all Pillar 4 Micro-Portal HTTP routes onto the aiohttp application."""
+    """Mount all Pillar 4 & Pillar 13 Micro-Portal HTTP routes onto the aiohttp application."""
     app.router.add_get("/portal/board", _portal_board)
     app.router.add_get("/portal/status/{token}", _portal_status)
     app.router.add_get("/portal/graph", _portal_graph)
     app.router.add_get("/feed/{token}.xml", _portal_rss)
     app.router.add_get("/portal/invoice", _portal_invoice)
     app.router.add_get("/badge/{token}/{metric}.svg", _portal_badge)
+    app.router.add_get("/portal/flow", _portal_flow)

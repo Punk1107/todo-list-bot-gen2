@@ -386,6 +386,17 @@ async def check_in_habit(
     refreshed = {h.habit_id: h for h in await list_user_habits(uid, tz_name=tz_name, now_utc=now_utc)}
     updated = refreshed[int(habit_id)]
     next_h = refreshed.get(updated.stack_next_habit_id) if updated.stack_next_habit_id is not None else None
+    try:
+        from native_flow.event_bus import fire_internal_event_bg
+        fire_internal_event_bg(
+            None,
+            "habit.checked",
+            {"user_id": uid, "habit_id": int(habit_id), "name": updated.name, "status": st, "streak": updated.current_streak},
+            dedup_key=f"habit:{habit_id}:{today}",
+        )
+    except Exception:
+        pass
+
     return HabitCheckResult(
         habit=updated,
         log_date=today,

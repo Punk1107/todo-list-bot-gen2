@@ -272,6 +272,24 @@ async def close_sprint(
     closed_sprint.completed_tasks = len(completed_tasks)
     closed_sprint.completed_points = completed_points
 
+    try:
+        from native_flow.event_bus import fire_internal_event_bg
+        fire_internal_event_bg(
+            None,
+            "sprint.closed",
+            {
+                "sprint_id": sprint_id,
+                "project_id": project_id,
+                "name": closed_sprint.name,
+                "completed_count": len(completed_tasks),
+                "carried_count": carried_count,
+                "completed_points": completed_points,
+            },
+            dedup_key=f"sprint_closed:{sprint_id}",
+        )
+    except Exception:
+        pass
+
     return closed_sprint, len(completed_tasks), carried_count, completed_points
 
 

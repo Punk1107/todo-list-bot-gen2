@@ -1,0 +1,286 @@
+"""
+native_flow/daemon.py — 24/7 Zero-CLI Autonomous Runtime Supervisor
+(Gen 6.0 Pillar 13 + 24/7 Autonomous Self-Running Extensions).
+
+Runs automatically inside the deployed bot process with ZERO command-line interaction:
+  1. Cron & Interval Trigger Scheduler (60s) with persistent static-data watermark dedup
+  2. Durable Wait / Approval Timeout Resume & Restart Crash-Recovery (30s)
+  3. 3-Tier Priority Queue (P0/P1/P2) & Business-Hours Auto-Drain (15s)
+  4. Self-Healing Watchdog: Half-Open Circuit Breaker Auto-Probing & Transient DLQ Auto-Retry (5m)
+  5. Startup Persistent View Re-hydration (Button/Form Trigger Panels & Pending Approval Gates)
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+from typing import Any, Optional
+
+import discord
+
+from automation.cron_parser import parse_cron
+from core.database import db
+from native_flow import engine as nf_engine, store as nf_store
+
+log = logging.getLogger(__name__)
+
+
+def _parse_json_safe(val: Any, default: Any) -> Any:
+    if val is None:
+        return default
+    if isinstance(val, (dict, list)):
+        return val
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except Exception:
+            return default
+    return default
+
+
+async def run_cron_and_interval_tick(
+    bot: Optional[discord.Client],
+    *,
+    now_utc: Optional[datetime] = None,
+) -> int:
+    """Evaluate all active Cron and Interval trigger nodes across all guilds."""
+    if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
+        return 0
+    now = now_utc or datetime.now(timezone.utc)
+    minute_key = now.strftime("%Y-%m-%dT%H:%M")
+
+    rows = await db.afetchall(
+        "SELECT * FROM native_workflows WHERE status='active' LIMIT 200",
+        (),
+    )
+    fired = 0
+    for row in rows or []:
+        wf = nf_store.row_to_workflow(row)
+        due_node = None
+        for n in wf.nodes:
+            if n.kind == "trigger_cron":
+                expr = str((n.config or {}).get("cron") or "").strip()
+                if not expr:
+                    continue
+                try:
+                    if parse_cron(expr).matches(now):
+                        due_node = n
+                        break
+                except Exception:
+                    continue
+            elif n.kind == "trigger_interval":
+                every_m = max(1, int((n.config or {}).get("minutes") or 60))
+                total_mins = int(now.timestamp() // 60)
+                if total_mins % every_m == 0:
+                    due_node = n
+                    break
+
+        if due_node is None:
+            continue
+
+        # Watermark dedup in workflow_static_data so restarts never double-fire the same minute
+        try:
+            sdata = await nf_store.load_all_static_data(wf.workflow_id)
+            if sdata.get("_last_cron_minute") == minute_key:
+                continue
+            await nf_store.set_static_data(wf.workflow_id, "_last_cron_minute", minute_key)
+        except Exception:
+            pass
+
+        await nf_engine.execute_workflow(
+            wf,
+            items=[{"triggered_at": now.isoformat(), "trigger_node": due_node.id}],
+            bot=bot,
+            trigger_type=due_node.kind,
+        )
+        fired += 1
+    return fired
+
+
+async def run_suspended_resume_tick(
+    bot: Optional[discord.Client],
+    *,
+    now_utc: Optional[datetime] = None,
+) -> int:
+    """Resume expired Timer Waits and timed-out Approval/Quorum Gates cleanly across restarts."""
+    if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
+        return 0
+    now = now_utc or datetime.now(timezone.utc)
+    due = await nf_store.list_due_suspended_runs(now_utc=now, limit=50)
+    resumed = 0
+
+    for srow in due:
+        sid = int(srow["suspend_id"])
+        wf_id = int(srow["workflow_id"])
+        stype = str(srow.get("suspend_type") or "timer")
+        node_id = str(srow["node_id"])
+        ctx_data = _parse_json_safe(srow.get("context_json"), {})
+
+        new_status = "timed_out" if stype in ("approval", "quorum") else "resumed"
+        claimed = await nf_store.mark_suspended_resolved(sid, new_status)
+        if not claimed:
+            continue
+
+        wf = await nf_store.get_workflow(wf_id)
+        if not wf:
+            continue
+
+        port = "timeout" if stype in ("approval", "quorum") else "main"
+        items = list(ctx_data.get("items") or [{}])
+        node_outputs = dict(ctx_data.get("node_outputs") or {})
+        await nf_engine.execute_workflow(
+            wf,
+            items=items,
+            bot=bot,
+            trigger_type=f"resume_{port}",
+            correlation_id=str(ctx_data.get("correlation_id") or ""),
+            hop_count=int(ctx_data.get("hop_count") or 0),
+            start_from_node=node_id,
+            resume_port=port,
+            resume_items=items,
+            resume_node_outputs=node_outputs,
+        )
+        resumed += 1
+    return resumed
+
+
+async def run_priority_queue_drain_tick(
+    bot: Optional[discord.Client],
+    *,
+    now_utc: Optional[datetime] = None,
+    batch_limit: int = 20,
+) -> int:
+    """Drain ``workflow_exec_queue`` strictly by priority_tier (P0 -> P1 -> P2) once ``not_before <= now``."""
+    if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
+        return 0
+    now = now_utc or datetime.now(timezone.utc)
+    jobs = await db.afetchall(
+        """SELECT * FROM workflow_exec_queue
+           WHERE status='queued' AND not_before <= $1
+           ORDER BY priority_tier ASC, not_before ASC, queue_id ASC
+           LIMIT $2""",
+        (now, int(batch_limit)),
+    )
+    processed = 0
+    for job in jobs or []:
+        qid = int(job["queue_id"])
+        claimed = await db.afetchone(
+            "UPDATE workflow_exec_queue SET status='processing' WHERE queue_id=$1 AND status='queued' RETURNING queue_id",
+            (qid,),
+        )
+        if not claimed:
+            continue
+        wf = await nf_store.get_workflow(int(job["workflow_id"]))
+        if not wf or wf.status != "active":
+            await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
+            continue
+        payload = _parse_json_safe(job.get("payload_json"), [{}])
+        try:
+            await nf_engine.execute_workflow(
+                wf,
+                items=payload if isinstance(payload, list) else [payload],
+                bot=bot,
+                trigger_type=str(job.get("trigger_type") or "queued"),
+                correlation_id=str(job.get("correlation_id") or ""),
+                hop_count=int(job.get("hop_count") or 0),
+            )
+            await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
+            processed += 1
+        except Exception as exc:
+            log.warning("Priority queue job #%d failed: %s", qid, exc)
+            await db.aexecute("UPDATE workflow_exec_queue SET status='failed' WHERE queue_id=$1", (qid,))
+    return processed
+
+
+async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[str, int]:
+    """
+    24/7 Self-Healing Watchdog:
+      1. Half-Open Circuit Breaker Probing: tests tripped workflows after 15m cooldown
+         and automatically restores healthy ones to 'active'.
+      2. Transient DLQ Auto-Retry: automatically replays pending DLQ items with
+         ``auto_retry_count < 2`` so temporary blips self-heal without human CLI work.
+    """
+    stats = {"circuits_healed": 0, "dlq_auto_replayed": 0}
+    if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
+        return stats
+
+    # 1. Half-Open Circuit Breaker Auto-Probe
+    candidates = await nf_store.list_half_open_candidates()
+    for wf in candidates:
+        res = await nf_engine.execute_workflow(
+            wf,
+            items=[{"_half_open_probe": True}],
+            bot=bot,
+            trigger_type="half_open_probe",
+            dry_run=True,
+            persist_run=False,
+        )
+        if res.status in ("dry_run", "completed"):
+            await nf_store.set_workflow_status(wf.workflow_id, "active")
+            stats["circuits_healed"] += 1
+            log.info("Half-Open probe healed circuit breaker for workflow #%d (%s)", wf.workflow_id, wf.name)
+
+    # 2. Transient DLQ Auto-Retry (up to 2 automatic retries)
+    pending_dlq = await nf_store.list_pending_dlq(guild_id=None, limit=15)
+    for entry in pending_dlq:
+        if int(entry.get("auto_retry_count") or 0) >= 2:
+            continue
+        dlq_id = int(entry["dlq_id"])
+        wf = await nf_store.get_workflow(int(entry["workflow_id"]))
+        if not wf or wf.status != "active":
+            continue
+        payload = _parse_json_safe(entry.get("payload_json"), [{}])
+        await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=True)
+        res = await nf_engine.execute_workflow(
+            wf,
+            items=payload if isinstance(payload, list) else [payload],
+            bot=bot,
+            trigger_type="dlq_auto_retry",
+        )
+        if res.status == "completed":
+            await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
+            stats["dlq_auto_replayed"] += 1
+
+    return stats
+
+
+async def rehydrate_persistent_views(bot: discord.Client) -> int:
+    """Re-register persistent Approval Gate & Trigger Panel views after a bot restart."""
+    if getattr(db, "_pool", None) is None:
+        return 0
+    from native_flow.views import PersistentApprovalView, PersistentPanelTriggerView
+
+    count = 0
+    try:
+        panels = await nf_store.list_trigger_panels(limit=200)
+        for p in panels:
+            bot.add_view(
+                PersistentPanelTriggerView(
+                    workflow_id=int(p["workflow_id"]),
+                    panel_type=str(p.get("panel_type") or "button"),
+                    button_label=str(p.get("button_label") or "Run Workflow"),
+                    fields=_parse_json_safe(p.get("fields_json"), []),
+                ),
+                message_id=int(p["message_id"]) if str(p.get("message_id") or "").isdigit() else None,
+            )
+            count += 1
+    except Exception as exc:
+        log.debug("Trigger panel view rehydration skipped: %s", exc)
+
+    try:
+        rows = await db.afetchall(
+            "SELECT suspend_id, approval_state_json FROM workflow_suspended_runs WHERE status='waiting' AND suspend_type IN ('approval', 'quorum') LIMIT 200",
+            (),
+        )
+        for r in rows or []:
+            st = _parse_json_safe(r.get("approval_state_json"), {})
+            mid = str(st.get("message_id") or "")
+            bot.add_view(
+                PersistentApprovalView(suspend_id=int(r["suspend_id"])),
+                message_id=int(mid) if mid.isdigit() else None,
+            )
+            count += 1
+    except Exception as exc:
+        log.debug("Approval gate view rehydration skipped: %s", exc)
+
+    return count
