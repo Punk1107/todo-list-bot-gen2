@@ -542,7 +542,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
 
     @workload_group.command(
         name="contention",
-        description="🔥 ตรวจคอขวดภาระงานข้ามทุกโปรเจกต์ (+ Federation) 7–14 วันข้างหน้า / Cross-project workload contention",
+        description="🔥 ตรวจคอขวดภาระงานข้ามโปรเจกต์ (+ Federation) 7–14 วัน / Cross-project contention",
     )
     @app_commands.describe(
         days="Lookahead horizon in days (7–14, default: 14)",
