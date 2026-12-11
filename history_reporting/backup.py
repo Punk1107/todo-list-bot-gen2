@@ -567,10 +567,10 @@ async def restore_backup_bundle(
     existing_cat_map = {str(r["lname"]): int(r["category_id"]) for r in (existing_cat_rows or [])}
 
     existing_doc_slugs: set[str] = set()
-    if guild_id:
+    if eff_scope == "server" and eff_gid:
         doc_rows = await db.afetchall(
             "SELECT LOWER(slug) AS lslug FROM project_documents WHERE guild_id = $1 AND slug IS NOT NULL",
-            (str(guild_id),),
+            (eff_gid,),
         )
         existing_doc_slugs = {str(r["lslug"]) for r in (doc_rows or []) if r.get("lslug")}
 
@@ -587,10 +587,16 @@ async def restore_backup_bundle(
             continue
         lname = cname.lower()
         old_cid = c.get("category_id")
+        old_cid_int: Optional[int] = None
+        if old_cid is not None:
+            try:
+                old_cid_int = int(old_cid)
+            except (TypeError, ValueError):
+                old_cid_int = None
         if lname in existing_cat_map:
             report.categories_duplicate += 1
-            if old_cid is not None:
-                cat_remap[int(old_cid)] = existing_cat_map[lname]
+            if old_cid_int is not None:
+                cat_remap[old_cid_int] = existing_cat_map[lname]
             continue
 
         report.categories_new += 1
@@ -610,8 +616,8 @@ async def restore_backup_bundle(
             if row and row.get("category_id"):
                 new_cid = int(row["category_id"])
                 existing_cat_map[lname] = new_cid
-                if old_cid is not None:
-                    cat_remap[int(old_cid)] = new_cid
+                if old_cid_int is not None:
+                    cat_remap[old_cid_int] = new_cid
 
     # 3. Tasks + Checklists
     valid_statuses = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
@@ -634,14 +640,21 @@ async def restore_backup_bundle(
             st = str(t_item.get("status") or "Pending")
             if st not in valid_statuses:
                 st = "Pending"
-            prio = max(0, min(7, int(t_item.get("priority") or 0)))
+            try:
+                prio = max(0, min(7, int(t_item.get("priority") or 0)))
+            except (TypeError, ValueError):
+                prio = 0
             tags = validator.sanitize(str(t_item.get("tags") or ""), 200) or None
             desc = validator.sanitize(str(t_item.get("description") or ""), 2000) or None
             rec = str(t_item.get("recurring") or "").strip().lower() or None
             if rec not in ("daily", "weekly", "monthly"):
                 rec = None
             old_cat = t_item.get("category_id")
-            mapped_cat = cat_remap.get(int(old_cat)) if old_cat is not None else None
+            try:
+                old_cat_int = int(old_cat) if old_cat is not None else None
+            except (TypeError, ValueError):
+                old_cat_int = None
+            mapped_cat = cat_remap.get(old_cat_int) if old_cat_int is not None else None
             cf = t_item.get("custom_fields")
             cf_json = json.dumps(cf) if isinstance(cf, dict) else "{}"
 
@@ -683,7 +696,7 @@ async def restore_backup_bundle(
 
     # 4. Wiki Documents (guild-scoped; safe skip on duplicate slug)
     valid_dtypes = {"requirement", "design", "sop", "onboarding", "general"}
-    if guild_id:
+    if eff_scope == "server" and eff_gid:
         for d in docs_in:
             d_title = validator.sanitize(str(d.get("title") or ""), 150)
             d_body = validator.sanitize(str(d.get("content_markdown") or ""), 12000)
@@ -705,10 +718,10 @@ async def restore_backup_bundle(
                            (guild_id, project_id, task_id, title, slug, doc_type, content_markdown, author_id)
                        VALUES ($1, NULL, NULL, $2, $3, $4, $5, $6)
                        ON CONFLICT DO NOTHING""",
-                    (str(guild_id), d_title, slug, dtype, d_body, uid),
+                    (eff_gid, d_title, slug, dtype, d_body, uid),
                 )
     elif docs_in:
-        report.warnings.append(f"Skipped {len(docs_in)} guild wiki docs (run inside a server to restore wiki docs).")
+        report.warnings.append(f"Skipped {len(docs_in)} guild wiki docs (server-scoped admin restore required).")
 
     if not dry_run:
         db.query_cache.invalidate_tables(["tasks", "task_checklists", "categories", "project_documents"])

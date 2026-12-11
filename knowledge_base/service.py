@@ -800,20 +800,52 @@ async def sync_doc_backlinks(
     return inserted
 
 
-async def get_doc_backlinks(doc_id: int, guild_id: str, limit: int = 12) -> list[DocBacklink]:
+async def get_doc_backlinks(
+    doc_id: int,
+    guild_id: str,
+    limit: int = 12,
+    *,
+    viewer_id: Optional[str] = None,
+    is_guild_admin: bool = False,
+) -> list[DocBacklink]:
     """Return documents that link to `doc_id` via `[[slug]]` (Referenced By)."""
     if not _db_can_query(db.afetchall):
         return []
-    rows = await db.afetchall(
-        """SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
-           FROM doc_backlinks b
-           JOIN project_documents pd ON pd.doc_id = b.source_doc_id
-           WHERE b.target_doc_id = $1
-             AND b.guild_id = $2
-           ORDER BY pd.updated_at DESC
-           LIMIT $3""",
-        (doc_id, guild_id, max(1, min(25, int(limit)))),
-    )
+    clamped_limit = max(1, min(25, int(limit)))
+    if viewer_id is not None:
+        if is_guild_admin:
+            access_clause = (
+                "AND (pd.project_id IS NULL OR p.guild_id = $2 OR p.owner_id = $4 OR EXISTS ("
+                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4))"
+            )
+        else:
+            access_clause = (
+                "AND (pd.project_id IS NULL OR p.owner_id = $4 OR EXISTS ("
+                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4))"
+            )
+        rows = await db.afetchall(
+            f"""SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
+                FROM doc_backlinks b
+                JOIN project_documents pd ON pd.doc_id = b.source_doc_id
+                LEFT JOIN projects p ON p.project_id = pd.project_id
+                WHERE b.target_doc_id = $1
+                  AND b.guild_id = $2
+                  {access_clause}
+                ORDER BY pd.updated_at DESC
+                LIMIT $3""",
+            (doc_id, guild_id, clamped_limit, str(viewer_id)),
+        )
+    else:
+        rows = await db.afetchall(
+            """SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
+               FROM doc_backlinks b
+               JOIN project_documents pd ON pd.doc_id = b.source_doc_id
+               WHERE b.target_doc_id = $1
+                 AND b.guild_id = $2
+               ORDER BY pd.updated_at DESC
+               LIMIT $3""",
+            (doc_id, guild_id, clamped_limit),
+        )
     return [
         DocBacklink(
             source_doc_id=int(r["source_doc_id"]),

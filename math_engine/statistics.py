@@ -365,3 +365,83 @@ def ks_and_wasserstein_drift(
         wasserstein_1d=round(w1, 4),
         drift_detected=(max_diff > crit and min(n, m) >= 5),
     )
+
+
+# ── Feature 119: General Absorbing Markov Chain Solver N = (I - Q)^(-1) ───────
+
+@dataclass(frozen=True)
+class GeneralMarkovResult:
+    fundamental_matrix: list[list[float]]
+    expected_steps: list[float]
+    completion_probs: list[float]
+    absorption_matrix: list[list[float]] = field(default_factory=list)
+    singular: bool = False
+
+
+def solve_general_absorbing_markov(
+    q_mat: Sequence[Sequence[float]],
+    r_mat: Sequence[Sequence[float]],
+) -> GeneralMarkovResult:
+    """
+    Pure-Python Gauss–Jordan solver for general absorbing Markov chains:
+      N = (I - Q)^(-1)
+      t = N * 1       (expected steps to absorption from each transient state)
+      B = N * R       (absorption probabilities into each absorbing state)
+    """
+    k = len(q_mat)
+    if k == 0:
+        return GeneralMarkovResult([], [], [], [], singular=False)
+
+    m_abs = len(r_mat[0]) if (r_mat and len(r_mat) == k) else 0
+
+    # Build augmented matrix [I - Q | I]
+    aug: list[list[float]] = []
+    for i in range(k):
+        row = [(1.0 if i == j else 0.0) - float(q_mat[i][j]) for j in range(k)]
+        ident = [1.0 if i == j else 0.0 for j in range(k)]
+        aug.append(row + ident)
+
+    # Gauss–Jordan elimination with partial pivoting
+    for col in range(k):
+        pivot_row = max(range(col, k), key=lambda r: abs(aug[r][col]))
+        if abs(aug[pivot_row][col]) < 1e-12:
+            return GeneralMarkovResult(
+                fundamental_matrix=[],
+                expected_steps=[0.0] * k,
+                completion_probs=[0.0] * k,
+                absorption_matrix=[],
+                singular=True,
+            )
+        if pivot_row != col:
+            aug[col], aug[pivot_row] = aug[pivot_row], aug[col]
+
+        piv = aug[col][col]
+        aug[col] = [v / piv for v in aug[col]]
+
+        for r in range(k):
+            if r == col:
+                continue
+            factor = aug[r][col]
+            if abs(factor) > 1e-15:
+                aug[r] = [aug[r][c] - factor * aug[col][c] for c in range(2 * k)]
+
+    n_mat = [[round(aug[i][k + j], 6) for j in range(k)] for i in range(k)]
+    expected_steps = [round(max(0.0, sum(n_mat[i])), 4) for i in range(k)]
+
+    b_mat: list[list[float]] = []
+    completion_probs: list[float] = []
+    for i in range(k):
+        b_row: list[float] = []
+        for j in range(m_abs):
+            val = sum(n_mat[i][c] * float(r_mat[c][j]) for c in range(k))
+            b_row.append(round(max(0.0, min(1.0, val)), 4))
+        b_mat.append(b_row)
+        completion_probs.append(b_row[0] if b_row else 0.0)
+
+    return GeneralMarkovResult(
+        fundamental_matrix=n_mat,
+        expected_steps=expected_steps,
+        completion_probs=completion_probs,
+        absorption_matrix=b_mat,
+        singular=False,
+    )

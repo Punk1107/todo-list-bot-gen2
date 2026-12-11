@@ -18,6 +18,7 @@ from discord.ext import commands, tasks
 from core.security import rate_limit_check
 from locales.i18n import t
 from math_engine import autonomous, service as math_service
+from portal.service import verify_project_access
 from utils.helpers import ensure_user, get_user_lang
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,35 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
 
     def cog_unload(self) -> None:
         self.math_self_calibration_loop.cancel()
+
+    @staticmethod
+    def _is_guild_admin(interaction: discord.Interaction) -> bool:
+        if interaction.guild is None:
+            return False
+        perms = getattr(interaction.user, "guild_permissions", None)
+        return bool(perms and perms.administrator)
+
+    async def _authorize_project(
+        self, interaction: discord.Interaction, project_id: Optional[int], lang: str
+    ) -> bool:
+        if project_id is None:
+            return True
+        uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
+        try:
+            await verify_project_access(
+                project_id,
+                uid,
+                guild_id=gid,
+                is_guild_admin=self._is_guild_admin(interaction),
+            )
+            return True
+        except PermissionError:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return False
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return False
 
     # ── 24/7 Autonomous Self-Calibrating Math & Survival Watchdog (F133) ──────
 
@@ -72,6 +102,8 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
         ranked, bias_mult = await math_service.compute_wsjf_rankings(uid, project_id=project_id, limit=12)
         embed = discord.Embed(title=t("opt_score_title", lang)[:256], color=0x5865F2)
@@ -106,6 +138,8 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
         res = await math_service.compute_optimal_daily_schedule(uid, capacity_hours=hours, project_id=project_id)
         knap = res["knapsack"]
@@ -156,6 +190,8 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
         data = await math_service.compute_optimal_weekplan(
             uid, num_days=days, daily_hours=hours_per_day, project_id=project_id
@@ -196,8 +232,12 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        res = await math_service.compute_project_wip_erlang(project_id, uid, target_cycle_days=target_cycle_days)
+        res = await math_service.compute_project_wip_erlang(
+            project_id, uid, target_cycle_days=target_cycle_days, viewer_id=uid
+        )
         rep = res["report"]
         wq_str = "∞ (Saturated)" if rep.expected_queue_days == float("inf") else f"{rep.expected_queue_days:.2f}d"
         embed = discord.Embed(
@@ -255,8 +295,10 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        data = await math_service.compute_team_fairness(project_id)
+        data = await math_service.compute_team_fairness(project_id, viewer_id=uid)
         st = data["stats"]
         lines = [
             f"• <@{m['user_id']}> — `{m['load_h']}h / {m['cap_h']}h` (`{m['util_pct']}%`)"
@@ -265,11 +307,11 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         embed = discord.Embed(
             title=f"⚖️ Team Workload Balance — Project #{project_id}",
             description=(
-                f"**Jain's Fairness Index:** `{st.jains_fairness * 100:.1f}%` · "
-                f"**Gini Coefficient:** `{st.gini_coefficient:.3f}`\n\n"
+                f"**Jain's Fairness Index:** `{st.jain_index * 100:.1f}%` · "
+                f"**Gini Coefficient:** `{st.gini_coeff:.3f}`\n\n"
                 + ("\n".join(lines) if lines else "No members found in project.")
             )[:4096],
-            color=0x57F287 if st.jains_fairness >= 0.80 else 0xFEE75C,
+            color=0x57F287 if st.jain_index >= 0.80 else 0xFEE75C,
         )
         embed.set_footer(text=t("footer_text", lang))
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -284,8 +326,10 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        res = await math_service.compute_hungarian_project_assignment(project_id)
+        res = await math_service.compute_hungarian_project_assignment(project_id, viewer_id=uid)
         if not res["assignments"]:
             await interaction.followup.send(
                 f"ℹ️ Project `#{project_id}`: unassigned tasks=`{res['tasks_count']}`, members=`{res['members_count']}` — nothing to match.",
@@ -323,10 +367,15 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         self, interaction: discord.Interaction, project_id: int, graph_type: str = "tasks"
     ) -> None:
         uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        res = await math_service.compute_graph_centrality(project_id, graph_type=graph_type)
+        res = await math_service.compute_graph_centrality(
+            project_id, graph_type=graph_type, viewer_id=uid, guild_id=gid
+        )
         pr_lines = [f"• `{k}` **{lbl[:35]}** — PR `{v:.4f}`" for k, lbl, v in res["top_pagerank"][:6]]
         bt_lines = [f"• `{k}` **{lbl[:35]}** — Betweenness `{v:.4f}`" for k, lbl, v in res["top_betweenness"][:6]]
         embed = discord.Embed(
@@ -349,8 +398,10 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        data = await math_service.compute_lifecycle_markov(project_id, uid)
+        data = await math_service.compute_lifecycle_markov(project_id, uid, viewer_id=uid)
         summ = data["summary"]
         lines = []
         for idx, st_name in enumerate(data["states"]):
@@ -378,6 +429,8 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
         front = await math_service.compute_pareto_tasks(uid, project_id=project_id)
         lines = [
@@ -405,8 +458,10 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
+        if not await self._authorize_project(interaction, project_id, lang):
+            return
 
-        data = await math_service.compute_risk_and_survival_audit(uid, project_id=project_id)
+        data = await math_service.compute_risk_and_survival_audit(uid, project_id=project_id, viewer_id=uid)
         surv = data["survival"]
         pert = data["pert_cp"]
 
@@ -442,13 +497,13 @@ class MathEngineCog(commands.Cog, name="Math Optimizer"):
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
 
-        data = await math_service.compute_calibration_and_drift_audit(gid)
+        data = await math_service.compute_calibration_and_drift_audit(gid, viewer_id=uid)
         brier = data["brier"]
         drift = data["dist_drift"]
         kl_js = data["kl_js"]
 
         brier_txt = (
-            f"`{getattr(brier, 'brier_score', 0.0):.4f}` (n=`{data['sample_size']}`, `{getattr(brier, 'grade', 'N/A')}`)"
+            f"`{getattr(brier, 'brier_score', 0.0):.4f}` (n=`{data['sample_size']}`, `{getattr(brier, 'rating', 'N/A')}`)"
             if brier else "No resolved forecasts yet (run `/forecast simulate`)"
         )
         kl_txt = (

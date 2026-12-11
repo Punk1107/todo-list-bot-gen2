@@ -707,7 +707,7 @@ class SnoozeConfirmView(ui.View):
                    SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW()
                    WHERE task_id=$2 AND owner_id=$3
                      AND is_deleted=FALSE
-                     AND status IN ('Pending', 'In_Progress')""",
+                     AND status IN ('Pending', 'In_Progress', 'In_Review')""",
                 (self.new_deadline_iso, self.task_id, self.uid),
             )
             if isinstance(res, str) and res.endswith(" 0"):
@@ -1344,6 +1344,16 @@ class TaskActionView(ui.View):
         from assignments import service as assign_service
         from assignments.cog import _resolve_role_member_ids
 
+        review_ok, review_state = await assign_service.is_review_gate_satisfied(self.task_id)
+        if not review_ok:
+            done_cnt = len(review_state.approved_by) if review_state is not None else 0
+            req_cnt = review_state.required_approvals if review_state is not None else 1
+            await interaction.followup.send(
+                f"🛡️ {t('review_gate_blocked', lang, task_id=self.task_id, done=done_cnt, total=req_cnt)}",
+                ephemeral=True,
+            )
+            return
+
         summary_pre = await assign_service.get_assignment_summary(self.task_id)
         target_guild = interaction.guild
         task_gid = row.get("guild_id")
@@ -1512,7 +1522,7 @@ class TaskActionView(ui.View):
         if row.get("is_deleted"):
             await interaction.followup.send(t("task_already_in_trash", lang, task_id=self.task_id), ephemeral=True)
             return
-        if row["status"] not in ("Pending", "In_Progress"):
+        if row["status"] not in ("Pending", "In_Progress", "In_Review"):
             await interaction.followup.send(
                 t("task_already_done", lang) if row["status"] == "Completed" else t("task_already_cancelled", lang),
                 ephemeral=True,
@@ -1899,7 +1909,7 @@ class TaskListView(ui.View):
         ]
         if fs == "overdue":
             params: list = [self.uid, now]
-            cond = "status='Pending' AND deadline<$2"
+            cond = "status IN ('Pending', 'In_Progress', 'In_Review') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline<$2"
         elif fs == "today":
             try:
                 local_tz  = pytz.timezone(self.tz_name)
@@ -1911,13 +1921,16 @@ class TaskListView(ui.View):
                 today_start = datetime.now(pytz.utc).replace(hour=0,  minute=0,  second=0,  microsecond=0).isoformat()
                 today_end   = datetime.now(pytz.utc).replace(hour=23, minute=59, second=59).isoformat()
             params = [self.uid, today_start, today_end]
-            cond = "status='Pending' AND deadline BETWEEN $2 AND $3"
+            cond = "status IN ('Pending', 'In_Progress', 'In_Review') AND deadline BETWEEN $2 AND $3"
         elif fs == "pinned":
             params = [self.uid]
             cond = "is_pinned=1"
         elif fs == "all":
             params = [self.uid]
             cond = "TRUE"
+        elif fs == "Pending":
+            params = [self.uid]
+            cond = "status IN ('Pending', 'In_Progress', 'In_Review')"
         else:
             params = [self.uid, fs]
             cond = "status=$2"
@@ -1992,7 +2005,7 @@ class TaskListView(ui.View):
         now_iso = datetime.now(pytz.utc).isoformat()
         stats_row = await db.afetchone(
             """SELECT COUNT(*) AS total_count,
-                      COUNT(*) FILTER (WHERE status='Pending' AND deadline < $2) AS overdue_count
+                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
                FROM tasks
                WHERE (
                    owner_id=$1
@@ -2331,7 +2344,7 @@ class _QuickActionButtons(ui.View):
         await interaction.response.defer(ephemeral=True)
         actor_id = str(interaction.user.id)
         r = await db.afetchone(
-            "SELECT task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
+            "SELECT owner_id, task, status, is_deleted, project_id, guild_id FROM tasks WHERE task_id=$1",
             (self.task_id,),
         )
         if not r:
@@ -2340,7 +2353,8 @@ class _QuickActionButtons(ui.View):
             )
             return
         is_role_authorized = False
-        if actor_id != self.uid:
+        task_owner = str(r.get("owner_id") or "") if "owner_id" in r else self.uid
+        if actor_id != task_owner:
             task_gid = r.get("guild_id")
             if task_gid is not None and (not interaction.guild_id or str(interaction.guild_id) != str(task_gid)):
                 await interaction.followup.send(t("permission_denied", self.lang), ephemeral=True)
@@ -2408,6 +2422,16 @@ class _QuickActionButtons(ui.View):
 
         from assignments import service as assign_service
         from assignments.cog import _resolve_role_member_ids
+
+        review_ok, review_state = await assign_service.is_review_gate_satisfied(self.task_id)
+        if not review_ok:
+            done_cnt = len(review_state.approved_by) if review_state is not None else 0
+            req_cnt = review_state.required_approvals if review_state is not None else 1
+            await interaction.followup.send(
+                f"🛡️ {t('review_gate_blocked', self.lang, task_id=self.task_id, done=done_cnt, total=req_cnt)}",
+                ephemeral=True,
+            )
+            return
 
         summary_pre = await assign_service.get_assignment_summary(self.task_id)
         target_guild = interaction.guild
@@ -2505,10 +2529,13 @@ class _QuickActionButtons(ui.View):
             await interaction.followup.send(t("task_already_cancelled", self.lang), ephemeral=True)
             return
         new_dl = calculate_defensive_snooze(r["deadline"])
-        await db.aexecute(
-            "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE",
+        res = await db.aexecute(
+            "UPDATE tasks SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW() WHERE task_id=$2 AND owner_id=$3 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE",
             (new_dl, self.task_id, actor_id),
         )
+        if isinstance(res, str) and res.endswith(" 0"):
+            await interaction.followup.send(t("task_not_found", self.lang, task_id=self.task_id), ephemeral=True)
+            return
         await db.alog_action(self.uid, "task_snoozed", str(self.task_id))
         db.invalidate_stats(self.uid)
         await interaction.followup.send(
@@ -2607,11 +2634,11 @@ async def _build_today_embed_and_view(uid: str, lang: str, tz_name: str):
 
     tasks, overdue_row = await asyncio.gather(
         db.afetchall(
-            "SELECT * FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC LIMIT 100",
+            "SELECT * FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE AND deadline BETWEEN $2 AND $3 ORDER BY deadline ASC LIMIT 100",
             (uid, start, end),
         ),
         db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress') AND is_deleted=FALSE AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2",
+            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2",
             (uid, now_utc.isoformat()),
         ),
     )
@@ -2720,7 +2747,7 @@ async def _build_overdue_embed_and_view(uid: str, lang: str, tz_name: str):
     is_compact = display_mode == "compact"
     now = datetime.now(pytz.utc).isoformat()
     tasks = await db.afetchall(
-        "SELECT * FROM tasks WHERE owner_id=$1 AND status='Pending' AND is_deleted=FALSE AND deadline<$2 ORDER BY deadline ASC LIMIT 100",
+        "SELECT * FROM tasks WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline<$2 ORDER BY deadline ASC LIMIT 100",
         (uid, now),
     )
     embed = discord.Embed(title=_t("overdue_view_title", lang), color=0xED4245)

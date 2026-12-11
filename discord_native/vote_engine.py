@@ -520,7 +520,12 @@ async def get_poll(poll_id: int) -> Optional[ConsensusPoll]:
     return _row_to_poll(row) if row else None
 
 
-async def list_polls(guild_id: Optional[str], *, limit: int = 15) -> list[ConsensusPoll]:
+async def list_polls(
+    guild_id: Optional[str],
+    *,
+    creator_id: Optional[str] = None,
+    limit: int = 15,
+) -> list[ConsensusPoll]:
     if guild_id:
         rows = await db.afetchall(
             """SELECT * FROM consensus_polls
@@ -530,11 +535,14 @@ async def list_polls(guild_id: Optional[str], *, limit: int = 15) -> list[Consen
             (str(guild_id), int(limit)),
         )
     else:
+        if not creator_id:
+            return []
         rows = await db.afetchall(
             """SELECT * FROM consensus_polls
+               WHERE guild_id IS NULL AND creator_id=$1
                ORDER BY (status = 'open') DESC, created_at DESC
-               LIMIT $1""",
-            (int(limit),),
+               LIMIT $2""",
+            (str(creator_id), int(limit)),
         )
     return [_row_to_poll(r) for r in (rows or [])]
 
@@ -599,10 +607,20 @@ async def close_poll(
     actor_id: str,
     *,
     is_guild_admin: bool = False,
+    guild_id: Optional[str] = None,
+    enforce_guild_scope: bool = False,
 ) -> ConsensusPoll:
     poll = await get_poll(poll_id)
     if not poll:
         raise ValueError(f"Poll #{poll_id} not found.")
+    if enforce_guild_scope:
+        if poll.guild_id is not None:
+            if guild_id != poll.guild_id:
+                raise PermissionError("Poll belongs to a different server.")
+        elif poll.creator_id != str(actor_id):
+            raise PermissionError("Only the poll creator can close this DM poll.")
+    elif poll.guild_id is not None and guild_id is not None and poll.guild_id != str(guild_id):
+        raise PermissionError("Poll belongs to a different server.")
     if poll.creator_id != str(actor_id) and not is_guild_admin:
         raise PermissionError("Only the poll creator or a server administrator can close this poll.")
     row = await db.afetchone(

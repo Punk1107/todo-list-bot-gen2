@@ -192,7 +192,12 @@ class KnowledgeBaseCog(commands.Cog, name="KnowledgeBase"):
             await interaction.followup.send(t(str(exc), lang), ephemeral=True)
             return
 
-        backlinks = await doc_service.get_doc_backlinks(doc.doc_id, gid)
+        backlinks = await doc_service.get_doc_backlinks(
+            doc.doc_id,
+            gid,
+            viewer_id=uid,
+            is_guild_admin=is_admin,
+        )
         viewer = DocViewerView(doc=doc, guild_id=gid, user_id=uid, lang=lang, backlinks=backlinks)
         await interaction.followup.send(embed=viewer.make_embed(), view=viewer, ephemeral=True)
 

@@ -288,6 +288,8 @@ class SearchRecommendationCog(commands.Cog, name="SearchRecommendation"):
                     blended = (1.0 - eff_blend) * rec.total_score + eff_blend * rec.breakdown.wsjf_score
                     rec.total_score = round(min(100.0, blended), 2)
                 recommendations.sort(key=lambda r: r.total_score, reverse=True)
+                for idx, rec in enumerate(recommendations, start=1):
+                    rec.rank = idx
         except Exception as exc:
             log.error("Recommend command error: %s", exc, exc_info=True)
             await interaction.followup.send(t("err_db", lang), ephemeral=True)

@@ -1092,6 +1092,7 @@ STRINGS = {
     "perm_can_delete_tasks": "ลบงานออกจากบอร์ด (Soft Delete)",
     "perm_can_manage_dependencies": "จัดการงานที่ต้องรอก่อน (Dependencies)",
     "perm_short_create": "สร้างงาน",
+    "perm_short_edit": "แก้ไข",
     "perm_short_deadline": "กำหนดส่ง",
     "perm_short_assign": "มอบหมาย",
     "perm_short_delete": "ลบงาน",

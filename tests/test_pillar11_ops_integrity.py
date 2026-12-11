@@ -105,7 +105,7 @@ class TestFeature64BackupBundleRestore:
     @pytest.mark.asyncio
     async def test_dry_run_and_idempotent_restore(self):
         payload = {
-            "scope": "me",
+            "scope": "server",
             "categories": [
                 {"category_id": 1, "name": "ExistingCat", "color": "#111111", "emoji": "📌"},
                 {"category_id": 2, "name": "BrandNewCat", "color": "#222222", "emoji": "🚀"},

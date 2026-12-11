@@ -258,15 +258,24 @@ async def _fetch_bounties(uid: str) -> list[WorkspaceBountySummary]:
         items = await econ.get_user_bounty_board(uid)
         out: list[WorkspaceBountySummary] = []
         for b in items:
+            cur_val = getattr(b, "current", None)
+            if cur_val is None:
+                cur_val = getattr(b, "progress", 0)
+            coins_val = getattr(b, "coin_reward", None)
+            if coins_val is None:
+                coins_val = getattr(b, "reward_coins", 0)
+            exp_val = getattr(b, "exp_reward", None)
+            if exp_val is None:
+                exp_val = getattr(b, "reward_exp", 0)
             out.append(
                 WorkspaceBountySummary(
-                    key=str(getattr(b, "key", "")),
+                    key=str(getattr(b, "bounty_key", None) or getattr(b, "key", "")),
                     title=str(getattr(b, "title_en", None) or getattr(b, "title", "Bounty")),
-                    progress=int(getattr(b, "progress", 0)),
+                    progress=int(cur_val),
                     target=int(getattr(b, "target", 1)),
                     claimed=bool(getattr(b, "claimed", False)),
-                    coins=int(getattr(b, "reward_coins", 0)),
-                    exp=int(getattr(b, "reward_exp", 0)),
+                    coins=int(coins_val),
+                    exp=int(exp_val),
                 )
             )
         return out
@@ -289,13 +298,19 @@ async def _fetch_active_quests(guild_ids: set[str]) -> list[WorkspaceQuestSummar
         for gid, q in zip(gids, results):
             if isinstance(q, Exception) or q is None:
                 continue
+            comp_val = getattr(q, "completed_tasks", None)
+            if comp_val is None:
+                comp_val = getattr(q, "current_count", 0)
+            tgt_val = getattr(q, "target_tasks", None)
+            if tgt_val is None:
+                tgt_val = getattr(q, "target_count", 1)
             out.append(
                 WorkspaceQuestSummary(
                     quest_id=int(getattr(q, "quest_id", 0)),
                     guild_id=gid,
                     title=str(getattr(q, "title", "Guild Quest")),
-                    current_count=int(getattr(q, "current_count", 0)),
-                    target_count=int(getattr(q, "target_count", 1)),
+                    current_count=int(comp_val),
+                    target_count=int(tgt_val),
                 )
             )
         return out

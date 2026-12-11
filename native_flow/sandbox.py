@@ -346,9 +346,15 @@ def _eval_node(node: ast.AST, env: dict[str, Any], deadline: float) -> Any:
         left = _eval_node(node.left, env, deadline)
         right = _eval_node(node.right, env, deadline)
         fn = _BIN_OPS[type(node.op)]
-        if isinstance(node.op, ast.Mult) and isinstance(left, (str, list, tuple)) and isinstance(right, int):
-            if right > 200:
-                raise SandboxSecurityError("Sequence repetition factor capped at 200.")
+        if isinstance(node.op, ast.Mult):
+            seq, mult = None, None
+            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+                seq, mult = left, right
+            elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+                seq, mult = right, left
+            if seq is not None and mult is not None:
+                if mult > 200 or len(seq) * max(0, mult) > 10_000:
+                    raise SandboxSecurityError("Sequence repetition factor or resulting length exceeds safety cap (max 200x / 10,000 items).")
         return fn(left, right)
     if isinstance(node, ast.BoolOp):
         if isinstance(node.op, ast.And):

@@ -216,3 +216,8 @@ class TaskRecommendation:
     @property
     def total_score(self) -> float:
         return self.breakdown.total_score
+
+    @total_score.setter
+    def total_score(self, value: float) -> None:
+        if self.breakdown is not None:
+            self.breakdown.total_score = value

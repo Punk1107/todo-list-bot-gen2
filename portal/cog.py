@@ -552,7 +552,11 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
         if not wf:
             await interaction.followup.send(t("flow_not_found", lang, wf_id=workflow_id), ephemeral=True)
             return
-        if wf.owner_id != uid and not _is_guild_admin(interaction):
+        if wf.guild_id is not None:
+            if gid != wf.guild_id or (wf.owner_id != uid and not _is_guild_admin(interaction)):
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+        elif wf.owner_id != uid:
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 

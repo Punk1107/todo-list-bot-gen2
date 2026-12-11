@@ -29,6 +29,7 @@ from math_engine.optimization import (
 from math_engine.statistics import (
     ContextEntropyReport,
     DistributionDriftReport,
+    GeneralMarkovResult,
     PertCriticalPathReport,
     SpearmanSignificanceResult,
     SurvivalHazardReport,
@@ -41,6 +42,7 @@ from math_engine.statistics import (
     pert_critical_path_probability,
     shannon_context_entropy,
     sigmoid_anti_inflation_reward,
+    solve_general_absorbing_markov,
     spearman_rank_significance,
     weibull_hazard_risk,
 )
@@ -104,6 +106,7 @@ __all__ = [
     "SurvivalPoint", "SurvivalHazardReport", "kaplan_meier_survival", "weibull_hazard_risk",
     "SpearmanSignificanceResult", "spearman_rank_significance",
     "DistributionDriftReport", "ks_and_wasserstein_drift",
+    "GeneralMarkovResult", "solve_general_absorbing_markov",
     "ConsistentHashRing", "MathEngineEntry", "MATH_ENGINE_CATALOG",
     # Unified Cross-Pillar Re-Exports
     "P2QuantileEstimator", "detect_mad_outliers", "fit_cosinor_24h",

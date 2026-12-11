@@ -37,6 +37,7 @@ def _coerce_utc_datetime(val: Any) -> Optional[datetime]:
 TAG_NAMES = {
     "Pending": "⏳ Pending",
     "In_Progress": "🏃 In Progress",
+    "In_Review": "🔎 In Review",
     "Completed": "✅ Completed",
     "Critical": "🔴 P6/P7",
 }

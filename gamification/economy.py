@@ -390,6 +390,7 @@ async def get_user_bounty_board(user_id: str, *, today: Optional[date] = None) -
     week_key = f"{iso.year}-W{iso.week:02d}"
 
     day_start = datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+    day_start_naive = day_start.astimezone(timezone.utc).replace(tzinfo=None)
     week_start = day_start - timedelta(days=d.weekday())
 
     # Fetch live user progress counters
@@ -412,7 +413,7 @@ async def get_user_bounty_board(user_id: str, *, today: Optional[date] = None) -
            AND completed_at >= $2
            AND created_at <= completed_at - INTERVAL '7 days'
         """,
-        (uid, day_start),
+        (uid, day_start_naive),
     )
     f_row = await db.fetchone(
         """
@@ -496,8 +497,6 @@ async def claim_completed_bounties(user_id: str) -> dict[str, Any]:
         if not b.is_complete or b.claimed:
             continue
         exp_val = int(round(b.exp_reward * sage_mult))
-        coin_res = await award_focus_coins(uid, b.coin_reward, f"Bounty: {b.title}", talent_branch="knowledge_sage")
-        coins_val = int(coin_res["coins_awarded"])
 
         res = await db.fetchone(
             """
@@ -506,10 +505,12 @@ async def claim_completed_bounties(user_id: str) -> dict[str, Any]:
             ON CONFLICT (user_id, bounty_key, period_key) DO NOTHING
             RETURNING bounty_key
             """,
-            (uid, b.bounty_key, b.period_key, exp_val, coins_val),
+            (uid, b.bounty_key, b.period_key, exp_val, b.coin_reward),
         )
         if not res:
             continue
+        coin_res = await award_focus_coins(uid, b.coin_reward, f"Bounty: {b.title}", talent_branch="knowledge_sage")
+        coins_val = int(coin_res["coins_awarded"])
         await rpg.award_exp(uid, exp_val, reason=f"Bounty Completed: {b.title}")
         claimed_titles.append(b.title)
         total_exp += exp_val
@@ -553,6 +554,11 @@ async def refresh_guild_league_standings(guild_id: str) -> tuple[dict[str, Any],
     season = await get_or_create_active_season(guild_id)
     sid = int(season["season_id"])
     starts = season["starts_at"]
+    starts_naive = (
+        starts.astimezone(timezone.utc).replace(tzinfo=None)
+        if isinstance(starts, datetime) and starts.tzinfo is not None
+        else starts
+    )
 
     rows = await db.fetchall(
         """
@@ -566,7 +572,7 @@ async def refresh_guild_league_standings(guild_id: str) -> tuple[dict[str, Any],
          GROUP BY t.owner_id
          LIMIT 50
         """,
-        (str(guild_id), starts),
+        (str(guild_id), starts_naive),
     )
 
     for r in rows or []:
@@ -757,6 +763,10 @@ async def create_duel_challenge(
 ) -> dict[str, Any]:
     if str(challenger_id) == str(opponent_id):
         raise ValueError("You cannot duel yourself!")
+    from utils.helpers import ensure_user
+
+    await ensure_user(str(challenger_id))
+    await ensure_user(str(opponent_id))
     dur = 72 if int(duration_hours) == 72 else 24
     row = await db.fetchone(
         """

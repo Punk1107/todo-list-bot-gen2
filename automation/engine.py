@@ -225,6 +225,17 @@ async def _execute_single_action_dict(
                 g_id = str(context.get("guild_id") or (guild.id if guild else "") or "") or None
                 if g_id and g_id.startswith("dm:"):
                     g_id = None
+                if proj_id is not None:
+                    if not g_id:
+                        proj_id = None
+                    else:
+                        proj_check = await db.fetchone(
+                            "SELECT project_id FROM projects WHERE project_id = $1 AND guild_id = $2",
+                            int(proj_id),
+                            g_id,
+                        )
+                        if not proj_check:
+                            proj_id = None
                 dl_hours = create_act.get("due_in_hours")
                 dl_iso = (
                     (datetime.now(timezone.utc) + timedelta(hours=float(dl_hours))).isoformat()
@@ -1583,10 +1594,16 @@ async def dispatch_dependency_handoff(
         return []
 
     pred_row = await db.fetchone(
-        "SELECT task_id, task, project_id, guild_id FROM tasks WHERE task_id = $1",
+        """SELECT task_id, task, project_id, guild_id, owner_id,
+                  COALESCE(is_private, FALSE) AS is_private
+           FROM tasks
+           WHERE task_id = $1""",
         int(completed_task_id),
     )
-    pred_title = str((pred_row or {}).get("task") or f"Task #{completed_task_id}")
+    pred_is_private = bool((pred_row or {}).get("is_private", False))
+    pred_owner_id = str((pred_row or {}).get("owner_id") or "")
+    raw_pred_title = str((pred_row or {}).get("task") or f"Task #{completed_task_id}")
+    channel_pred_title = "🔒 [Confidential Task]" if pred_is_private else raw_pred_title
 
     unlocked_rows = await db.fetchall(
         """SELECT DISTINCT
@@ -1637,17 +1654,20 @@ async def dispatch_dependency_handoff(
             if downstream:
                 recipients = downstream
 
-        embed = discord.Embed(
-            title=f"🤝 Auto-Handoff: Task #{sid} Is Now Unblocked!"[:256],
-            description=(
-                f"**Ready to Start:** `#{sid}` — **{stitle[:160]}** (P{int(succ.get('priority') or 0)})\n"
-                f"**Completed Blocker:** `#{completed_task_id}` — {pred_title[:120]}\n"
-                f"**Project:** {proj_name}\n\n"
-                f"All upstream dependencies are complete! Use `/task` or `/project` to pick it up."
-            )[:4000],
-            color=0x57F287,
-            timestamp=datetime.now(timezone.utc),
-        )
+        succ_owner_id = str(succ.get("owner_id") or "")
+
+        def _build_handoff_embed(display_stitle: str, display_pred_title: str) -> discord.Embed:
+            return discord.Embed(
+                title=f"🤝 Auto-Handoff: Task #{sid} Is Now Unblocked!"[:256],
+                description=(
+                    f"**Ready to Start:** `#{sid}` — **{display_stitle[:160]}** (P{int(succ.get('priority') or 0)})\n"
+                    f"**Completed Blocker:** `#{completed_task_id}` — {display_pred_title[:120]}\n"
+                    f"**Project:** {proj_name}\n\n"
+                    f"All upstream dependencies are complete! Use `/task` or `/project` to pick it up."
+                )[:4000],
+                color=0x57F287,
+                timestamp=datetime.now(timezone.utc),
+            )
 
         dm_count = 0
         if bot is not None:
@@ -1657,7 +1677,17 @@ async def dispatch_dependency_handoff(
                     if user_obj is None and hasattr(bot, "fetch_user"):
                         user_obj = await bot.fetch_user(int(uid))
                     if user_obj is not None:
-                        await user_obj.send(embed=embed)
+                        dm_stitle = (
+                            "🔒 [Confidential Task]"
+                            if is_private and uid != succ_owner_id
+                            else stitle
+                        )
+                        dm_pred_title = (
+                            "🔒 [Confidential Task]"
+                            if pred_is_private and uid != pred_owner_id
+                            else raw_pred_title
+                        )
+                        await user_obj.send(embed=_build_handoff_embed(dm_stitle, dm_pred_title))
                         dm_count += 1
                 except Exception:
                     log.debug("Auto-handoff DM skipped for user %s (task #%s)", uid, sid)
@@ -1670,7 +1700,7 @@ async def dispatch_dependency_handoff(
                         mentions = " ".join(f"<@{u}>" for u in recipients[:5])
                         await ch.send(
                             content=f"🤝 {mentions}" if mentions else None,
-                            embed=embed,
+                            embed=_build_handoff_embed(stitle, channel_pred_title),
                         )
                 except Exception as exc:
                     log.debug("Auto-handoff channel ping skipped for task #%s: %s", sid, exc)

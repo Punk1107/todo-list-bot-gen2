@@ -1022,6 +1022,7 @@ STRINGS = {
     "perm_can_delete_tasks": "Удалять задачи (Soft Delete)",
     "perm_can_manage_dependencies": "Управлять зависимостями",
     "perm_short_create": "Создание",
+    "perm_short_edit": "Редактирование",
     "perm_short_deadline": "Дедлайн",
     "perm_short_assign": "Назначение",
     "perm_short_delete": "Удаление",

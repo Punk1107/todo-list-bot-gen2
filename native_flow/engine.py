@@ -230,14 +230,15 @@ async def execute_workflow(
 
             if not dry_run and wf.workflow_id > 0:
                 try:
-                    await nf_store.enqueue_dlq(
-                        workflow_id=wf.workflow_id,
-                        run_id=run_id,
-                        guild_id=wf.guild_id,
-                        failed_node_id=nid,
-                        payload_items=merged_in,
-                        error_message=error_message,
-                    )
+                    if trigger_type != "dlq_auto_retry":
+                        await nf_store.enqueue_dlq(
+                            workflow_id=wf.workflow_id,
+                            run_id=run_id,
+                            guild_id=wf.guild_id,
+                            failed_node_id=nid,
+                            payload_items=merged_in,
+                            error_message=error_message,
+                        )
                     await nf_store.record_workflow_failure(
                         wf.workflow_id, threshold=CIRCUIT_BREAKER_THRESHOLD
                     )

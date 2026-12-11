@@ -175,14 +175,25 @@ def calculate_cpm_graph(
     )
 
 
-async def calculate_project_cpm(project_id: int, *, include_private: bool = False) -> CPMGraphResult:
+async def calculate_project_cpm(
+    project_id: int,
+    *,
+    include_private: bool = False,
+    viewer_id: Optional[str] = None,
+) -> CPMGraphResult:
     """
     Execute CPM network analysis on a project using pure SQL and graph algorithms.
     Returns CPMGraphResult with nodes, critical path, total duration, and risk warnings.
     """
     import asyncio
 
-    privacy_clause = "" if include_private else " AND COALESCE(is_private, FALSE) = FALSE"
+    if viewer_id is not None:
+        privacy_clause = " AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)"
+        task_params: tuple = (project_id, str(viewer_id))
+    else:
+        privacy_clause = "" if include_private else " AND COALESCE(is_private, FALSE) = FALSE"
+        task_params = (project_id,)
+
     task_sql = f"""
             SELECT task_id, task, status, estimated_hours, deadline, created_at
             FROM tasks
@@ -198,7 +209,7 @@ async def calculate_project_cpm(project_id: int, *, include_private: bool = Fals
             """
     if getattr(db, "_pool", None) is not None and not hasattr(db.afetchall, "assert_called"):
         task_rows, dep_rows = await asyncio.gather(
-            db.afetchall(task_sql, (project_id,)),
+            db.afetchall(task_sql, task_params),
             db.afetchall(dep_sql, (project_id,)),
         )
         if not task_rows:
@@ -210,7 +221,7 @@ async def calculate_project_cpm(project_id: int, *, include_private: bool = Fals
                 total_duration_days=0.0,
             )
     else:
-        task_rows = await db.afetchall(task_sql, (project_id,))
+        task_rows = await db.afetchall(task_sql, task_params)
         if not task_rows:
             return CPMGraphResult(
                 project_id=project_id,

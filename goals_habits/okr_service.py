@@ -589,14 +589,54 @@ async def get_objectives_dashboard(
     guild_id: Optional[str] = None,
     project_id: Optional[int] = None,
     sync_telemetry: bool = True,
+    is_guild_admin: bool = False,
 ) -> list[GoalObjectiveItem]:
     uid = str(user_id)
     if objective_id is not None:
-        obj_rows = await db.fetchall(
+        raw_rows = await db.fetchall(
             "SELECT * FROM goal_objectives WHERE objective_id = $1",
             (int(objective_id),),
         )
+        obj_rows = []
+        for row in raw_rows or []:
+            scope = str(row.get("scope_type") or "personal")
+            row_pid = row.get("project_id")
+            if scope == "project" or row_pid is not None:
+                if row_pid is None:
+                    continue
+                from portal import service as portal_service
+
+                try:
+                    await portal_service.verify_project_access(
+                        int(row_pid),
+                        uid,
+                        guild_id=guild_id,
+                        is_guild_admin=is_guild_admin,
+                    )
+                except (ValueError, PermissionError):
+                    continue
+                obj_rows.append(row)
+            elif scope == "guild":
+                if (
+                    guild_id is not None
+                    and str(row.get("guild_id") or "") == str(guild_id)
+                ) or str(row.get("owner_id") or "") == uid:
+                    obj_rows.append(row)
+            else:
+                if str(row.get("owner_id") or "") == uid:
+                    obj_rows.append(row)
     elif project_id is not None:
+        from portal import service as portal_service
+
+        try:
+            await portal_service.verify_project_access(
+                int(project_id),
+                uid,
+                guild_id=guild_id,
+                is_guild_admin=is_guild_admin,
+            )
+        except (ValueError, PermissionError):
+            return []
         obj_rows = await db.fetchall(
             """
             SELECT * FROM goal_objectives

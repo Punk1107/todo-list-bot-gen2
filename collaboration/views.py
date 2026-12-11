@@ -626,6 +626,15 @@ class AdvanceProgressSelect(ui.Select):
         uid      = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         await interaction.response.defer(ephemeral=True)
+        role_member_ids: list[str] = []
+        try:
+            from assignments import service as assign_service
+            from assignments.cog import _resolve_role_member_ids
+            summary_pre = await assign_service.get_assignment_summary(task_id)
+            if summary_pre.role_ids:
+                role_member_ids = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
+        except Exception:
+            role_member_ids = []
         try:
             task = await service.update_task_status(
                 task_id, self.project_id, self.guild_id,
@@ -633,6 +642,7 @@ class AdvanceProgressSelect(ui.Select):
                 actor_role_ids=[
                     role.id for role in interaction.user.roles
                 ] if isinstance(interaction.user, discord.Member) else [],
+                role_member_ids=role_member_ids,
             )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
@@ -664,11 +674,18 @@ class AdvanceProgressSelect(ui.Select):
             asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
 
         stats = await service.get_project_stats(self.project_id, self.guild_id)
-        embed = discord.Embed(
-            title=f"📈 {t('proj_advance_select_title', lang)}",
-            description=t("proj_advance_success", lang, task_id=task.task_id) + f"\n\n{_progress_bar(stats.progress_pct)}",
-            color=0x57F287,
-        )
+        if getattr(task, "status", None) == "Completed":
+            embed = discord.Embed(
+                title=f"📈 {t('proj_advance_select_title', lang)}",
+                description=t("proj_advance_success", lang, task_id=task.task_id) + f"\n\n{_progress_bar(stats.progress_pct)}",
+                color=0x57F287,
+            )
+        else:
+            embed = discord.Embed(
+                title=f"✍️ Sign-off Recorded — #{task.task_id}",
+                description=f"{interaction.user.mention} signed off on **#{task.task_id}**. Waiting for remaining assignees.\n\n{_progress_bar(stats.progress_pct)}",
+                color=0xFEE75C,
+            )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
         if self.parent_dashboard_view and getattr(self.parent_dashboard_view, "_message", None):
@@ -1057,11 +1074,16 @@ class ProjectDashboardView(ui.View):
         actor_id = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
+            project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             board = await service.get_project_board(
                 self.project_id, self.guild_id, actor_id=actor_id, is_guild_admin=is_admin
             )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
         embed = build_board_embed(board, lang, "pending")
         view  = ProjectBoardView(self.project_id, self.guild_id, lang, self.user, board)
@@ -1080,11 +1102,17 @@ class ProjectDashboardView(ui.View):
     async def btn_members(self, interaction: discord.Interaction, button: ui.Button) -> None:
         lang = self.lang
         await interaction.response.defer()
+        actor_id = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
             project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             members = await service.get_project_members(self.project_id, self.guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
         embed = build_members_embed(members, project, lang)
         view  = MembersView(project, lang, self.user, members)
@@ -1095,11 +1123,17 @@ class ProjectDashboardView(ui.View):
     async def btn_activity(self, interaction: discord.Interaction, button: ui.Button) -> None:
         lang = self.lang
         await interaction.response.defer()
+        actor_id = str(interaction.user.id)
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
             project    = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             activities = await service.get_project_activity(self.project_id, self.guild_id)
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
         embed = build_activity_embed(activities, project, lang)
         self._message = interaction.message
@@ -1188,11 +1222,16 @@ class ProjectDashboardView(ui.View):
         actor_id = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
+            project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             board = await service.get_project_board(
                 self.project_id, self.guild_id, actor_id=actor_id, is_guild_admin=is_admin
             )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
 
         is_home_admin = bool(
@@ -1478,9 +1517,14 @@ class BoardColumnSelect(ui.Select):
         actor_id = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
+            project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             board = await service.get_project_board(self.project_id, self.guild_id, actor_id=actor_id, is_guild_admin=is_admin)
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", self.lang, project_id=self.project_id), ephemeral=True)
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", self.lang), ephemeral=True)
             return
         embed = build_board_embed(board, self.lang, col)
         view  = ProjectBoardView(self.project_id, self.guild_id, self.lang, self.user, board, current_col=col)
@@ -1842,6 +1886,8 @@ class ProjectBoardView(ui.View):
         actor_id = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         try:
+            project = await service.get_project(self.project_id, self.guild_id)
+            await service.require_role(project, actor_id, "viewer", is_admin, caller_guild_id=self.guild_id)
             board = await service.get_project_board(
                 self.project_id, self.guild_id, actor_id=actor_id, is_guild_admin=is_admin
             )
@@ -1849,6 +1895,9 @@ class ProjectBoardView(ui.View):
             await interaction.followup.send(
                 t("proj_not_found", lang, project_id=self.project_id), ephemeral=True
             )
+            return
+        except service.ProjectPermissionError:
+            await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
             return
         active_tasks = board.pending + board.in_progress
         if not active_tasks:
@@ -1959,6 +2008,15 @@ class CompleteTaskSelect(ui.Select):
         uid     = str(interaction.user.id)
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
         await interaction.response.defer(ephemeral=True)
+        role_member_ids: list[str] = []
+        try:
+            from assignments import service as assign_service
+            from assignments.cog import _resolve_role_member_ids
+            summary_pre = await assign_service.get_assignment_summary(task_id)
+            if summary_pre.role_ids:
+                role_member_ids = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
+        except Exception:
+            role_member_ids = []
         try:
             task = await service.update_task_status(
                 task_id, self.project_id, self.guild_id,
@@ -1966,6 +2024,7 @@ class CompleteTaskSelect(ui.Select):
                 actor_role_ids=[
                     role.id for role in interaction.user.roles
                 ] if isinstance(interaction.user, discord.Member) else [],
+                role_member_ids=role_member_ids,
             )
         except service.ProjectNotFound:
             await interaction.followup.send(t("proj_not_found", lang, project_id=self.project_id), ephemeral=True)
@@ -1996,15 +2055,21 @@ class CompleteTaskSelect(ui.Select):
             from automation import engine as auto_engine
             asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
 
-        embed = discord.Embed(
-            title=f"🎉 {t('proj_task_completed_title', lang)}",
-            description=t(
-                "proj_task_completed_desc", lang,
-                user=interaction.user.mention, task_id=task.task_id, name=task.task
-            ),
-            color=0x57F287,
-        )
-        embed.set_footer(text=t("proj_task_completed_footer", lang))
+            embed = discord.Embed(
+                title=f"🎉 {t('proj_task_completed_title', lang)}",
+                description=t(
+                    "proj_task_completed_desc", lang,
+                    user=interaction.user.mention, task_id=task.task_id, name=task.task
+                ),
+                color=0x57F287,
+            )
+            embed.set_footer(text=t("proj_task_completed_footer", lang))
+        else:
+            embed = discord.Embed(
+                title=f"✍️ Sign-off Recorded — #{task.task_id}",
+                description=f"{interaction.user.mention} signed off on **#{task.task_id} {task.task}**. Waiting for remaining assignees.",
+                color=0xFEE75C,
+            )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
         # Refresh Kanban board view in original message if available (never leak private tasks onto public board)

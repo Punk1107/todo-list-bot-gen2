@@ -306,6 +306,10 @@ class _FeatureFlagCommandTree(discord.app_commands.CommandTree):
             from core.feature_flags import MODULE_BY_KEY, is_command_enabled_for_guild
             allowed, disabled_mod = await is_command_enabled_for_guild(str(interaction.guild_id), root_cmd)
             if not allowed and disabled_mod is not None:
+                if interaction.type is discord.InteractionType.autocomplete:
+                    if not interaction.response.is_done():
+                        await interaction.response.autocomplete([])
+                    return False
                 try:
                     from utils.helpers import get_user_lang
                     from locales.i18n import t

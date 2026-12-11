@@ -1017,8 +1017,10 @@ class SettingsCog(commands.Cog, name="Settings"):
             """SELECT
                 COUNT(DISTINCT users.user_id)                                         AS total_users,
                 SUM(CASE WHEN tasks.status='Completed' THEN 1 ELSE 0 END)             AS done_tasks,
-                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress') AND tasks.deadline < $1
+                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review')
+                          AND NULLIF(TRIM(tasks.deadline), '') IS NOT NULL
+                          AND tasks.deadline < $1
                          THEN 1 ELSE 0 END)                                           AS overdue
                FROM users
                LEFT JOIN tasks ON tasks.owner_id = users.user_id AND tasks.is_deleted = FALSE""",
@@ -1230,7 +1232,7 @@ class SettingsCog(commands.Cog, name="Settings"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
-        gid = str(interaction.guild_id) if interaction.guild_id else None
+        gid = str(interaction.guild_id) if (interaction.guild_id and bundle_scope == "server") else None
         is_dry = (mode != "restore")
         report = await restore_backup_bundle(bundle_data, uid, guild_id=gid, dry_run=is_dry)
 

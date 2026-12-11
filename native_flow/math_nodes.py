@@ -277,8 +277,8 @@ class WorkflowTelemetryTracker:
                     node_id=nid,
                     runs=b.runs,
                     errors=b.errors,
-                    p50_ms=round(b.p50.value(), 2),
-                    p95_ms=round(b.p95.value(), 2),
+                    p50_ms=round(b.p50.value, 2),
+                    p95_ms=round(b.p95.value, 2),
                     max_ms=round(b.max_ms, 2),
                 )
             return out

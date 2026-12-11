@@ -202,11 +202,54 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
                 (uid, DELETED_USER_SENTINEL_ID),
             )
 
-        # Anonymize non-FK actor logs cleanly as '[Deleted User]'
+        # Anonymize non-FK actor logs cleanly as '[Deleted User]' and re-chain SHA-256 ledger
+        await exec_fn("SELECT pg_advisory_xact_lock(74219059)", ())
+        min_affected = await fetchrow_fn(
+            "SELECT MIN(log_id) AS first_id FROM audit_log WHERE user_id=$1 AND entry_hash IS NOT NULL",
+            (uid,),
+        )
         await exec_fn(
             "UPDATE audit_log SET user_id=$2 WHERE user_id=$1",
             (uid, DELETED_USER_DISPLAY),
         )
+        first_val = (
+            min_affected.get("first_id")
+            if isinstance(min_affected, dict)
+            else (min_affected["first_id"] if (min_affected is not None and hasattr(min_affected, "__getitem__")) else None)
+        )
+        if isinstance(first_val, int):
+            from monitoring.audit_ledger import GENESIS_HASH, compute_audit_entry_hash
+
+            prev_row = await fetchrow_fn(
+                "SELECT entry_hash FROM audit_log WHERE log_id < $1 AND entry_hash IS NOT NULL ORDER BY log_id DESC LIMIT 1",
+                (first_val,),
+            )
+            running_prev = (
+                str(prev_row["entry_hash"])
+                if (prev_row is not None and prev_row["entry_hash"])
+                else GENESIS_HASH
+            )
+            chain_rows = await fetch_fn(
+                """SELECT log_id, user_id, action, target_id, detail, created_at
+                   FROM audit_log
+                   WHERE log_id >= $1 AND entry_hash IS NOT NULL
+                   ORDER BY log_id ASC""",
+                (first_val,),
+            )
+            for crow in (chain_rows or []):
+                new_hash = compute_audit_entry_hash(
+                    prev_hash=running_prev,
+                    target_id=crow["target_id"],
+                    actor_id=str(crow["user_id"] or ""),
+                    action=str(crow["action"] or ""),
+                    timestamp=crow["created_at"],
+                    detail=crow["detail"],
+                )
+                await exec_fn(
+                    "UPDATE audit_log SET prev_hash=$2, entry_hash=$3 WHERE log_id=$1",
+                    (int(crow["log_id"]), running_prev, new_hash),
+                )
+                running_prev = new_hash
         await exec_fn(
             "UPDATE project_activity_log SET user_id=$2 WHERE user_id=$1",
             (uid, DELETED_USER_DISPLAY),

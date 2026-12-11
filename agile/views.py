@@ -304,7 +304,7 @@ class PlanningPokerView(ui.View):
         host_id: str,
         lang: str = "th",
         *,
-        session: Optional[PokerSession] = None,
+        session: Optional[PlanningPokerSession] = None,
         project_id: Optional[int] = None,
         project_guild_id: Optional[str] = None,
     ) -> None:

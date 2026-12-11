@@ -624,7 +624,12 @@ async def _verify_reviewer_eligibility(
     is_guild_admin: bool = False,
 ) -> None:
     """Enforce Role-Gated Peer Review permissions (QA Role / Project Lead / Admin)."""
-    if is_guild_admin:
+    task_gid = task.get("guild_id")
+    is_home_admin = bool(
+        is_guild_admin
+        and (not task_gid or (guild_id is not None and str(task_gid) == str(guild_id)))
+    )
+    if is_home_admin:
         return
 
     actor = str(reviewer_id)
@@ -677,7 +682,12 @@ async def submit_for_review(
     actor = str(actor_id)
     is_owner = str(task.get("owner_id")) == actor
     is_assigned = await is_user_assigned_to_task(task_id, actor)
-    if not (is_owner or is_assigned or is_guild_admin):
+    task_gid = task.get("guild_id")
+    is_home_admin = bool(
+        is_guild_admin
+        and (not task_gid or (guild_id is not None and str(task_gid) == str(guild_id)))
+    )
+    if not (is_owner or is_assigned or is_home_admin):
         await _require_manage_permission(task, actor, guild_id=guild_id, is_guild_admin=is_guild_admin)
 
     await ensure_user(actor)

@@ -422,6 +422,8 @@ async def calculate_estimation_accuracy(
                 f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph})"
                 f")))"
             )
+    else:
+        query += " AND COALESCE(t.is_private, FALSE) = FALSE"
 
     query += " GROUP BY t.task_id, t.task, t.estimated_hours ORDER BY t.task_id ASC LIMIT 500"
 

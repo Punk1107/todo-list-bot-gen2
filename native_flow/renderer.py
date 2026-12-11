@@ -322,18 +322,19 @@ button{{background:#5865f2;color:#fff;border:0;border-radius:6px;padding:6px 10p
 <script>
 const DATA = {safe_json};
 let scale = 1.0;
+function escHtml(s){{ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }}
 function zoom(f){{ scale = Math.max(0.4, Math.min(2.2, scale * f)); document.getElementById('vp').setAttribute('transform', 'scale(' + scale.toFixed(2) + ')'); }}
 document.querySelectorAll('.nf-node').forEach(el => {{
   el.addEventListener('click', () => {{
     const d = DATA[el.dataset.nid];
     if (!d) return;
     document.getElementById('drawer').innerHTML =
-      '<h3>' + d.name + '</h3>' +
-      '<p><b>ID:</b> ' + d.id + ' · <b>Kind:</b> ' + d.kind + '</p>' +
-      '<p><b>Retry:</b> ' + d.retry_max + ' · <b>Continue-on-Fail:</b> ' + d.continue_on_fail + '</p>' +
-      (d.p95_ms != null ? '<p><b>Latency:</b> P50 ' + d.p50_ms + 'ms / P95 ' + d.p95_ms + 'ms</p>' : '') +
-      '<h4>Config</h4><pre>' + JSON.stringify(d.config, null, 2) + '</pre>' +
-      '<h4>Last Trace</h4><pre>' + JSON.stringify(d.last_trace || null, null, 2) + '</pre>';
+      '<h3>' + escHtml(d.name) + '</h3>' +
+      '<p><b>ID:</b> ' + escHtml(d.id) + ' · <b>Kind:</b> ' + escHtml(d.kind) + '</p>' +
+      '<p><b>Retry:</b> ' + escHtml(d.retry_max) + ' · <b>Continue-on-Fail:</b> ' + escHtml(d.continue_on_fail) + '</p>' +
+      (d.p95_ms != null ? '<p><b>Latency:</b> P50 ' + escHtml(d.p50_ms) + 'ms / P95 ' + escHtml(d.p95_ms) + 'ms</p>' : '') +
+      '<h4>Config</h4><pre>' + escHtml(JSON.stringify(d.config, null, 2)) + '</pre>' +
+      '<h4>Last Trace</h4><pre>' + escHtml(JSON.stringify(d.last_trace || null, null, 2)) + '</pre>';
   }});
 }});
 </script></body></html>"""

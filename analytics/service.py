@@ -997,7 +997,7 @@ async def compute_wrapped_report(
         (uid, start_utc),
     )
     rpg_row = await db.afetchone(
-        "SELECT level, title, exp FROM user_rpg_profiles WHERE user_id = $1",
+        "SELECT rpg_level, COALESCE(custom_rpg_title, rpg_title) AS rpg_title, total_exp FROM users WHERE user_id = $1",
         (uid,),
     )
     collab_row = await db.afetchone(
@@ -1069,9 +1069,9 @@ async def compute_wrapped_report(
     most_used_tag = f"#{max(tag_counts.items(), key=lambda kv: kv[1])[0]}" if tag_counts else "None"
 
     total_focus_hours = round(float((focus_row or {}).get("secs") or 0.0) / 3600.0, 1)
-    rpg_level = int((rpg_row or {}).get("level") or 1)
-    rpg_title = str((rpg_row or {}).get("title") or "Task Initiate")
-    rpg_exp = int((rpg_row or {}).get("exp") or 0)
+    rpg_level = int((rpg_row or {}).get("rpg_level") or (rpg_row or {}).get("level") or 1)
+    rpg_title = str((rpg_row or {}).get("rpg_title") or (rpg_row or {}).get("title") or "Task Initiate")
+    rpg_exp = int((rpg_row or {}).get("total_exp") or (rpg_row or {}).get("exp") or 0)
     top_collab_id = str(collab_row["peer_id"]) if collab_row and collab_row.get("peer_id") else None
     top_collab_cnt = int((collab_row or {}).get("cnt") or 0)
     habit_checkins = int((habit_row or {}).get("cnt") or 0)

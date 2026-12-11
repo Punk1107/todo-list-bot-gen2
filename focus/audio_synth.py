@@ -370,14 +370,16 @@ class AmbientSoundscapeSource(discord.AudioSource):
         self._mode = mode
         self._volume = max(0.05, min(0.85, float(volume)))
         self._lock = threading.Lock()
+        self._dsp_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._ring_capacity = max(4, int(ring_capacity))
         self._ring: deque[bytes] = deque(maxlen=self._ring_capacity)
         self._dsp = _SoundscapeDSP(seed=seed)
 
         # Pre-seed a few frames synchronously so the very first read() is immediate
-        for _ in range(min(4, self._ring_capacity)):
-            self._ring.append(self._dsp.render_frame(self._mode, self._volume))
+        with self._dsp_lock:
+            for _ in range(min(4, self._ring_capacity)):
+                self._ring.append(self._dsp.render_frame(self._mode, self._volume))
 
         self._producer = threading.Thread(
             target=self._produce_loop,
@@ -418,7 +420,8 @@ class AmbientSoundscapeSource(discord.AudioSource):
                 cur_mode = self._mode
                 cur_vol = self._volume
             if need:
-                frame = self._dsp.render_frame(cur_mode, cur_vol)
+                with self._dsp_lock:
+                    frame = self._dsp.render_frame(cur_mode, cur_vol)
                 with self._lock:
                     if not self._stop_event.is_set():
                         self._ring.append(frame)
@@ -435,7 +438,8 @@ class AmbientSoundscapeSource(discord.AudioSource):
             cur_mode = self._mode
             cur_vol = self._volume
         # Direct synthesis fallback if consumer outruns producer momentarily
-        return self._dsp.render_frame(cur_mode, cur_vol)
+        with self._dsp_lock:
+            return self._dsp.render_frame(cur_mode, cur_vol)
 
     def is_opus(self) -> bool:
         return False

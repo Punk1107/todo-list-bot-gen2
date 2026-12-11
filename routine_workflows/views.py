@@ -247,8 +247,17 @@ class DoDForceConfirmView(ui.View):
             (self.task_id,),
         )
         if guard_row is not None:
+            from assignments import service as assign_service
+            review_ok, review_state = await assign_service.is_review_gate_satisfied(self.task_id)
+            if not review_ok:
+                done_cnt = len(review_state.approved_by) if review_state is not None else 0
+                req_cnt = review_state.required_approvals if review_state is not None else 1
+                await interaction.followup.send(
+                    f"🛡️ {t('review_gate_blocked', self.lang, task_id=self.task_id, done=done_cnt, total=req_cnt)}",
+                    ephemeral=True,
+                )
+                return
             if guard_row.get("assignment_mode") == "all_signoff":
-                from assignments import service as assign_service
                 summary = await assign_service.get_assignment_summary(self.task_id)
                 other_pending = [u for u in summary.pending_user_ids if str(u) != self.user_id]
                 if other_pending or summary.role_ids:
