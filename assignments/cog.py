@@ -316,6 +316,16 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                 )
                 return
 
+        review_ok, review_state = await service.is_review_gate_satisfied(task_id)
+        if not review_ok:
+            done_cnt = len(review_state.approved_by) if review_state is not None else 0
+            req_cnt = review_state.required_approvals if review_state is not None else 1
+            await interaction.followup.send(
+                f"🛡️ {t('review_gate_blocked', lang, task_id=task_id, done=done_cnt, total=req_cnt)}",
+                ephemeral=True,
+            )
+            return
+
         try:
             res = await service.handle_task_completion_attempt(
                 task_id, uid, role_member_ids=role_members, summary=summary_pre
@@ -408,16 +418,58 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
         if not interaction.guild_id:
             return
         uid = str(interaction.user.id)
+        gid = str(interaction.guild_id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+
+        task_row = await db.afetchone(
+            """SELECT task_id, owner_id, project_id, guild_id, COALESCE(is_private, FALSE) AS is_private
+               FROM tasks WHERE task_id = $1 AND is_deleted = FALSE""",
+            (task_id,),
+        )
+        if not task_row:
+            await interaction.followup.send(t("task_not_found", lang, task_id=task_id), ephemeral=True)
+            return
+
+        is_admin = _is_guild_admin(interaction)
+        actor_roles = [
+            r.id for r in getattr(interaction.user, "roles", [])
+            if not (callable(getattr(r, "is_default", None)) and r.is_default())
+        ]
+        task_gid = task_row.get("guild_id")
+        is_private = bool(task_row.get("is_private"))
+        is_home_admin = is_admin and bool(task_gid) and str(task_gid) == gid
+        authorized = (
+            str(task_row.get("owner_id") or "") == uid
+            or (is_home_admin and not is_private)
+            or await service.is_user_assigned_to_task(task_id, uid, actor_roles)
+        )
+        if not authorized and task_row.get("project_id") is not None:
+            from collaboration import service as collab_service
+            try:
+                proj = await collab_service.get_project(int(task_row["project_id"]), gid)
+                proj_home_admin = is_admin and str(proj.guild_id) == gid
+                role = await collab_service.get_member_role(int(task_row["project_id"]), uid)
+                if is_private:
+                    if proj.owner_id == uid or proj_home_admin or role == "lead":
+                        authorized = True
+                else:
+                    if proj.owner_id == uid or proj_home_admin or role is not None:
+                        authorized = True
+            except Exception:
+                pass
+        if not authorized:
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
+
         try:
             state = await service.get_review_state(task_id)
         except service.AssignmentError as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
 
-        view = TaskReviewView(state, str(interaction.guild_id), lang)
+        view = TaskReviewView(state, gid, lang)
         await interaction.followup.send(embed=view.make_embed(), view=view, ephemeral=True)
 
 

@@ -1022,6 +1022,7 @@ STRINGS = {
     "perm_can_delete_tasks": "Supprimer des tâches (Soft Delete)",
     "perm_can_manage_dependencies": "Gérer les dépendances",
     "perm_short_create": "Créer",
+    "perm_short_edit": "Modifier",
     "perm_short_deadline": "Date limite",
     "perm_short_assign": "Assigner",
     "perm_short_delete": "Supprimer",

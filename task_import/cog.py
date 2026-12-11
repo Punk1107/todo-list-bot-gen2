@@ -223,6 +223,8 @@ class TaskImportCog(commands.Cog, name="Task Import"):
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
         try:
+            if file.size > blueprint_service.MAX_BLUEPRINT_BYTES:
+                raise blueprint_service.BlueprintError("Blueprint file exceeds the 512 KB limit.")
             raw = await file.read()
             bp = blueprint_service.validate_blueprint_bytes(raw)
         except blueprint_service.BlueprintError as exc:
@@ -275,6 +277,8 @@ class TaskImportCog(commands.Cog, name="Task Import"):
 
         await interaction.response.defer(ephemeral=True)
         try:
+            if file.size > blueprint_service.MAX_BLUEPRINT_BYTES:
+                raise blueprint_service.BlueprintError("Blueprint file exceeds the 512 KB limit.")
             raw = await file.read()
             bp = blueprint_service.validate_blueprint_bytes(raw)
             res = await blueprint_service.deploy_project_blueprint(

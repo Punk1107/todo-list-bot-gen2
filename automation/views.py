@@ -33,7 +33,18 @@ def build_rules_embed(rules: list[ECARule], guild_name: str) -> discord.Embed:
     for r in rules[:15]:
         status_icon = "🟢 [Active]" if r.is_active else "⚪ [Paused]"
         cond_str = ", ".join(f"`{k}={v}`" for k, v in r.condition_json.items()) if r.condition_json else "Always"
-        act_str = ", ".join(f"`{k}`" for k in r.action_json.keys()) if r.action_json else "None"
+        if isinstance(r.action_json, list):
+            act_keys = [
+                f"`{k}`"
+                for step in r.action_json
+                if isinstance(step, dict)
+                for k in step.keys()
+            ]
+            act_str = ", ".join(act_keys) if act_keys else "None"
+        elif isinstance(r.action_json, dict) and r.action_json:
+            act_str = ", ".join(f"`{k}`" for k in r.action_json.keys())
+        else:
+            act_str = "None"
 
         fname = f"{status_icon} #{r.rule_id}: {r.name}"[:256]
         field_value = (

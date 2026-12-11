@@ -72,15 +72,36 @@ class StudyCog(commands.Cog, name="StudyFlashcards"):
         project_id: Optional[int] = None,
     ) -> None:
         uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
         await interaction.response.defer(ephemeral=True)
+        if project_id is not None:
+            if not gid:
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
+            from portal import service as portal_service
+
+            is_admin = bool(
+                isinstance(interaction.user, discord.Member)
+                and interaction.user.guild_permissions.administrator
+            )
+            try:
+                await portal_service.verify_project_access(
+                    int(project_id),
+                    uid,
+                    guild_id=gid,
+                    is_guild_admin=is_admin,
+                )
+            except (ValueError, PermissionError):
+                await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
+                return
         try:
             deck = await service.create_deck(
                 owner_id=uid,
                 name=name,
                 description=description or "",
-                guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                guild_id=gid,
                 project_id=project_id,
             )
         except ValueError as exc:

@@ -1,0 +1,381 @@
+"""Regression test suite for the Full-Codebase Gen 6.0 Bug Audit (26 bug groups)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import inspect
+import io
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+import zipfile
+
+import discord
+import pytest
+
+
+# ── 1. Math Engine (Pillar 14) ─────────────────────────────────────────────────
+
+class TestMathEngineAuditFixes:
+    def test_solve_general_absorbing_markov_exact(self):
+        from math_engine.statistics import solve_general_absorbing_markov
+
+        q_mat = [[0.5, 0.3], [0.0, 0.4]]
+        r_mat = [[0.1, 0.1], [0.5, 0.1]]
+        res = solve_general_absorbing_markov(q_mat, r_mat)
+        assert res.singular is False
+        assert len(res.expected_steps) == 2
+        assert len(res.completion_probs) == 2
+        assert abs(res.expected_steps[1] - (1.0 / 0.6)) < 1e-4
+        assert abs(res.completion_probs[1] - (0.5 / 0.6)) < 1e-4
+        assert abs(res.expected_steps[0] - 3.0) < 1e-4
+
+    def test_math_service_uses_real_schema_columns_and_exists(self):
+        from math_engine import service as math_svc
+
+        src = inspect.getsource(math_svc)
+        assert "predecessor_id" not in src
+        assert "successor_id" not in src
+        assert "blocked_by_task_id" in src
+        assert "source_doc_id" in src
+        assert "target_doc_id" in src
+        assert "EXISTS (" in src
+
+    @pytest.mark.asyncio
+    async def test_optimize_score_blocks_cross_guild_idor(self):
+        from math_engine.cog import MathEngineCog
+
+        cog = object.__new__(MathEngineCog)
+        cog.bot = MagicMock()
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=42, guild_permissions=SimpleNamespace(administrator=False))
+        inter.guild = MagicMock(id=200)
+        inter.guild_id = 200
+        inter.response = MagicMock(defer=AsyncMock(), send_message=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+
+        with (
+            patch("math_engine.cog.get_user_lang", new=AsyncMock(return_value="en")),
+            patch("math_engine.cog.ensure_user", new=AsyncMock()),
+            patch("math_engine.cog.verify_project_access", new=AsyncMock(side_effect=PermissionError("denied"))),
+            patch("math_engine.cog.math_service.compute_wsjf_rankings", new=AsyncMock()) as mock_wsjf,
+        ):
+            await cog.opt_score.callback(cog, inter, project_id=999)
+            mock_wsjf.assert_not_awaited()
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+
+# ── 2. NativeFlow & Portal (Pillar 13 & Pillar 4) ──────────────────────────────
+
+class TestNativeFlowAndPortalAuditFixes:
+    def test_node_telemetry_reads_p2_value_property(self):
+        from native_flow.math_nodes import WorkflowTelemetryTracker
+
+        reg = WorkflowTelemetryTracker()
+        for ms in (10.0, 12.0, 15.0, 18.0, 20.0, 25.0):
+            reg.record(1, "n1", ms)
+        snap = reg.snapshot(1)
+        assert "n1" in snap
+        assert isinstance(snap["n1"].p50_ms, float)
+        assert isinstance(snap["n1"].p95_ms, float)
+        assert snap["n1"].p50_ms > 0
+
+    @pytest.mark.asyncio
+    async def test_dm_is_never_guild_admin_and_blocks_guild_workflow(self):
+        from native_flow.cog import NativeFlowCog
+        from native_flow.models import WorkflowDef
+
+        cog = object.__new__(NativeFlowCog)
+        cog.bot = MagicMock()
+
+        dm_inter = MagicMock(spec=discord.Interaction)
+        dm_inter.guild = None
+        dm_inter.guild_id = None
+        dm_inter.user = MagicMock(id=777)
+        dm_inter.followup = MagicMock(send=AsyncMock())
+        assert NativeFlowCog._is_guild_admin(dm_inter) is False
+
+        guild_wf = WorkflowDef(workflow_id=10, guild_id="100", owner_id="999", name="GuildFlow")
+        with patch("native_flow.cog.nf_store.get_workflow", new=AsyncMock(return_value=guild_wf)):
+            res = await cog._require_workflow_access(dm_inter, 10, "en")
+            assert res is None
+
+        personal_wf = WorkflowDef(workflow_id=11, guild_id=None, owner_id="999", name="OtherPersonal")
+        with patch("native_flow.cog.nf_store.get_workflow", new=AsyncMock(return_value=personal_wf)):
+            res2 = await cog._require_workflow_access(dm_inter, 11, "en")
+            assert res2 is None
+
+        own_personal = WorkflowDef(workflow_id=12, guild_id=None, owner_id="777", name="MyPersonal")
+        with patch("native_flow.cog.nf_store.get_workflow", new=AsyncMock(return_value=own_personal)):
+            res3 = await cog._require_workflow_access(dm_inter, 12, "en")
+            assert res3 is own_personal
+
+    def test_sandbox_blocks_reverse_int_mul_string_oom(self):
+        from native_flow.sandbox import SandboxSecurityError, evaluate_expression
+
+        with pytest.raises(SandboxSecurityError):
+            evaluate_expression("1000000 * 'A'")
+        with pytest.raises(SandboxSecurityError):
+            evaluate_expression("'A' * 1000000")
+
+    def test_renderer_escapes_html_in_drawer(self):
+        from native_flow import renderer
+
+        src = inspect.getsource(renderer)
+        assert "escHtml" in src
+
+    @pytest.mark.asyncio
+    async def test_engine_skips_dlq_enqueue_on_dlq_auto_retry(self):
+        from native_flow import engine as nf_engine
+        from native_flow.models import EdgeDef, NodeDef, WorkflowDef
+
+        wf = WorkflowDef(
+            workflow_id=5,
+            guild_id="100",
+            owner_id="1",
+            name="RetryTest",
+            status="active",
+            nodes=[
+                NodeDef(id="t1", kind="trigger_manual", name="Start"),
+                NodeDef(id="n2", kind="nonexistent_node_type_xyz", name="Boom"),
+            ],
+            edges=[EdgeDef(source="t1", target="n2", source_port="main")],
+        )
+        with (
+            patch("native_flow.store.load_all_static_data", new=AsyncMock(return_value={})),
+            patch("native_flow.store.record_workflow_failure", new=AsyncMock(return_value=1)),
+            patch("native_flow.store.enqueue_dlq", new=AsyncMock()) as mock_dlq,
+        ):
+            await nf_engine.execute_workflow(
+                wf,
+                items=[{"msg": "retry"}],
+                trigger_type="dlq_auto_retry",
+                dry_run=False,
+                persist_run=False,
+            )
+            mock_dlq.assert_not_awaited()
+
+    def test_portal_routes_render_error_html_arg_order(self):
+        from portal import routes as portal_routes
+
+        src = inspect.getsource(portal_routes._portal_flow)
+        assert "render_error_html(40" not in src
+        assert "render_error_html(41" not in src
+
+
+# ── 3. FeatureFlag Autocomplete & Gamification / Review Gate / GDPR ────────────
+
+class TestCoreSecurityAndIntegrityFixes:
+    @pytest.mark.asyncio
+    async def test_feature_flag_tree_handles_autocomplete_without_send_message(self):
+        from main import _FeatureFlagCommandTree
+
+        tree = object.__new__(_FeatureFlagCommandTree)
+        inter = MagicMock(spec=discord.Interaction)
+        inter.guild = MagicMock(id=123)
+        inter.guild_id = 123
+        inter.command = MagicMock()
+        inter.command.qualified_name = "shop list"
+        inter.command.name = "shop"
+        inter.type = discord.InteractionType.autocomplete
+        inter.response = MagicMock(
+            autocomplete=AsyncMock(),
+            send_message=AsyncMock(),
+            is_done=MagicMock(return_value=False),
+        )
+
+        with patch("core.feature_flags.is_command_enabled_for_guild", new=AsyncMock(return_value=(False, "economy"))):
+            allowed = await _FeatureFlagCommandTree.interaction_check(tree, inter)
+
+        assert allowed is False
+        inter.response.autocomplete.assert_awaited_once_with([])
+        inter.response.send_message.assert_not_awaited()
+
+    def test_gamification_allows_completing_in_review_tasks(self):
+        from gamification import service as g_svc
+
+        src = inspect.getsource(g_svc)
+        assert "'In_Review'" in src
+        assert "IN ('Pending','In_Progress')" not in src
+
+    @pytest.mark.asyncio
+    async def test_bounty_claim_is_atomic_before_awarding_coins(self):
+        from gamification import economy as econ
+
+        fake_bounty = SimpleNamespace(
+            bounty_key="clear_3",
+            title="Clear 3",
+            description="Clear 3 tasks",
+            target=3,
+            current=3,
+            is_complete=True,
+            coin_reward=50,
+            exp_reward=40,
+            period_key="2026-12-11",
+            claimed=False,
+        )
+        fake_tal = MagicMock(multiplier_for=MagicMock(return_value=1.0))
+        with (
+            patch("gamification.economy.get_user_bounty_board", new=AsyncMock(return_value=[fake_bounty])),
+            patch("gamification.economy.get_user_talents", new=AsyncMock(return_value=fake_tal)),
+            patch.object(econ.db, "fetchone", new=AsyncMock(return_value=None)),
+            patch("gamification.economy.award_focus_coins", new=AsyncMock()) as mock_coins,
+            patch("gamification.rpg.award_exp", new=AsyncMock()) as mock_exp,
+        ):
+            res = await econ.claim_completed_bounties("u1")
+            assert res["claimed_count"] == 0
+            assert res["total_coins"] == 0 and res["total_exp"] == 0
+            mock_coins.assert_not_awaited()
+            mock_exp.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_backup_me_scope_never_restores_wiki_docs(self):
+        from history_reporting import backup as backup_mod
+
+        payload = {
+            "scope": "me",
+            "categories": [],
+            "tasks": [],
+            "wiki_docs": [
+                {"title": "Injected SOP", "slug": "injected-sop", "doc_type": "sop", "content_markdown": "# Pwn"}
+            ],
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("tasks.json", json.dumps(payload))
+        parsed = backup_mod.parse_backup_bundle_zip(buf.getvalue())
+
+        with (
+            patch("utils.helpers.ensure_user", new=AsyncMock()),
+            patch.object(backup_mod.db, "afetchall", new=AsyncMock(return_value=[])),
+            patch.object(backup_mod.db, "aexecute", new=AsyncMock()) as mock_exec,
+            patch.object(backup_mod.db, "alog_action", new=AsyncMock()),
+        ):
+            rep = await backup_mod.restore_backup_bundle(parsed, "u1", guild_id="g1", dry_run=False)
+            assert rep.docs_new == 0
+            mock_exec.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_gdpr_erasure_rechains_audit_log_hashes(self):
+        from monitoring.audit_ledger import GENESIS_HASH, compute_audit_entry_hash
+        from privacy import service as privacy_service
+
+        ts1 = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        ts2 = datetime(2026, 12, 1, 10, 5, tzinfo=timezone.utc)
+        updates: list[tuple[int, str, str]] = []
+
+        async def _rec_exec(sql: str, params=()):
+            if "UPDATE audit_log SET prev_hash=$2, entry_hash=$3" in sql:
+                updates.append((params[0], params[1], params[2]))
+
+        with (
+            patch.object(
+                privacy_service.db,
+                "afetchall",
+                side_effect=[
+                    [],  # owned projects
+                    [],  # shared tasks
+                    [
+                        {"log_id": 10, "user_id": "[Deleted User]", "action": "task_done", "target_id": "1", "detail": None, "created_at": ts1},
+                        {"log_id": 11, "user_id": "u_other", "action": "task_add", "target_id": "2", "detail": None, "created_at": ts2},
+                    ],  # audit_log chain_rows
+                    [],  # personal tasks
+                ],
+            ),
+            patch.object(
+                privacy_service.db,
+                "afetchone",
+                side_effect=[
+                    {"first_id": 10},       # min affected
+                    None,                   # prev row before 10 -> GENESIS_HASH
+                    {"user_id": "u_del"},   # deleted user row
+                ],
+            ),
+            patch.object(privacy_service.db, "aexecute", side_effect=_rec_exec),
+            patch.object(privacy_service.db, "alog_action", new=AsyncMock()),
+        ):
+            await privacy_service.execute_gdpr_deletion("u_del")
+
+        assert len(updates) == 2
+        h1 = compute_audit_entry_hash(
+            prev_hash=GENESIS_HASH, target_id="1", actor_id="[Deleted User]", action="task_done", timestamp=ts1, detail=None
+        )
+        h2 = compute_audit_entry_hash(
+            prev_hash=h1, target_id="2", actor_id="u_other", action="task_add", timestamp=ts2, detail=None
+        )
+        assert updates[0] == (10, GENESIS_HASH, h1)
+        assert updates[1] == (11, h1, h2)
+
+    @pytest.mark.asyncio
+    async def test_dod_force_confirm_enforces_review_gate(self):
+        from routine_workflows.views import DoDForceConfirmView
+
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = MagicMock(id=10)
+        inter.response = MagicMock(defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+
+        view = DoDForceConfirmView(task_id=77, task_name="Prod Release", user_id="10", lang="en", pending_items=[])
+        fake_review = SimpleNamespace(approved_by=[], required_approvals=1)
+        with (
+            patch(
+                "routine_workflows.views.db.afetchone",
+                new=AsyncMock(return_value={"project_id": 5, "guild_id": "100", "owner_id": "10", "is_private": False, "assignment_mode": "any"}),
+            ),
+            patch("assignments.service.is_review_gate_satisfied", new=AsyncMock(return_value=(False, fake_review))),
+            patch("gamification.service.complete_personal_task", new=AsyncMock()) as mock_complete,
+        ):
+            await view.force_complete.callback(inter)
+            mock_complete.assert_not_awaited()
+            assert inter.followup.send.await_args.kwargs.get("ephemeral") is True
+
+    def test_recommendation_setter_dsp_lock_chained_automation_and_locales(self):
+        import importlib
+        from automation.models import ECARule
+        from automation.views import build_rules_embed
+        from focus.audio_synth import AmbientSoundscapeSource
+        from locales.i18n import SUPPORTED_LANGS
+        from search_recommendation.models import ScoreBreakdown, TaskRecommendation
+
+        # 1. TaskRecommendation.total_score setter
+        rec = TaskRecommendation(
+            rank=1,
+            task_id=1,
+            task="Test",
+            deadline="",
+            priority=3,
+            status="Pending",
+            owner_id="u1",
+            guild_id="g1",
+            project_id=None,
+            breakdown=ScoreBreakdown(
+                priority=1.0, urgency=1.0, overdue=0.0, age=0.0, assignment=0.0, status=0.0, total_score=10.0
+            ),
+            action_hint="rec_action_start",
+        )
+        rec.total_score = 42.5
+        assert rec.total_score == 42.5
+        assert rec.breakdown.total_score == 42.5
+
+        # 2. AmbientSoundscapeSource has _dsp_lock
+        src = AmbientSoundscapeSource(mode="brown")
+        assert hasattr(src, "_dsp_lock")
+        src.cleanup()
+
+        # 3. automation/views.py handles list[dict] action_json
+        rule = ECARule(
+            rule_id=1,
+            guild_id="100",
+            name="Chained",
+            trigger_event="task_created",
+            condition_json={},
+            action_json=[{"action": "send_dm"}, {"action": "add_tag"}],
+            is_active=True,
+        )
+        emb = build_rules_embed([rule], "en")
+        assert emb is not None
+
+        # 4. All 9 locales have perm_short_edit
+        assert len(SUPPORTED_LANGS) == 9
+        for lang_code in SUPPORTED_LANGS:
+            mod = importlib.import_module(f"locales.{lang_code}")
+            assert "perm_short_edit" in mod.STRINGS, f"Missing perm_short_edit in {lang_code}"

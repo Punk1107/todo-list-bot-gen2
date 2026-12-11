@@ -35,7 +35,7 @@ from math_engine import (
     shannon_context_entropy,
     simulated_annealing_weekplan,
     skill_affinity_cost_matrix,
-    solve_absorbing_markov,
+    solve_general_absorbing_markov,
     weibull_hazard_risk,
     wsjf_exponential_decay_score,
 )
@@ -86,27 +86,30 @@ async def _fetch_active_tasks(
     user_id: str,
     *,
     project_id: Optional[int] = None,
+    viewer_id: Optional[str] = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
+    v_id = str(viewer_id) if viewer_id is not None else str(user_id)
     if project_id is not None:
         rows = await db.afetchall(
             """SELECT t.task_id, t.task, t.priority, t.status, t.deadline,
                       t.estimated_hours, t.story_points, t.category_id, t.project_id,
                       t.tags, t.created_at,
-                      (SELECT COUNT(*) FROM project_task_dependencies d WHERE d.predecessor_id = t.task_id) AS blocks_count
+                      (SELECT COUNT(*) FROM project_task_dependencies d WHERE d.blocked_by_task_id = t.task_id) AS blocks_count
                FROM tasks t
                WHERE t.project_id=$1 AND t.is_deleted=FALSE
+                 AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $3)
                  AND t.status IN ('Pending', 'In_Progress', 'Blocked', 'In_Review')
                ORDER BY t.priority DESC, t.task_id ASC
                LIMIT $2""",
-            (int(project_id), int(limit)),
+            (int(project_id), int(limit), v_id),
         )
     else:
         rows = await db.afetchall(
             """SELECT t.task_id, t.task, t.priority, t.status, t.deadline,
                       t.estimated_hours, t.story_points, t.category_id, t.project_id,
                       t.tags, t.created_at,
-                      (SELECT COUNT(*) FROM project_task_dependencies d WHERE d.predecessor_id = t.task_id) AS blocks_count
+                      (SELECT COUNT(*) FROM project_task_dependencies d WHERE d.blocked_by_task_id = t.task_id) AS blocks_count
                FROM tasks t
                WHERE t.owner_id=$1 AND t.is_deleted=FALSE
                  AND t.status IN ('Pending', 'In_Progress', 'Blocked', 'In_Review')
@@ -219,25 +222,32 @@ async def compute_optimal_weekplan(
 # ── 4. /optimize wip (F102 Little's Law & Erlang-C) ───────────────────────────
 
 async def compute_project_wip_erlang(
-    project_id: Optional[int], user_id: str, *, target_cycle_days: float = 3.0
+    project_id: Optional[int], user_id: str, *, target_cycle_days: float = 3.0, viewer_id: Optional[str] = None
 ) -> dict[str, Any]:
-    since = datetime.now(timezone.utc) - timedelta(days=30)
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
+    v_id = str(viewer_id) if viewer_id is not None else str(user_id)
     if project_id is not None:
         arr_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE project_id=$1 AND is_deleted=FALSE AND created_at >= $2",
-            (int(project_id), since),
+            """SELECT COUNT(*) AS c FROM tasks
+               WHERE project_id=$1 AND is_deleted=FALSE AND created_at >= $2
+                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)""",
+            (int(project_id), since, v_id),
         )
         done_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE project_id=$1 AND is_deleted=FALSE AND status='Completed' AND completed_at >= $2",
-            (int(project_id), since),
+            """SELECT COUNT(*) AS c FROM tasks
+               WHERE project_id=$1 AND is_deleted=FALSE AND status='Completed' AND completed_at >= $2
+                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)""",
+            (int(project_id), since, v_id),
         )
         mem_row = await db.afetchone(
             "SELECT COUNT(*) AS c FROM project_members WHERE project_id=$1",
             (int(project_id),),
         )
         wip_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE project_id=$1 AND is_deleted=FALSE AND status='In_Progress'",
-            (int(project_id),),
+            """SELECT COUNT(*) AS c FROM tasks
+               WHERE project_id=$1 AND is_deleted=FALSE AND status='In_Progress'
+                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)""",
+            (int(project_id), v_id),
         )
     else:
         arr_row = await db.afetchone(
@@ -269,7 +279,7 @@ async def compute_project_wip_erlang(
 # ── 5. /optimize entropy (F106 Shannon Entropy) ───────────────────────────────
 
 async def compute_user_context_entropy(user_id: str, *, days: int = 14) -> dict[str, Any]:
-    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(90, int(days))))
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=max(1, min(90, int(days))))
     rows = await db.afetchall(
         """SELECT COALESCE(p.name, c.name, 'Uncategorized') AS ctx, COUNT(*) AS cnt
            FROM tasks t
@@ -285,22 +295,30 @@ async def compute_user_context_entropy(user_id: str, *, days: int = 14) -> dict[
 
 # ── 6. /optimize balance (F107 Jain's Fairness & Gini) ────────────────────────
 
-async def compute_team_fairness(project_id: int) -> dict[str, Any]:
+async def compute_team_fairness(project_id: int, *, viewer_id: Optional[str] = None) -> dict[str, Any]:
+    priv_clause = "AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $2)" if viewer_id else "AND COALESCE(t.is_private, FALSE) = FALSE"
+    params: tuple[Any, ...] = (int(project_id), str(viewer_id)) if viewer_id else (int(project_id),)
     members = await db.afetchall(
-        """SELECT pm.user_id,
-                  COALESCE(wc.weekly_capacity_hours, 40.0) AS cap_h,
-                  COALESCE((
-                      SELECT SUM(COALESCE(t.estimated_hours, 2.0))
-                      FROM tasks t
-                      LEFT JOIN task_assignees ta ON ta.task_id = t.task_id
-                      WHERE t.project_id = pm.project_id AND t.is_deleted = FALSE
-                        AND t.status IN ('Pending', 'In_Progress')
-                        AND (t.owner_id = pm.user_id OR ta.user_id = pm.user_id)
-                  ), 0.0) AS load_h
-           FROM project_members pm
-           LEFT JOIN user_workload_capacities wc ON wc.user_id = pm.user_id
-           WHERE pm.project_id=$1""",
-        (int(project_id),),
+        f"""SELECT pm.user_id,
+                   COALESCE(wc.weekly_capacity_hours, 40.0) AS cap_h,
+                   COALESCE((
+                       SELECT SUM(COALESCE(t.estimated_hours, 2.0))
+                       FROM tasks t
+                       WHERE t.project_id = pm.project_id AND t.is_deleted = FALSE
+                         AND t.status IN ('Pending', 'In_Progress')
+                         {priv_clause}
+                         AND (
+                             t.owner_id = pm.user_id
+                             OR EXISTS (
+                                 SELECT 1 FROM task_assignees ta
+                                 WHERE ta.task_id = t.task_id AND ta.user_id = pm.user_id
+                             )
+                         )
+                   ), 0.0) AS load_h
+            FROM project_members pm
+            LEFT JOIN user_workload_capacities wc ON wc.user_id = pm.user_id
+            WHERE pm.project_id=$1""",
+        params,
     )
     ratios: list[float] = []
     details: list[dict[str, Any]] = []
@@ -317,18 +335,21 @@ async def compute_team_fairness(project_id: int) -> dict[str, Any]:
 
 # ── 7. /optimize assign (F108 Hungarian O(n^3) Assignment) ────────────────────
 
-async def compute_hungarian_project_assignment(project_id: int) -> dict[str, Any]:
+async def compute_hungarian_project_assignment(project_id: int, *, viewer_id: Optional[str] = None) -> dict[str, Any]:
+    priv_clause = "AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $2)" if viewer_id else "AND COALESCE(t.is_private, FALSE) = FALSE"
+    params: tuple[Any, ...] = (int(project_id), str(viewer_id)) if viewer_id else (int(project_id),)
     unassigned = await db.afetchall(
-        """SELECT t.task_id, t.task, t.priority, t.tags, COALESCE(t.estimated_hours, 2.0) AS estimated_hours
-           FROM tasks t
-           WHERE t.project_id=$1 AND t.is_deleted=FALSE
-             AND t.status IN ('Pending', 'In_Progress')
-             AND NOT EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.task_id)
-           ORDER BY t.priority DESC, t.task_id ASC
-           LIMIT 15""",
-        (int(project_id),),
+        f"""SELECT t.task_id, t.task, t.priority, t.tags, COALESCE(t.estimated_hours, 2.0) AS estimated_hours
+            FROM tasks t
+            WHERE t.project_id=$1 AND t.is_deleted=FALSE
+              AND t.status IN ('Pending', 'In_Progress')
+              {priv_clause}
+              AND NOT EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.task_id)
+            ORDER BY t.priority DESC, t.task_id ASC
+            LIMIT 15""",
+        params,
     )
-    bal = await compute_team_fairness(project_id)
+    bal = await compute_team_fairness(project_id, viewer_id=viewer_id)
     members = [
         {"user_id": m["user_id"], "load_hours": m["load_h"], "capacity_hours": m["cap_h"], "skills": []}
         for m in bal["members"]
@@ -353,50 +374,81 @@ async def compute_hungarian_project_assignment(project_id: int) -> dict[str, Any
 
 # ── 8. /optimize centrality (F109 PageRank + Brandes + F128 Louvain) ──────────
 
-async def compute_graph_centrality(project_id: int, *, graph_type: str = "tasks") -> dict[str, Any]:
+async def compute_graph_centrality(
+    project_id: int,
+    *,
+    graph_type: str = "tasks",
+    viewer_id: Optional[str] = None,
+    guild_id: Optional[str] = None,
+) -> dict[str, Any]:
     nodes: list[str] = []
     edges: list[tuple[str, str]] = []
     labels: dict[str, str] = {}
 
     if graph_type == "wiki":
         docs = await db.afetchall(
-            "SELECT slug, title FROM project_documents WHERE project_id=$1 LIMIT 150",
+            "SELECT slug, title FROM project_documents WHERE project_id=$1 AND slug IS NOT NULL LIMIT 150",
             (int(project_id),),
         )
         for d in docs or []:
             s = str(d["slug"])
             nodes.append(s)
             labels[s] = str(d.get("title") or s)
-        links = await db.afetchall(
-            """SELECT source_slug, target_slug FROM doc_backlinks
-               WHERE project_id=$1 AND target_slug IS NOT NULL""",
-            (int(project_id),),
-        )
+        if guild_id:
+            links = await db.afetchall(
+                """SELECT s.slug AS source_slug, t.slug AS target_slug
+                   FROM doc_backlinks b
+                   JOIN project_documents s ON s.doc_id = b.source_doc_id
+                   JOIN project_documents t ON t.doc_id = b.target_doc_id
+                   WHERE s.project_id=$1 AND t.project_id=$1
+                     AND s.guild_id=$2
+                     AND s.slug IS NOT NULL AND t.slug IS NOT NULL""",
+                (int(project_id), str(guild_id)),
+            )
+        else:
+            links = await db.afetchall(
+                """SELECT s.slug AS source_slug, t.slug AS target_slug
+                   FROM doc_backlinks b
+                   JOIN project_documents s ON s.doc_id = b.source_doc_id
+                   JOIN project_documents t ON t.doc_id = b.target_doc_id
+                   WHERE s.project_id=$1 AND t.project_id=$1
+                     AND s.slug IS NOT NULL AND t.slug IS NOT NULL""",
+                (int(project_id),),
+            )
         for lk in links or []:
             edges.append((str(lk["source_slug"]), str(lk["target_slug"])))
     else:
+        priv_clause = "AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)" if viewer_id else "AND COALESCE(is_private, FALSE) = FALSE"
+        t_params: tuple[Any, ...] = (int(project_id), str(viewer_id)) if viewer_id else (int(project_id),)
         trows = await db.afetchall(
-            "SELECT task_id, task FROM tasks WHERE project_id=$1 AND is_deleted=FALSE LIMIT 150",
-            (int(project_id),),
+            f"SELECT task_id, task FROM tasks WHERE project_id=$1 AND is_deleted=FALSE {priv_clause} LIMIT 150",
+            t_params,
         )
+        visible_ids: set[int] = set()
         for tr in trows or []:
-            k = f"#{tr['task_id']}"
+            tid = int(tr["task_id"])
+            visible_ids.add(tid)
+            k = f"#{tid}"
             nodes.append(k)
             labels[k] = str(tr.get("task") or k)
         drows = await db.afetchall(
-            """SELECT predecessor_id, successor_id FROM project_task_dependencies
+            """SELECT blocked_by_task_id, task_id FROM project_task_dependencies
                WHERE project_id=$1""",
             (int(project_id),),
         )
         for dr in drows or []:
-            edges.append((f"#{dr['predecessor_id']}", f"#{dr['successor_id']}"))
+            src_id = int(dr["blocked_by_task_id"])
+            dst_id = int(dr["task_id"])
+            if not visible_ids or (src_id in visible_ids and dst_id in visible_ids):
+                edges.append((f"#{src_id}", f"#{dst_id}"))
 
     if not nodes:
         return {"top_pagerank": [], "top_betweenness": [], "communities": 0, "modularity": 0.0}
 
     pr = compute_pagerank(nodes, edges)
     btw = compute_brandes_betweenness(nodes, edges)
-    comms, mod_q = compute_louvain_communities(nodes, edges)
+    weighted_edges = [(u, v, 1.0) for u, v in edges]
+    comms, mod_q = compute_louvain_communities(nodes, weighted_edges)
     top_pr = sorted(pr.items(), key=lambda kv: -kv[1])[:8]
     top_btw = sorted(btw.items(), key=lambda kv: -kv[1])[:8]
     return {
@@ -409,11 +461,17 @@ async def compute_graph_centrality(project_id: int, *, graph_type: str = "tasks"
 
 # ── 9. /optimize markov (F119 Absorbing Markov Chain) ─────────────────────────
 
-async def compute_lifecycle_markov(project_id: Optional[int], user_id: str) -> dict[str, Any]:
+async def compute_lifecycle_markov(
+    project_id: Optional[int], user_id: str, *, viewer_id: Optional[str] = None
+) -> dict[str, Any]:
+    v_id = str(viewer_id) if viewer_id is not None else str(user_id)
     if project_id is not None:
         rows = await db.afetchall(
-            "SELECT status, COUNT(*) AS c FROM tasks WHERE project_id=$1 AND is_deleted=FALSE GROUP BY status",
-            (int(project_id),),
+            """SELECT status, COUNT(*) AS c FROM tasks
+               WHERE project_id=$1 AND is_deleted=FALSE
+                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+               GROUP BY status""",
+            (int(project_id), v_id),
         )
     else:
         rows = await db.afetchall(
@@ -446,7 +504,7 @@ async def compute_lifecycle_markov(project_id: Optional[int], user_id: str) -> d
         q_mat[i] = [v / s for v in q_mat[i]]
         r_mat[i] = [v / s for v in r_mat[i]]
 
-    summary = solve_absorbing_markov(q_mat, r_mat)
+    summary = solve_general_absorbing_markov(q_mat, r_mat)
     return {
         "summary": summary,
         "states": ["Pending", "In_Progress", "Blocked"],
@@ -486,14 +544,18 @@ async def compute_pareto_tasks(user_id: str, *, project_id: Optional[int] = None
 # ── 11. /optimize risk (F122 Survival + F101 PERT CP + F115 Wiki Radar) ───────
 
 async def compute_risk_and_survival_audit(
-    user_id: str, *, project_id: Optional[int] = None
+    user_id: str, *, project_id: Optional[int] = None, viewer_id: Optional[str] = None
 ) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
+    v_id = str(viewer_id) if viewer_id is not None else str(user_id)
     if project_id is not None:
         all_rows = await db.afetchall(
             """SELECT task_id, task, status, created_at, completed_at, estimated_hours
-               FROM tasks WHERE project_id=$1 AND is_deleted=FALSE LIMIT 200""",
-            (int(project_id),),
+               FROM tasks
+               WHERE project_id=$1 AND is_deleted=FALSE
+                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+               LIMIT 200""",
+            (int(project_id), v_id),
         )
     else:
         all_rows = await db.afetchall(
@@ -555,28 +617,71 @@ async def compute_risk_and_survival_audit(
 
 # ── 12. /optimize calibrate (F130 Brier + F124/F134 Drift + F132 Ring) ────────
 
-async def compute_calibration_and_drift_audit(guild_id: Optional[str]) -> dict[str, Any]:
-    pred_rows = await db.afetchall(
-        """SELECT predicted_prob, actual_outcome FROM forecast_predictions
-           WHERE actual_outcome IS NOT NULL
-           ORDER BY resolved_at DESC LIMIT 200""",
-        (),
-    )
+async def compute_calibration_and_drift_audit(
+    guild_id: Optional[str], *, viewer_id: Optional[str] = None
+) -> dict[str, Any]:
+    if guild_id:
+        pred_rows = await db.afetchall(
+            """SELECT fp.predicted_prob, fp.actual_outcome
+               FROM forecast_predictions fp
+               JOIN projects p ON p.project_id = fp.project_id
+               WHERE fp.actual_outcome IS NOT NULL AND p.guild_id = $1
+               ORDER BY fp.resolved_at DESC LIMIT 200""",
+            (str(guild_id),),
+        )
+    elif viewer_id:
+        pred_rows = await db.afetchall(
+            """SELECT predicted_prob, actual_outcome FROM forecast_predictions
+               WHERE actual_outcome IS NOT NULL AND project_id IS NULL AND user_id = $1
+               ORDER BY resolved_at DESC LIMIT 200""",
+            (str(viewer_id),),
+        )
+    else:
+        pred_rows = await db.afetchall(
+            """SELECT predicted_prob, actual_outcome FROM forecast_predictions
+               WHERE actual_outcome IS NOT NULL AND project_id IS NULL
+               ORDER BY resolved_at DESC LIMIT 200""",
+            (),
+        )
     preds = [(float(r["predicted_prob"]), int(r["actual_outcome"])) for r in (pred_rows or []) if r.get("predicted_prob") is not None]
     brier = compute_brier_score(preds) if preds else None
 
     # Compare recent 14d cycle-time distribution vs prior 14-45d baseline via KS + Wasserstein (F134) & KL/JS (F124)
-    now = datetime.now(timezone.utc)
-    t_recent = now - timedelta(days=14)
-    t_base = now - timedelta(days=45)
-    ct_rows = await db.afetchall(
-        """SELECT priority, EXTRACT(EPOCH FROM (completed_at - created_at)) / 3600.0 AS lead_h,
-                  completed_at >= $1 AS is_recent
-           FROM tasks
-           WHERE status='Completed' AND is_deleted=FALSE AND completed_at >= $2
-           LIMIT 300""",
-        (t_recent, t_base),
-    )
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    t_recent = now_naive - timedelta(days=14)
+    t_base = now_naive - timedelta(days=45)
+    if guild_id:
+        priv_clause = "AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $4)" if viewer_id else "AND COALESCE(is_private, FALSE) = FALSE"
+        ct_params: tuple[Any, ...] = (t_recent, t_base, str(guild_id), str(viewer_id)) if viewer_id else (t_recent, t_base, str(guild_id))
+        ct_rows = await db.afetchall(
+            f"""SELECT priority, EXTRACT(EPOCH FROM (completed_at - created_at)) / 3600.0 AS lead_h,
+                       completed_at >= $1 AS is_recent
+                FROM tasks
+                WHERE status='Completed' AND is_deleted=FALSE AND completed_at >= $2
+                  AND guild_id = $3 {priv_clause}
+                LIMIT 300""",
+            ct_params,
+        )
+    elif viewer_id:
+        ct_rows = await db.afetchall(
+            """SELECT priority, EXTRACT(EPOCH FROM (completed_at - created_at)) / 3600.0 AS lead_h,
+                      completed_at >= $1 AS is_recent
+               FROM tasks
+               WHERE status='Completed' AND is_deleted=FALSE AND completed_at >= $2
+                 AND guild_id IS NULL AND owner_id = $3
+               LIMIT 300""",
+            (t_recent, t_base, str(viewer_id)),
+        )
+    else:
+        ct_rows = await db.afetchall(
+            """SELECT priority, EXTRACT(EPOCH FROM (completed_at - created_at)) / 3600.0 AS lead_h,
+                      completed_at >= $1 AS is_recent
+               FROM tasks
+               WHERE status='Completed' AND is_deleted=FALSE AND completed_at >= $2
+                 AND guild_id IS NULL AND COALESCE(is_private, FALSE) = FALSE
+               LIMIT 300""",
+            (t_recent, t_base),
+        )
     base_ct, rec_ct = [], []
     base_p: dict[str, float] = {}
     rec_p: dict[str, float] = {}

@@ -446,7 +446,7 @@ async def build_monthly_habit_matrix(
 ) -> HabitCalendarMatrix:
     uid = str(user_id)
     today = _local_today(tz_name, now_utc)
-    y = int(year) if year is not None else today.year
+    y = max(1970, min(2100, int(year))) if year is not None else today.year
     m = max(1, min(12, int(month))) if month is not None else today.month
     days_in_month = calendar.monthrange(y, m)[1]
     start_d = date(y, m, 1)

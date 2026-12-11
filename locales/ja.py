@@ -1016,6 +1016,7 @@ STRINGS = {
     "perm_can_delete_tasks": "タスクの削除 (Soft Delete)",
     "perm_can_manage_dependencies": "依存関係の管理",
     "perm_short_create": "作成",
+    "perm_short_edit": "編集",
     "perm_short_deadline": "締切",
     "perm_short_assign": "割当",
     "perm_short_delete": "削除",

@@ -68,7 +68,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 project = await collab_service.get_project(int(proj_id), gid)
             except collab_service.ProjectNotFound:
                 return None, "denied"
-            if is_admin or project.owner_id == uid:
+            is_home_admin = is_admin and str(project.guild_id) == gid
+            if is_home_admin or project.owner_id == uid:
                 return dict(row), None
             role = await collab_service.get_member_role(int(proj_id), uid)
             is_private = bool(row.get("is_private"))
@@ -413,7 +414,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             await interaction.response.send_message("❌ This command can only be used in a server.", ephemeral=True)
             return
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         guild_id = str(interaction.guild.id)

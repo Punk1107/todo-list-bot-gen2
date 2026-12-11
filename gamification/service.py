@@ -232,7 +232,7 @@ async def complete_personal_task(
                 f"""UPDATE tasks
                    SET status='Completed', completed_at=NOW(), updated_at=NOW()
                    WHERE task_id=$1 AND {scope_clause}
-                     AND status IN ('Pending','In_Progress')
+                     AND status IN ('Pending','In_Progress','In_Review')
                      AND is_deleted = FALSE
                    RETURNING task_id, task, priority, deadline, project_id, guild_id,
                              completed_at, owner_id""",
@@ -284,7 +284,7 @@ async def complete_shared_task(
                 """UPDATE tasks
                    SET status='Completed', completed_at=NOW(), updated_at=NOW()
                    WHERE task_id=$1 AND project_id=$2 AND guild_id=$3
-                     AND status IN ('Pending','In_Progress')
+                     AND status IN ('Pending','In_Progress','In_Review')
                      AND is_deleted = FALSE
                    RETURNING task_id, task, priority, deadline, project_id, guild_id,
                              owner_id, completed_at""",
@@ -330,7 +330,7 @@ async def complete_shared_project_tasks(
                 """UPDATE tasks
                    SET status='Completed', completed_at=NOW(), updated_at=NOW()
                    WHERE project_id=$1 AND guild_id=$2
-                     AND status IN ('Pending','In_Progress')
+                     AND status IN ('Pending','In_Progress','In_Review')
                      AND is_deleted = FALSE
                    RETURNING task_id, task, priority, deadline, project_id, guild_id,
                              completed_at, owner_id""",

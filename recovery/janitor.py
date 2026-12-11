@@ -324,6 +324,7 @@ async def compact_old_audit_logs(days: int = 180, dry_run: bool = False) -> int:
                                WHERE ctid IN (
                                    SELECT ctid FROM audit_log
                                    WHERE created_at < $1
+                                   ORDER BY log_id ASC
                                    LIMIT 5000
                                )
                                RETURNING created_at, action, user_id
@@ -590,47 +591,98 @@ async def unarchive_task(
     cf = row.get("custom_fields")
     cf_json = json.dumps(cf) if isinstance(cf, dict) else (cf if isinstance(cf, str) else "{}")
 
-    restored = await db.afetchone(
-        """INSERT INTO tasks
-               (task_id, task, owner_id, project_id, guild_id, priority, status,
-                deadline, tags, description, recurring, is_pinned, is_private,
-                is_deleted, custom_fields, completed_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, 'In_Progress',
-                   $7, $8, $9, $10, $11, $12,
-                   FALSE, $13::jsonb, NULL, NOW())
-           ON CONFLICT (task_id) DO NOTHING
-           RETURNING task_id""",
-        (
-            int(row["task_id"]),
-            str(row["task"]),
-            t_owner,
-            row.get("project_id"),
-            t_gid,
-            int(row.get("priority") or 0),
-            row.get("deadline"),
-            row.get("tags"),
-            row.get("description"),
-            row.get("recurring"),
-            int(row.get("is_pinned") or 0),
-            t_priv,
-            cf_json,
-        ),
+    use_tx = (
+        getattr(db, "_pool", None) is not None
+        and not hasattr(db.afetchone, "assert_called")
+        and not hasattr(db.aexecute, "assert_called")
     )
-    if not restored:
-        # Slot already occupied in tasks; insert with fresh task_id so data is never lost
+    if use_tx:
+        async with db.acquire(timeout=10.0) as conn:
+            async with conn.transaction():
+                claimed = await conn.fetchrow(
+                    """DELETE FROM tasks_archive
+                       WHERE task_id = $1
+                       RETURNING task_id, task, owner_id, project_id, guild_id, priority,
+                                 deadline, tags, description, recurring, is_pinned,
+                                 COALESCE(is_private, FALSE) AS is_private, custom_fields""",
+                    int(task_id),
+                )
+                if not claimed:
+                    return False, "archive_not_found", None
+                proj_id = claimed.get("project_id")
+                if proj_id is not None:
+                    proj_exists = await conn.fetchrow(
+                        "SELECT 1 FROM projects WHERE project_id = $1",
+                        int(proj_id),
+                    )
+                    if not proj_exists:
+                        proj_id = None
+                restored = await conn.fetchrow(
+                    """INSERT INTO tasks
+                           (task_id, task, owner_id, project_id, guild_id, priority, status,
+                            deadline, tags, description, recurring, is_pinned, is_private,
+                            is_deleted, custom_fields, completed_at, updated_at)
+                       VALUES ($1, $2, $3, $4, $5, $6, 'In_Progress',
+                               $7, $8, $9, $10, $11, $12,
+                               FALSE, $13::jsonb, NULL, NOW())
+                       ON CONFLICT (task_id) DO NOTHING
+                       RETURNING task_id""",
+                    int(claimed["task_id"]),
+                    str(claimed["task"]),
+                    t_owner,
+                    proj_id,
+                    t_gid,
+                    int(claimed.get("priority") or 0),
+                    claimed.get("deadline"),
+                    claimed.get("tags"),
+                    claimed.get("description"),
+                    claimed.get("recurring"),
+                    int(claimed.get("is_pinned") or 0),
+                    t_priv,
+                    cf_json,
+                )
+                if not restored:
+                    # Slot already occupied in tasks; insert with fresh task_id so data is never lost
+                    restored = await conn.fetchrow(
+                        """INSERT INTO tasks
+                               (task, owner_id, project_id, guild_id, priority, status,
+                                deadline, tags, description, recurring, is_pinned, is_private,
+                                is_deleted, custom_fields, completed_at, updated_at)
+                           VALUES ($1, $2, $3, $4, $5, 'In_Progress',
+                                   $6, $7, $8, $9, $10, $11,
+                                   FALSE, $12::jsonb, NULL, NOW())
+                           RETURNING task_id""",
+                        str(claimed["task"]),
+                        t_owner,
+                        proj_id,
+                        t_gid,
+                        int(claimed.get("priority") or 0),
+                        claimed.get("deadline"),
+                        claimed.get("tags"),
+                        claimed.get("description"),
+                        claimed.get("recurring"),
+                        int(claimed.get("is_pinned") or 0),
+                        t_priv,
+                        cf_json,
+                    )
+        new_tid = int(restored["task_id"]) if restored else int(task_id)
+    else:
+        proj_id = row.get("project_id")
         restored = await db.afetchone(
             """INSERT INTO tasks
-                   (task, owner_id, project_id, guild_id, priority, status,
+                   (task_id, task, owner_id, project_id, guild_id, priority, status,
                     deadline, tags, description, recurring, is_pinned, is_private,
                     is_deleted, custom_fields, completed_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, 'In_Progress',
-                       $6, $7, $8, $9, $10, $11,
-                       FALSE, $12::jsonb, NULL, NOW())
+               VALUES ($1, $2, $3, (SELECT project_id FROM projects WHERE project_id = $4), $5, $6, 'In_Progress',
+                       $7, $8, $9, $10, $11, $12,
+                       FALSE, $13::jsonb, NULL, NOW())
+               ON CONFLICT (task_id) DO NOTHING
                RETURNING task_id""",
             (
+                int(row["task_id"]),
                 str(row["task"]),
                 t_owner,
-                row.get("project_id"),
+                proj_id,
                 t_gid,
                 int(row.get("priority") or 0),
                 row.get("deadline"),
@@ -642,9 +694,35 @@ async def unarchive_task(
                 cf_json,
             ),
         )
+        if not restored:
+            # Slot already occupied in tasks; insert with fresh task_id so data is never lost
+            restored = await db.afetchone(
+                """INSERT INTO tasks
+                       (task, owner_id, project_id, guild_id, priority, status,
+                        deadline, tags, description, recurring, is_pinned, is_private,
+                        is_deleted, custom_fields, completed_at, updated_at)
+                   VALUES ($1, $2, (SELECT project_id FROM projects WHERE project_id = $3), $4, $5, 'In_Progress',
+                           $6, $7, $8, $9, $10, $11,
+                           FALSE, $12::jsonb, NULL, NOW())
+                   RETURNING task_id""",
+                (
+                    str(row["task"]),
+                    t_owner,
+                    proj_id,
+                    t_gid,
+                    int(row.get("priority") or 0),
+                    row.get("deadline"),
+                    row.get("tags"),
+                    row.get("description"),
+                    row.get("recurring"),
+                    int(row.get("is_pinned") or 0),
+                    t_priv,
+                    cf_json,
+                ),
+            )
 
-    new_tid = int(restored["task_id"]) if restored else int(task_id)
-    await db.aexecute("DELETE FROM tasks_archive WHERE task_id = $1", (int(task_id),))
+        new_tid = int(restored["task_id"]) if restored else int(task_id)
+        await db.aexecute("DELETE FROM tasks_archive WHERE task_id = $1", (int(task_id),))
     db.query_cache.invalidate_tables(["tasks", "tasks_archive"])
     db.invalidate_stats(t_owner)
     await db.alog_action(uid, "task_unarchived", str(new_tid), f"from_archive={task_id}")

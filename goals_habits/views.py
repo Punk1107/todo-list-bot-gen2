@@ -57,18 +57,18 @@ def build_habit_board_embed(
 
 class _HabitButton(discord.ui.Button):
     def __init__(self, habit: UserHabit, *, is_next_highlight: bool = False) -> None:
+        prefix = f"{habit.emoji} " if habit.emoji else ""
         if is_next_highlight:
-            label = f"⛓️ Next: {habit.name[:55]}"
+            label = f"⛓️ Next: {prefix}{habit.name}"[:80]
             style = discord.ButtonStyle.primary
         elif habit.today_status == "done":
-            label = f"✅ {habit.name[:60]}"
+            label = f"✅ {prefix}{habit.name}"[:80]
             style = discord.ButtonStyle.success
         else:
-            label = f"{habit.name[:60]}"
+            label = f"{prefix}{habit.name}"[:80]
             style = discord.ButtonStyle.secondary
         super().__init__(
             label=label,
-            emoji=habit.emoji if len(habit.emoji) <= 4 else None,
             style=style,
         )
         self.habit_id = habit.habit_id

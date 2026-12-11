@@ -366,16 +366,27 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
         lang = await get_user_lang(uid)
         if not await _guild_only(interaction, lang):
             return
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         guild_id = str(interaction.guild.id)
         is_admin = _is_admin(interaction)
+
+        role_member_ids: list[str] = []
+        try:
+            from assignments import service as assign_service
+            from assignments.cog import _resolve_role_member_ids
+            summary_pre = await assign_service.get_assignment_summary(task_id)
+            if summary_pre.role_ids:
+                role_member_ids = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
+        except Exception:
+            role_member_ids = []
 
         try:
             task = await service.update_task_status(
                 task_id, project_id, guild_id,
                 "Completed", uid, is_guild_admin=is_admin,
                 actor_role_ids=_member_role_ids(interaction),
+                role_member_ids=role_member_ids,
             )
             project = await service.get_project(project_id, guild_id)
         except service.ProjectNotFound:
@@ -400,16 +411,23 @@ class CollaborationCog(commands.Cog, name="Collaboration"):
 
         is_private_task = bool(getattr(task, "is_private", False))
         task_display = "🔒 [Private Task]" if is_private_task else task.task
-        embed = discord.Embed(
-            title=f"🎉 {t('proj_task_completed_title', lang)}"[:256],
-            description=t(
-                "proj_task_completed_desc", lang,
-                user=interaction.user.mention, task_id=task.task_id, name=task_display
-            )[:4096],
-            color=0x57F287,
-        )
+        if getattr(task, "status", None) == "Completed":
+            embed = discord.Embed(
+                title=f"🎉 {t('proj_task_completed_title', lang)}"[:256],
+                description=t(
+                    "proj_task_completed_desc", lang,
+                    user=interaction.user.mention, task_id=task.task_id, name=task_display
+                )[:4096],
+                color=0x57F287,
+            )
+        else:
+            embed = discord.Embed(
+                title=f"✍️ Sign-off Recorded — #{task.task_id}"[:256],
+                description=f"{interaction.user.mention} signed off on **#{task.task_id} {task_display}**. Waiting for remaining assignees."[:4096],
+                color=0xFEE75C,
+            )
         embed.set_footer(text=f"{project.emoji} {project.name} · #{project.project_id}")
-        await interaction.followup.send(embed=embed, ephemeral=is_private_task)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────────────────────
     # /project my-tasks

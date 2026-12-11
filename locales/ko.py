@@ -1015,6 +1015,7 @@ STRINGS = {
     "perm_can_delete_tasks": "작업 삭제 (Soft Delete)",
     "perm_can_manage_dependencies": "종속성 관리",
     "perm_short_create": "생성",
+    "perm_short_edit": "편집",
     "perm_short_deadline": "마감일",
     "perm_short_assign": "할당",
     "perm_short_delete": "삭제",

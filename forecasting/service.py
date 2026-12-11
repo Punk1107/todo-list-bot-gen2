@@ -334,9 +334,11 @@ async def simulate_sprint_or_milestone(
         pred_sql = """SELECT prediction_id, target_date, predicted_prob, actual_outcome
                       FROM forecast_predictions
                       WHERE project_id = $1
+                        AND sprint_id IS NOT DISTINCT FROM $2
+                        AND milestone_id IS NOT DISTINCT FROM $3
                       ORDER BY created_at DESC
                       LIMIT 50"""
-        pred_params: tuple = (int(resolved_project_id),)
+        pred_params: tuple = (int(resolved_project_id), sprint_id, milestone_id)
     else:
         hist_sql = """SELECT COALESCE(completed_at, updated_at) AS comp_dt,
                              COALESCE(story_points, 0) AS sp
@@ -526,7 +528,11 @@ async def simulate_what_if_slippage(
     proj = await _authorize_project(project_id, actor_id, guild_id, is_guild_admin)
     include_priv = bool(t_row.get("is_private") and str(t_row.get("owner_id")) == str(actor_id))
 
-    baseline = await cpm_engine.calculate_project_cpm(project_id, include_private=include_priv)
+    baseline = await cpm_engine.calculate_project_cpm(
+        project_id,
+        include_private=include_priv,
+        viewer_id=str(actor_id),
+    )
     if baseline.has_cycle:
         return WhatIfSlippageResult(
             project_id=project_id,

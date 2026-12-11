@@ -409,6 +409,7 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
     @rate_limit_check("command")
     async def vote_results(self, interaction: discord.Interaction, poll_id: int) -> None:
         uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
 
@@ -417,6 +418,15 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
             await interaction.followup.send(t("vote_poll_not_found", lang, poll_id=poll_id), ephemeral=True)
             return
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
+        if poll.guild_id is not None:
+            if gid != poll.guild_id:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+        else:
+            is_participant = any(b.user_id == uid for b in ballots)
+            if poll.creator_id != uid and not is_participant:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
         embed = ux_views.build_poll_embed(poll, ballots, lang=lang, detailed=True)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -428,12 +438,17 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
     @rate_limit_check("command")
     async def vote_close(self, interaction: discord.Interaction, poll_id: int) -> None:
         uid = str(interaction.user.id)
+        gid = str(interaction.guild_id) if interaction.guild_id else None
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=False)
 
         try:
             poll = await vote_engine.close_poll(
-                poll_id, uid, is_guild_admin=self._is_guild_admin(interaction)
+                poll_id,
+                uid,
+                is_guild_admin=self._is_guild_admin(interaction),
+                guild_id=gid,
+                enforce_guild_scope=True,
             )
         except PermissionError:
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
@@ -457,7 +472,7 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
         lang = await get_user_lang(uid)
         await interaction.response.defer(ephemeral=True)
 
-        polls = await vote_engine.list_polls(gid)
+        polls = await vote_engine.list_polls(gid, creator_id=uid)
         embed = discord.Embed(title=t("vote_list_title", lang)[:256], color=0x5865F2)
         if not polls:
             embed.description = t("vote_list_empty", lang)

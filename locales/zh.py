@@ -1016,6 +1016,7 @@ STRINGS = {
     "perm_can_delete_tasks": "删除任务 (Soft Delete)",
     "perm_can_manage_dependencies": "管理前置依赖关系",
     "perm_short_create": "创建",
+    "perm_short_edit": "编辑",
     "perm_short_deadline": "截止时间",
     "perm_short_assign": "指派",
     "perm_short_delete": "删除",

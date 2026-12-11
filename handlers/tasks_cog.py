@@ -109,7 +109,7 @@ async def task_autocomplete(
                FROM tasks
                WHERE owner_id=$1
                  AND is_deleted = FALSE
-                 AND status IN ('Pending', 'In_Progress')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review')
                  AND parent_task_id IS NULL
                  AND (task ILIKE $2 OR CAST(task_id AS TEXT) ILIKE $2)
                ORDER BY
@@ -124,7 +124,7 @@ async def task_autocomplete(
                FROM tasks
                WHERE owner_id=$1
                  AND is_deleted = FALSE
-                 AND status IN ('Pending', 'In_Progress')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review')
                  AND parent_task_id IS NULL
                ORDER BY
                  CASE WHEN deadline < $2 THEN 0 ELSE 1 END,
@@ -604,7 +604,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         now_iso = datetime.now(timezone.utc).isoformat()
         stats_row = await db.afetchone(
             """SELECT COUNT(*) AS total_count,
-                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
+                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
                FROM tasks
                WHERE (
                    owner_id=$1

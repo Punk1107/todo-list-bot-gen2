@@ -291,6 +291,7 @@ async def test_gdpr_erasure_anonymizes_shared_and_deletes_personal():
         "afetchone",
         side_effect=[
             {"user_id": "u_lead2"},      # project successor
+            {"first_id": None},          # audit_log min affected id
             {"user_id": "u_victim"},     # deleted user row
         ],
     ), patch.object(db, "aexecute", new=AsyncMock()), patch.object(

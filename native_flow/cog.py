@@ -65,7 +65,7 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
     @staticmethod
     def _is_guild_admin(interaction: discord.Interaction) -> bool:
         if interaction.guild is None:
-            return True
+            return False
         perms = getattr(interaction.user, "guild_permissions", None)
         return bool(perms and (perms.administrator or perms.manage_guild))
 
@@ -78,10 +78,11 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
             return None
         uid = str(interaction.user.id)
         gid = str(interaction.guild_id) if interaction.guild_id else None
-        if wf.guild_id and gid and wf.guild_id != gid:
-            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
-            return None
-        if wf.owner_id != uid and not self._is_guild_admin(interaction):
+        if wf.guild_id is not None:
+            if gid != wf.guild_id or (wf.owner_id != uid and not self._is_guild_admin(interaction)):
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return None
+        elif wf.owner_id != uid:
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return None
         return wf
@@ -606,7 +607,11 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
         await interaction.response.defer(ephemeral=True)
 
         if dlq_id is None:
-            pending = await nf_store.list_pending_dlq(gid, limit=15)
+            pending = (
+                await nf_store.list_pending_dlq(gid, limit=15)
+                if gid is not None
+                else await nf_store.list_pending_dlq(None, limit=15, owner_id=uid)
+            )
             if not pending:
                 await interaction.followup.send("✅ Dead-Letter Queue is clean (0 pending failures).", ephemeral=True)
                 return
@@ -874,6 +879,9 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
         items = None
         if run_id is not None:
             r = await nf_store.get_run_record(run_id)
+            if r and int(r.get("workflow_id") or 0) != wf.workflow_id:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
             if r and r.get("input_json"):
                 raw = r["input_json"]
                 items = json.loads(raw) if isinstance(raw, str) else list(raw)

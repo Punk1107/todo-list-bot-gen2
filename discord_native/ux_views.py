@@ -6,6 +6,7 @@ discord_native/ux_views.py — Interactive Discord UI Views & Modals for Pillar 
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 import re
 from typing import Optional
@@ -134,9 +135,12 @@ class _InboxCategoryModal(ui.Modal):
             cid = await inbox_service.triage_set_category(
                 self._task_id, self._parent_view.user_id, int(raw)
             )
-            await self._parent_view._reload_and_edit(
-                interaction, note=f"🏷️ Set category `#{cid}` on `#{self._task_id}`"
+            note = (
+                f"🏷️ Set category `#{cid}` on `#{self._task_id}`"
+                if cid is not False
+                else f"⚠️ Could not update category on `#{self._task_id}`"
             )
+            await self._parent_view._reload_and_edit(interaction, note=note)
         except Exception as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
 
@@ -165,8 +169,13 @@ class _InboxPrioritySelect(ui.Select):
             return
         await interaction.response.defer(ephemeral=True)
         prio = int(self.values[0])
-        await inbox_service.triage_set_priority(cur.task_id, v.user_id, prio)
-        await v._reload_and_edit(interaction, note=f"⚡ Set `#{cur.task_id}` to **P{prio}**")
+        res = await inbox_service.triage_set_priority(cur.task_id, v.user_id, prio)
+        note = (
+            f"⚡ Set `#{cur.task_id}` to **P{prio}**"
+            if res is not False
+            else f"⚠️ Could not update priority on `#{cur.task_id}`"
+        )
+        await v._reload_and_edit(interaction, note=note)
 
 
 class InboxTriageView(ui.View):
@@ -255,10 +264,12 @@ class InboxTriageView(ui.View):
             iso = await inbox_service.triage_set_deadline_preset(
                 cur.task_id, self.user_id, preset, self.tz_name
             )
-            await self._reload_and_edit(
-                interaction,
-                note=f"📅 Updated `#{cur.task_id}` deadline → `{format_deadline(iso, self.tz_name)}`",
+            note = (
+                f"📅 Updated `#{cur.task_id}` deadline → `{format_deadline(iso, self.tz_name)}`"
+                if iso
+                else f"⚠️ Could not update deadline on `#{cur.task_id}`"
             )
+            await self._reload_and_edit(interaction, note=note)
         return _cb
 
     async def _on_skip(self, interaction: discord.Interaction) -> None:
@@ -425,6 +436,7 @@ class _RankedBallotModal(ui.Modal):
         self.add_item(self.rank_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         nums = [int(x) for x in re.findall(r"\d+", self.rank_input.value)]
         n = len(self.poll.options)
         ranking: list[int] = []
@@ -435,20 +447,29 @@ class _RankedBallotModal(ui.Modal):
                 seen.add(idx)
                 ranking.append(idx)
         if not ranking:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("vote_invalid_ballot", self.lang, max_opt=n), ephemeral=True
             )
             return
 
+        fresh_poll = await vote_engine.get_poll(self.poll.poll_id)
+        now_utc = datetime.now(timezone.utc)
+        closes_at = fresh_poll.closes_at if fresh_poll else None
+        if closes_at is not None and closes_at.tzinfo is None:
+            closes_at = closes_at.replace(tzinfo=timezone.utc)
+        if not fresh_poll or fresh_poll.status != "open" or (closes_at is not None and closes_at <= now_utc):
+            await interaction.followup.send(t("vote_poll_closed", self.lang), ephemeral=True)
+            return
+
         role_ids = [r.id for r in getattr(interaction.user, "roles", [])]
-        weight = vote_engine.compute_voter_weight(role_ids, self.poll.role_weights)
+        weight = vote_engine.compute_voter_weight(role_ids, fresh_poll.role_weights)
         await vote_engine.cast_vote(
-            poll_id=self.poll.poll_id,
+            poll_id=fresh_poll.poll_id,
             user_id=str(interaction.user.id),
             weight=weight,
             ranking=ranking,
         )
-        poll = await vote_engine.get_poll(self.poll.poll_id) or self.poll
+        poll = await vote_engine.get_poll(fresh_poll.poll_id) or fresh_poll
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
         embed = build_poll_embed(poll, ballots, lang=self.lang)
         if interaction.message:
@@ -456,8 +477,8 @@ class _RankedBallotModal(ui.Modal):
                 await interaction.message.edit(embed=embed)
             except Exception:
                 pass
-        ranked_names = " > ".join(self.poll.options[i] for i in ranking)
-        await interaction.response.send_message(
+        ranked_names = " > ".join(poll.options[i] for i in ranking)
+        await interaction.followup.send(
             t("vote_ballot_recorded", self.lang, summary=ranked_names[:200], weight=weight),
             ephemeral=True,
         )
@@ -478,6 +499,7 @@ class _ImpactEffortModal(ui.Modal):
         self.add_item(self.scores_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         n = len(self.poll.options)
         scores: dict[int, tuple[float, float]] = {}
         for line in self.scores_input.value.splitlines():
@@ -490,20 +512,29 @@ class _ImpactEffortModal(ui.Modal):
                 eff = max(1.0, min(10.0, float(m.group(3))))
                 scores[idx] = (imp, eff)
         if not scores:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t("vote_invalid_ie_ballot", self.lang), ephemeral=True
             )
             return
 
+        fresh_poll = await vote_engine.get_poll(self.poll.poll_id)
+        now_utc = datetime.now(timezone.utc)
+        closes_at = fresh_poll.closes_at if fresh_poll else None
+        if closes_at is not None and closes_at.tzinfo is None:
+            closes_at = closes_at.replace(tzinfo=timezone.utc)
+        if not fresh_poll or fresh_poll.status != "open" or (closes_at is not None and closes_at <= now_utc):
+            await interaction.followup.send(t("vote_poll_closed", self.lang), ephemeral=True)
+            return
+
         role_ids = [r.id for r in getattr(interaction.user, "roles", [])]
-        weight = vote_engine.compute_voter_weight(role_ids, self.poll.role_weights)
+        weight = vote_engine.compute_voter_weight(role_ids, fresh_poll.role_weights)
         await vote_engine.cast_vote(
-            poll_id=self.poll.poll_id,
+            poll_id=fresh_poll.poll_id,
             user_id=str(interaction.user.id),
             weight=weight,
             scores=scores,
         )
-        poll = await vote_engine.get_poll(self.poll.poll_id) or self.poll
+        poll = await vote_engine.get_poll(fresh_poll.poll_id) or fresh_poll
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
         embed = build_poll_embed(poll, ballots, lang=self.lang)
         if interaction.message:
@@ -511,7 +542,7 @@ class _ImpactEffortModal(ui.Modal):
                 await interaction.message.edit(embed=embed)
             except Exception:
                 pass
-        await interaction.response.send_message(
+        await interaction.followup.send(
             t("vote_ballot_recorded", self.lang, summary=f"{len(scores)} option(s) scored", weight=weight),
             ephemeral=True,
         )

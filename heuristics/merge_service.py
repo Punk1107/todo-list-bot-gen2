@@ -197,8 +197,8 @@ async def merge_duplicate_tasks(
         ))
         await exec_fn("DELETE FROM task_assignees WHERE task_id=$1", (src_id,))
         a3 = _parse_affected(await exec_fn(
-            """INSERT INTO task_role_assignments (task_id, role_id, guild_id, assigned_by, assigned_at)
-               SELECT $1, role_id, guild_id, assigned_by, assigned_at FROM task_role_assignments WHERE task_id=$2
+            """INSERT INTO task_role_assignments (task_id, role_id, guild_id, assigned_by, created_at)
+               SELECT $1, role_id, guild_id, assigned_by, created_at FROM task_role_assignments WHERE task_id=$2
                ON CONFLICT (task_id, role_id) DO NOTHING""",
             (tgt_id, src_id),
         ))

@@ -214,35 +214,68 @@ async def triage_set_deadline_preset(
         raise ValueError(f"Unknown deadline preset: {preset}")
 
     iso_utc = target_local.astimezone(timezone.utc).isoformat()
-    await db.aexecute(
+    res = await db.aexecute(
         """UPDATE tasks
            SET deadline=$1, dm_reminded=0, last_reminder=NULL, updated_at=NOW()
-           WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE""",
+           WHERE task_id=$2
+             AND (
+                 owner_id=$3
+                 OR EXISTS (
+                     SELECT 1 FROM task_assignees ta
+                     WHERE ta.task_id = tasks.task_id AND ta.user_id = $3
+                 )
+             )
+             AND is_deleted=FALSE
+           RETURNING task_id""",
         (iso_utc, int(task_id), str(user_id)),
     )
+    if res is False or res == 0 or (isinstance(res, str) and res.strip().endswith(" 0")):
+        return False
     db.invalidate_stats(str(user_id))
     await db.alog_action(str(user_id), "inbox_set_deadline", str(task_id), f"{preset}->{iso_utc[:16]}")
     return iso_utc
 
 
-async def triage_set_priority(task_id: int, user_id: str, priority: int) -> int:
+async def triage_set_priority(task_id: int, user_id: str, priority: int) -> int | bool:
     clean_p = max(0, min(7, int(priority)))
-    await db.aexecute(
+    res = await db.aexecute(
         """UPDATE tasks SET priority=$1, updated_at=NOW()
-           WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE""",
+           WHERE task_id=$2
+             AND (
+                 owner_id=$3
+                 OR EXISTS (
+                     SELECT 1 FROM task_assignees ta
+                     WHERE ta.task_id = tasks.task_id AND ta.user_id = $3
+                 )
+             )
+             AND is_deleted=FALSE
+           RETURNING task_id""",
         (clean_p, int(task_id), str(user_id)),
     )
+    if res is False or res == 0 or (isinstance(res, str) and res.strip().endswith(" 0")):
+        return False
     db.invalidate_stats(str(user_id))
     await db.alog_action(str(user_id), "inbox_set_priority", str(task_id), f"P{clean_p}")
     return clean_p
 
 
-async def triage_set_category(task_id: int, user_id: str, category_id: int) -> int:
-    await db.aexecute(
+async def triage_set_category(task_id: int, user_id: str, category_id: int) -> int | bool:
+    res = await db.aexecute(
         """UPDATE tasks SET category_id=$1, updated_at=NOW()
-           WHERE task_id=$2 AND owner_id=$3 AND is_deleted=FALSE""",
+           WHERE task_id=$2
+             AND (
+                 owner_id=$3
+                 OR EXISTS (
+                     SELECT 1 FROM task_assignees ta
+                     WHERE ta.task_id = tasks.task_id AND ta.user_id = $3
+                 )
+             )
+             AND is_deleted=FALSE
+           RETURNING task_id""",
         (int(category_id), int(task_id), str(user_id)),
     )
+    if res is False or res == 0 or (isinstance(res, str) and res.strip().endswith(" 0")):
+        return False
     db.invalidate_stats(str(user_id))
     await db.alog_action(str(user_id), "inbox_set_category", str(task_id), f"cat={category_id}")
     return int(category_id)

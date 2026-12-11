@@ -1825,7 +1825,7 @@ class TestRound6SystemWideBugfixes:
 
         with (
             patch.object(privacy_service.db, "afetchall", side_effect=[[], [], []]),
-            patch.object(privacy_service.db, "afetchone", side_effect=[{"user_id": "u_del"}]),
+            patch.object(privacy_service.db, "afetchone", side_effect=[{"first_id": None}, {"user_id": "u_del"}]),
             patch.object(privacy_service.db, "aexecute", side_effect=_record_exec),
             patch.object(privacy_service.db, "alog_action", new=AsyncMock()),
         ):
@@ -2991,7 +2991,7 @@ class TestRound9SystemWideBugfixes:
             await snz_view.confirm.callback(inter)
             sql = mock_snz.await_args.args[0]
             assert "is_deleted=FALSE" in sql
-            assert "status IN ('Pending', 'In_Progress')" in sql
+            assert "status IN ('Pending', 'In_Progress', 'In_Review')" in sql
             mock_inv.assert_called_once_with(["tasks"])
 
         # Also check UPDATE 0 returns task_not_found instead of claiming success
@@ -3094,6 +3094,10 @@ class TestRound9SystemWideBugfixes:
         # 2. Blocks when active project_task_dependencies blockers exist
         inter.followup.send.reset_mock()
         with (
+            patch(
+                "assignments.service.is_review_gate_satisfied",
+                new=AsyncMock(return_value=(True, "")),
+            ),
             patch(
                 "routine_workflows.views.db.afetchone",
                 new=AsyncMock(side_effect=[
@@ -4009,6 +4013,8 @@ class TestRound12SystemWideBugfixes:
             pending=[priv_task], in_progress=[], completed=[],
         )
         with (
+            patch("collaboration.views.service.get_project", new=AsyncMock(return_value=fake_board.project)),
+            patch("collaboration.views.service.require_role", new=AsyncMock(return_value=True)),
             patch("collaboration.views.service.get_project_board", new=AsyncMock(return_value=fake_board)),
             patch("collaboration.views.build_board_embed", return_value=discord.Embed(title="Board")),
         ):

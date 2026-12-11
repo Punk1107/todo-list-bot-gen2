@@ -204,28 +204,35 @@ async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[
     if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
         return stats
 
-    # 1. Half-Open Circuit Breaker Auto-Probe
+    # 1. Half-Open Circuit Breaker Auto-Probe (cooldown already enforced by list_half_open_candidates)
+    from native_flow import validator as nf_validator
     candidates = await nf_store.list_half_open_candidates()
     for wf in candidates:
-        res = await nf_engine.execute_workflow(
-            wf,
-            items=[{"_half_open_probe": True}],
-            bot=bot,
-            trigger_type="half_open_probe",
-            dry_run=True,
-            persist_run=False,
-        )
-        if res.status in ("dry_run", "completed"):
+        v_report = nf_validator.validate_workflow(wf)
+        if v_report.valid:
             await nf_store.set_workflow_status(wf.workflow_id, "active")
             stats["circuits_healed"] += 1
-            log.info("Half-Open probe healed circuit breaker for workflow #%d (%s)", wf.workflow_id, wf.name)
+            log.info(
+                "Half-Open cooldown elapsed & DAG validation passed; reset circuit breaker for workflow #%d (%s)",
+                wf.workflow_id,
+                wf.name,
+            )
+        else:
+            log.warning(
+                "Half-Open circuit reset skipped for workflow #%d (%s): invalid DAG (%s)",
+                wf.workflow_id,
+                wf.name,
+                "; ".join(v_report.errors[:2]),
+            )
 
-    # 2. Transient DLQ Auto-Retry (up to 2 automatic retries)
+    # 2. Transient DLQ Auto-Retry (up to 2 automatic retries, then mark exhausted)
     pending_dlq = await nf_store.list_pending_dlq(guild_id=None, limit=15)
     for entry in pending_dlq:
-        if int(entry.get("auto_retry_count") or 0) >= 2:
-            continue
         dlq_id = int(entry["dlq_id"])
+        retry_cnt = int(entry.get("auto_retry_count") or 0)
+        if retry_cnt >= 2:
+            await nf_store.mark_dlq_exhausted(dlq_id)
+            continue
         wf = await nf_store.get_workflow(int(entry["workflow_id"]))
         if not wf or wf.status != "active":
             continue
@@ -240,6 +247,8 @@ async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[
         if res.status == "completed":
             await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
             stats["dlq_auto_replayed"] += 1
+        elif retry_cnt + 1 >= 2:
+            await nf_store.mark_dlq_exhausted(dlq_id)
 
     return stats
 

@@ -455,6 +455,9 @@ async def execute_node(
         if transitions and target_state not in allowed:
             raise ValueError(f"Invalid FSM transition '{cur_state}' -> '{target_state}' (allowed: {allowed}).")
         ctx.static_data[state_key] = target_state
+        if not ctx.dry_run and ctx.workflow.workflow_id > 0:
+            from native_flow import store as nf_store
+            await nf_store.set_static_data(ctx.workflow.workflow_id, state_key, target_state)
         comp = CompensationRecord(
             node_id=node.id,
             action={"type": "restore_static_key", "key": state_key, "prev_value": cur_state},
@@ -526,6 +529,16 @@ async def execute_node(
         sub_wf = await nf_store.get_workflow(target_wf_id)
         if not sub_wf:
             raise ValueError(f"Sub-workflow #{target_wf_id} not found.")
+        if ctx.workflow.guild_id is not None:
+            if sub_wf.guild_id != ctx.workflow.guild_id:
+                raise PermissionError(
+                    f"Sub-workflow #{target_wf_id} belongs to a different server."
+                )
+        else:
+            if sub_wf.guild_id is not None or sub_wf.owner_id != ctx.workflow.owner_id:
+                raise PermissionError(
+                    f"Personal workflow cannot invoke sub-workflow #{target_wf_id}."
+                )
         sub_res = await nf_engine.execute_workflow(
             sub_wf,
             items=items,
@@ -594,16 +607,51 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
         elif op == "update":
             tid = int(rendered.get("task_id") or it.get("task_id") or 0)
             if tid > 0:
+                t_row = await db.afetchone(
+                    "SELECT task_id, owner_id, guild_id, project_id FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+                    (tid,),
+                )
+                if not t_row:
+                    raise ValueError(f"Task #{tid} not found.")
+                if ctx.workflow.guild_id is not None:
+                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
+                        raise PermissionError(f"Task #{tid} belongs to a different server.")
+                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Personal workflow cannot update task #{tid} owned by another user.")
+                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
+
                 if rendered.get("priority") is not None:
-                    await db.aexecute("UPDATE tasks SET priority=$1, updated_at=NOW() WHERE task_id=$2", (int(rendered["priority"]), tid))
+                    new_prio = int(rendered["priority"])
+                    if not (0 <= new_prio <= 7):
+                        raise ValueError(f"Invalid priority {new_prio}: must be between 0 and 7.")
+                    await db.aexecute("UPDATE tasks SET priority=$1, updated_at=NOW() WHERE task_id=$2", (new_prio, tid))
                 if rendered.get("status"):
-                    await db.aexecute("UPDATE tasks SET status=$1, updated_at=NOW() WHERE task_id=$2", (str(rendered["status"]), tid))
+                    new_status = str(rendered["status"]).strip()
+                    allowed_statuses = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
+                    if new_status not in allowed_statuses:
+                        raise ValueError(f"Invalid task status '{new_status}'.")
+                    await db.aexecute("UPDATE tasks SET status=$1, updated_at=NOW() WHERE task_id=$2", (new_status, tid))
                 db.query_cache.invalidate_table("tasks")
             out.append({**it, "task_id": tid, "updated": True})
 
         elif op == "complete":
             tid = int(rendered.get("task_id") or it.get("task_id") or 0)
             if tid > 0:
+                t_row = await db.afetchone(
+                    "SELECT task_id, owner_id, guild_id, project_id FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+                    (tid,),
+                )
+                if not t_row:
+                    raise ValueError(f"Task #{tid} not found.")
+                if ctx.workflow.guild_id is not None:
+                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
+                        raise PermissionError(f"Task #{tid} belongs to a different server.")
+                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Personal workflow cannot complete task #{tid} owned by another user.")
+                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
+
                 await db.aexecute("UPDATE tasks SET status='Completed', completed_at=NOW(), updated_at=NOW() WHERE task_id=$1", (tid,))
                 db.query_cache.invalidate_table("tasks")
             out.append({**it, "task_id": tid, "status": "Completed"})
@@ -652,6 +700,13 @@ async def _exec_action_discord(node: NodeDef, items: list[dict[str, Any]], ctx: 
         if op == "send_embed" and cid.isdigit():
             ch = ctx.bot.get_channel(int(cid))
             if ch and hasattr(ch, "send"):
+                ch_guild = getattr(ch, "guild", None)
+                if ctx.workflow.guild_id is None:
+                    if ch_guild is not None:
+                        raise PermissionError("Personal workflow cannot send embeds to guild channels.")
+                else:
+                    if ch_guild is None or not str(ctx.workflow.guild_id).isdigit() or ch_guild.id != int(ctx.workflow.guild_id):
+                        raise PermissionError("Cross-guild channel send blocked.")
                 emb = discord.Embed(
                     title=str(rendered.get("title") or f"⚡ {ctx.workflow.name}")[:256],
                     description=str(rendered.get("message") or "")[:4096],
@@ -696,7 +751,7 @@ async def _exec_action_engagement(node: NodeDef, items: list[dict[str, Any]], ct
             amt = max(1, min(500, int(rendered.get("amount") or 15)))
             try:
                 from gamification import economy as econ
-                await econ.award_focus_coins(uid, amt, source=f"flow:{ctx.workflow.workflow_id}")
+                await econ.award_focus_coins(uid, amt, reason=f"flow:{ctx.workflow.workflow_id}")
             except Exception as exc:
                 log.debug("action_engagement award_coins skipped: %s", exc)
         out.append({**it, "engagement_op": op})

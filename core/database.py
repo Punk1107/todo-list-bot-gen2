@@ -3775,9 +3775,9 @@ class DatabaseManager:
             f"""SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
                          AND CASE WHEN TRIM(COALESCE(deadline, '')) ~ '{iso_re}'
                                   THEN TRIM(deadline)::TIMESTAMPTZ < NOW()
                                   ELSE FALSE END
@@ -3839,9 +3839,9 @@ class DatabaseManager:
                 SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                    SUM(CASE WHEN status IN ('Pending', 'In_Progress') THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                    SUM(CASE WHEN status IN ('Pending', 'In_Progress')
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
                              AND dl_ts IS NOT NULL AND dl_ts < NOW()
                              THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned,

@@ -240,11 +240,20 @@ async def get_project_kanban_snapshot_data(project_id: int) -> dict[str, Any]:
     from visualization.studio_math import compute_littles_law_wip
 
     proj = await db.fetchone(
-        "SELECT project_id, name, COALESCE(wip_limit, 0) AS wip_limit FROM projects WHERE project_id = $1",
+        "SELECT project_id, guild_id, name FROM projects WHERE project_id = $1",
         (int(project_id),),
     )
     proj_name = str((proj or {}).get("name") or f"Project #{project_id}")
     wip_limit = int((proj or {}).get("wip_limit") or 0)
+    if proj and proj.get("guild_id"):
+        try:
+            from collaboration import service as collab_service
+
+            raw_wip = await collab_service.get_project_wip_limit(int(project_id), str(proj["guild_id"]))
+            if raw_wip is not None:
+                wip_limit = int(raw_wip)
+        except Exception:
+            pass
 
     rows = await db.fetchall(
         """
@@ -338,12 +347,22 @@ async def _compute_6axis_window(
 ) -> dict[str, float]:
     """Compute normalized 0..100 scores across all 6 productivity dimensions for [start, end)."""
     uid = str(user_id)
+    win_start_naive = (
+        window_start.astimezone(timezone.utc).replace(tzinfo=None)
+        if window_start.tzinfo is not None
+        else window_start
+    )
+    win_end_naive = (
+        window_end.astimezone(timezone.utc).replace(tzinfo=None)
+        if window_end.tzinfo is not None
+        else window_end
+    )
     comp_row = await db.fetchone(
         """
         SELECT
             COUNT(*) AS total_done,
             COUNT(DISTINCT completed_at::date) AS active_days,
-            COUNT(*) FILTER (WHERE on_time = TRUE) AS on_time_cnt
+            COUNT(*) FILTER (WHERE deadline IS NOT NULL AND completed_at <= deadline) AS on_time_cnt
           FROM task_completion_events
          WHERE user_id = $1 AND completed_at >= $2 AND completed_at < $3
         """,
@@ -366,9 +385,9 @@ async def _compute_6axis_window(
             (SELECT COUNT(*) FROM tasks
               WHERE owner_id = $1 AND project_id IS NOT NULL
                 AND status = 'Completed'
-                AND completed_at >= $2 AND completed_at < $3) AS shared_done
+                AND completed_at >= $4 AND completed_at < $5) AS shared_done
         """,
-        (uid, window_start, window_end),
+        (uid, window_start, window_end, win_start_naive, win_end_naive),
     )
     est_rows = await db.fetchall(
         """
@@ -381,7 +400,7 @@ async def _compute_6axis_window(
            AND completed_at >= $2 AND completed_at < $3
          LIMIT 200
         """,
-        (uid, window_start, window_end),
+        (uid, win_start_naive, win_end_naive),
     )
 
     total_done = int((comp_row or {}).get("total_done") or 0)

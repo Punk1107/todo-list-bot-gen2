@@ -1119,7 +1119,7 @@ async def add_task_dependency(
                        SELECT EXISTS(
                            SELECT 1 FROM dependency_chain WHERE task_id=$1
                        ) AS cycle""",
-                    task_id, blocked_by_task_id, project_id, guild_id,
+                    task_id, blocked_by_task_id, project_id, project.guild_id,
                 )
                 if cycle and cycle["cycle"]:
                     raise ValueError("This dependency would create a task dependency cycle.")
@@ -1129,7 +1129,7 @@ async def add_task_dependency(
                        VALUES ($1,$2,$3,$4,$5)
                        ON CONFLICT (task_id, blocked_by_task_id) DO NOTHING
                        RETURNING task_id""",
-                    task_id, blocked_by_task_id, project_id, guild_id, actor_id,
+                    task_id, blocked_by_task_id, project_id, project.guild_id, actor_id,
                 )
     else:
         cycle = await db.fetchone(
@@ -1144,7 +1144,7 @@ async def add_task_dependency(
                SELECT EXISTS(
                    SELECT 1 FROM dependency_chain WHERE task_id=$1
                ) AS cycle""",
-            (task_id, blocked_by_task_id, project_id, guild_id),
+            (task_id, blocked_by_task_id, project_id, project.guild_id),
         )
         if cycle and cycle["cycle"]:
             raise ValueError("This dependency would create a task dependency cycle.")
@@ -1155,7 +1155,7 @@ async def add_task_dependency(
                VALUES ($1,$2,$3,$4,$5)
                ON CONFLICT (task_id, blocked_by_task_id) DO NOTHING
                RETURNING task_id""",
-            (task_id, blocked_by_task_id, project_id, guild_id, actor_id),
+            (task_id, blocked_by_task_id, project_id, project.guild_id, actor_id),
         )
     if not inserted:
         raise TaskDependencyExists(
@@ -1163,7 +1163,7 @@ async def add_task_dependency(
         )
     db.query_cache.invalidate_tables(["project_task_dependencies"])
     await log_activity(
-        project_id, guild_id, actor_id, "task_dependency_added",
+        project_id, project.guild_id, actor_id, "task_dependency_added",
         f"#{task_id} waits for #{blocked_by_task_id}",
     )
 
@@ -1192,7 +1192,7 @@ async def remove_task_dependency(
            WHERE task_id=$1 AND blocked_by_task_id=$2
              AND project_id=$3 AND guild_id=$4
            RETURNING task_id""",
-        (task_id, blocked_by_task_id, project_id, guild_id),
+        (task_id, blocked_by_task_id, project_id, project.guild_id),
     )
     if not row:
         raise TaskDependencyNotFound(
@@ -1200,7 +1200,7 @@ async def remove_task_dependency(
         )
     db.query_cache.invalidate_tables(["project_task_dependencies"])
     await log_activity(
-        project_id, guild_id, actor_id, "task_dependency_removed",
+        project_id, project.guild_id, actor_id, "task_dependency_removed",
         f"#{task_id} no longer waits for #{blocked_by_task_id}",
     )
 
@@ -1415,7 +1415,7 @@ async def assign_task(
     if use_assign_tx:
         from utils.helpers import ensure_user
         await ensure_user(assignee_id)
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0 if task.status == "Pending" else 0
+        wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0 if task.status == "Pending" else 0
         async with db.acquire(timeout=10.0) as conn:
             async with conn.transaction():
                 if task.status == "Pending" and wip_limit > 0:
@@ -1449,7 +1449,7 @@ async def assign_task(
                     )
     else:
         if task.status == "Pending":
-            wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+            wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0
             if wip_limit > 0:
                 row = await db.fetchone(
                     "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
@@ -1488,9 +1488,7 @@ async def assign_task(
     # Burnout Shield: Check if assignee's weekly workload capacity exceeds 100%
     try:
         from time_tracking import service as tt_service
-        t_info = await db.fetchone("SELECT estimated_hours FROM tasks WHERE task_id = $1", (task_id,))
-        task_est = float(t_info["estimated_hours"]) if t_info and t_info["estimated_hours"] else 0.0
-        burnout = await tt_service.check_burnout_shield(guild_id, assignee_id, additional_hours=task_est)
+        burnout = await tt_service.check_burnout_shield(guild_id, assignee_id, additional_hours=0.0)
         if burnout:
             task_res.burnout_warning = burnout
     except Exception as exc:
@@ -1560,7 +1558,7 @@ async def update_task_status(
         and not hasattr(db.execute, "assert_called")
     )
     if use_wip_tx:
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+        wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0
         async with db._pool.acquire(timeout=10.0) as conn:
             async with conn.transaction():
                 if wip_limit > 0:
@@ -1585,7 +1583,7 @@ async def update_task_status(
         return await get_project_task(task_id, project_id, guild_id)
 
     if new_status == "In_Progress" and task.status != "In_Progress":
-        wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+        wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0
         if wip_limit and wip_limit > 0 and not is_home_admin:
             row = await db.fetchone(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id=$1 AND guild_id=$2 AND status='In_Progress' AND is_deleted=FALSE",
@@ -1761,7 +1759,7 @@ async def get_project_board(
              )
              for r in (rows or [])]
 
-    wip_limit = (await get_project_wip_limit(project_id, guild_id)) or 0
+    wip_limit = (await get_project_wip_limit(project_id, project.guild_id)) or 0
 
     return BoardData(
         project     = project,

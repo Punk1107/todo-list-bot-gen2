@@ -508,11 +508,24 @@ async def get_dlq_entry(dlq_id: int) -> Optional[dict[str, Any]]:
     return dict(row) if row else None
 
 
-async def list_pending_dlq(guild_id: Optional[str] = None, limit: int = 20) -> list[dict[str, Any]]:
+async def list_pending_dlq(
+    guild_id: Optional[str] = None,
+    limit: int = 20,
+    *,
+    owner_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
     if guild_id:
         rows = await db.afetchall(
             "SELECT * FROM workflow_dlq WHERE guild_id=$1 AND status='pending' ORDER BY created_at DESC LIMIT $2",
             (str(guild_id), int(limit)),
+        )
+    elif owner_id:
+        rows = await db.afetchall(
+            """SELECT d.* FROM workflow_dlq d
+               JOIN native_workflows w ON w.workflow_id = d.workflow_id
+               WHERE d.guild_id IS NULL AND w.owner_id=$1 AND d.status='pending'
+               ORDER BY d.created_at DESC LIMIT $2""",
+            (str(owner_id), int(limit)),
         )
     else:
         rows = await db.afetchall(
@@ -533,6 +546,13 @@ async def mark_dlq_replayed(dlq_id: int, *, auto_retry_inc: bool = False) -> Non
             "UPDATE workflow_dlq SET status='replayed', replayed_at=NOW() WHERE dlq_id=$1",
             (int(dlq_id),),
         )
+
+
+async def mark_dlq_exhausted(dlq_id: int) -> None:
+    await db.aexecute(
+        "UPDATE workflow_dlq SET status='exhausted' WHERE dlq_id=$1",
+        (int(dlq_id),),
+    )
 
 
 async def enqueue_priority_job(

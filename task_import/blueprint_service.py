@@ -256,12 +256,28 @@ def validate_blueprint_bytes(raw_bytes: bytes) -> dict[str, Any]:
 
     if not isinstance(data, dict):
         raise BlueprintError("Blueprint root must be a JSON object.")
-    ver = int(data.get("blueprint_version") or 0)
+    raw_ver = data.get("blueprint_version")
+    try:
+        ver = int(raw_ver if raw_ver is not None else 0)
+    except (ValueError, TypeError) as exc:
+        raise BlueprintError(f"Invalid blueprint_version '{raw_ver}'.") from exc
     if ver != BLUEPRINT_VERSION:
         raise BlueprintError(f"Unsupported blueprint_version '{ver}' (expected {BLUEPRINT_VERSION}).")
     proj = data.get("project")
     if not isinstance(proj, dict) or not str(proj.get("name") or "").strip():
         raise BlueprintError("Blueprint missing valid 'project.name'.")
+    if proj.get("wip_limit") is not None:
+        try:
+            int(proj["wip_limit"])
+        except (ValueError, TypeError) as exc:
+            raise BlueprintError("Blueprint 'project.wip_limit' must be an integer.") from exc
+    for list_key in ("milestones", "custom_fields", "role_permissions", "dod_templates", "automation_rules"):
+        val = data.get(list_key)
+        if val is not None and not isinstance(val, list):
+            raise BlueprintError(f"Blueprint '{list_key}' must be a JSON list.")
+    sla_val = data.get("sla_policy")
+    if sla_val is not None and not isinstance(sla_val, dict):
+        raise BlueprintError("Blueprint 'sla_policy' must be a JSON object.")
     return data
 
 
@@ -305,7 +321,10 @@ async def deploy_project_blueprint(
         "automation_rules": 0,
     }
 
-    wip_limit = int(proj_meta.get("wip_limit") or 0)
+    try:
+        wip_limit = int(proj_meta.get("wip_limit") or 0)
+    except (ValueError, TypeError) as exc:
+        raise BlueprintError("Invalid 'project.wip_limit' value.") from exc
     if wip_limit > 0:
         try:
             await collab_service.set_project_wip_limit(pid, guild_id, wip_limit, owner_id, is_guild_admin=True)
@@ -317,7 +336,11 @@ async def deploy_project_blueprint(
         if not isinstance(m, dict) or not m.get("title"):
             continue
         title = validator.sanitize(str(m["title"]), 150)
-        offset_days = max(1, min(730, int(m.get("relative_offset_days") or 14)))
+        try:
+            raw_offset = int(m.get("relative_offset_days") or 14)
+        except (ValueError, TypeError) as exc:
+            raise BlueprintError("Invalid milestone 'relative_offset_days' value.") from exc
+        offset_days = max(1, min(730, raw_offset))
         if title:
             await db.aexecute(
                 """INSERT INTO project_milestones (project_id, title, target_date, status)

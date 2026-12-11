@@ -304,12 +304,17 @@ class GoalsHabitsCog(commands.Cog, name="Goals & Habits"):
         lang = await get_user_lang(uid)
         gid = str(interaction.guild_id) if interaction.guild_id else None
 
+        is_admin = bool(
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
         objs = await okr_service.get_objectives_dashboard(
             uid,
             objective_id=objective_id,
             guild_id=gid,
             project_id=project_id,
             sync_telemetry=True,
+            is_guild_admin=is_admin,
         )
         if not objs:
             await interaction.followup.send(t("goal_none", lang), ephemeral=True)

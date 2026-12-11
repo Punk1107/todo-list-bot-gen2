@@ -332,30 +332,31 @@ async def create_lobby(
     bm = max(1, min(60, int(break_minutes)))
     clean_topic = (topic or "Co-Working Focus Session").strip()[:100]
 
-    async with db.transaction() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO focus_lobbies (guild_id, channel_id, host_id, topic, work_minutes, break_minutes, phase)
-            VALUES ($1, $2, $3, $4, $5, $6, 'waiting')
-            RETURNING *
-            """,
-            str(guild_id),
-            str(channel_id),
-            str(host_id),
-            clean_topic,
-            wm,
-            bm,
-        )
-        lid = int(row["lobby_id"])
-        await conn.execute(
-            """
-            INSERT INTO focus_lobby_members (lobby_id, user_id)
-            VALUES ($1, $2)
-            ON CONFLICT (lobby_id, user_id) DO NOTHING
-            """,
-            lid,
-            str(host_id),
-        )
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO focus_lobbies (guild_id, channel_id, host_id, topic, work_minutes, break_minutes, phase)
+                VALUES ($1, $2, $3, $4, $5, $6, 'waiting')
+                RETURNING *
+                """,
+                str(guild_id),
+                str(channel_id),
+                str(host_id),
+                clean_topic,
+                wm,
+                bm,
+            )
+            lid = int(row["lobby_id"])
+            await conn.execute(
+                """
+                INSERT INTO focus_lobby_members (lobby_id, user_id)
+                VALUES ($1, $2)
+                ON CONFLICT (lobby_id, user_id) DO NOTHING
+                """,
+                lid,
+                str(host_id),
+            )
     db.query_cache.invalidate_tables(["focus_lobbies", "focus_lobby_members"])
     return await _hydrate_lobby(dict(row))
 
