@@ -831,7 +831,7 @@ class MyWorkspaceHubView(ui.View):
         await interaction.response.defer(ephemeral=True)
         items = await inbox_service.fetch_triage_inbox(self.snap.user_id)
         view = InboxTriageView(
-            self.snap.user_id, items, guild_id=self.current_guild_id, lang=self.lang, tz_name=self.snap.tz_name
+            self.snap.user_id, items, guild_id=None, lang=self.lang, tz_name=self.snap.tz_name
         )
         embed = build_inbox_embed(items, 0, lang=self.lang, tz_name=self.snap.tz_name)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)

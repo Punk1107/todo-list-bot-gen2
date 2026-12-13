@@ -328,7 +328,7 @@ async def list_user_habits(
                 target_weekdays=tw,
                 weekly_quota=wq,
                 rest_weekdays=rw,
-                grace_tokens_per_month=int(r.get("grace_tokens_per_month") or 2),
+                grace_tokens_per_month=int(r["grace_tokens_per_month"]) if r.get("grace_tokens_per_month") is not None else 2,
                 stack_next_habit_id=int(r["stack_next_habit_id"]) if r.get("stack_next_habit_id") is not None else None,
                 is_active=True,
                 current_streak=cur_s,

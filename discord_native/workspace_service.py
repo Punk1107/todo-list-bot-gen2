@@ -129,7 +129,7 @@ async def _fetch_cross_guild_tasks(uid: str, limit: int = 30) -> tuple[list[Work
            FROM tasks t
            LEFT JOIN projects p ON p.project_id = t.project_id
            WHERE t.is_deleted = FALSE
-             AND t.status IN ('Pending', 'In_Progress')
+             AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
              AND (
                    t.owner_id = $1
                    OR EXISTS (
@@ -324,7 +324,7 @@ async def _count_inbox_gaps(uid: str) -> int:
         row = await db.afetchone(
             """SELECT COUNT(*) AS c FROM tasks
                WHERE owner_id=$1 AND is_deleted=FALSE
-                 AND status IN ('Pending', 'In_Progress')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review')
                  AND (
                        NULLIF(TRIM(COALESCE(deadline, '')), '') IS NULL
                        OR COALESCE(priority, 0) = 0

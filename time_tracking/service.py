@@ -499,6 +499,7 @@ async def get_user_capacity(user_id: str) -> float:
 async def calculate_member_workload_capacity(
     guild_id: str,
     user_id: str,
+    viewer_id: Optional[str] = None,
 ) -> CapacityMetric:
     """
     Calculate member's allocated estimated workload percentage for active tasks.
@@ -508,8 +509,14 @@ async def calculate_member_workload_capacity(
     # Sum estimated_hours for active (Pending / In_Progress) tasks assigned to user
     # Uses EXISTS subqueries instead of LEFT JOIN to avoid multiplying SUM(estimated_hours)
     # when a task has multiple assignees.
+    privacy_clause = ""
+    params: tuple = (user_id, guild_id)
+    if viewer_id is not None:
+        privacy_clause = " AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $3)"
+        params = (user_id, guild_id, str(viewer_id))
+
     row = await db.fetchone(
-        """
+        f"""
         SELECT
             COUNT(*) AS task_count,
             COALESCE(SUM(t.estimated_hours), 0.0) AS total_est
@@ -522,9 +529,9 @@ async def calculate_member_workload_capacity(
           )
           AND t.status IN ('Pending', 'In_Progress', 'In_Review')
           AND t.is_deleted = FALSE
-          AND (p.guild_id = $2 OR (t.project_id IS NULL AND t.guild_id = $2))
+          AND (p.guild_id = $2 OR (t.project_id IS NULL AND t.guild_id = $2)){privacy_clause}
         """,
-        (user_id, guild_id),
+        params,
     )
 
     assigned_hours = float(row["total_est"]) if row else 0.0
@@ -541,6 +548,7 @@ async def calculate_member_workload_capacity(
 async def calculate_members_workload_capacity(
     guild_id: str,
     user_ids: List[str],
+    viewer_id: Optional[str] = None,
 ) -> List[CapacityMetric]:
     """Batch-calculate weekly workload capacity for multiple members in 2 SQL queries."""
     clean_uids = [str(u) for u in user_ids if u]
@@ -548,9 +556,18 @@ async def calculate_members_workload_capacity(
         return []
 
     if getattr(db, "_pool", None) is None or hasattr(db.fetchall, "assert_called"):
-        return [await calculate_member_workload_capacity(guild_id, u) for u in clean_uids]
+        return [
+            await calculate_member_workload_capacity(guild_id, u, viewer_id=viewer_id)
+            for u in clean_uids
+        ]
 
     import asyncio
+
+    privacy_clause = ""
+    work_params: tuple = (clean_uids, str(guild_id))
+    if viewer_id is not None:
+        privacy_clause = "\n                AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $3)"
+        work_params = (clean_uids, str(guild_id), str(viewer_id))
 
     cap_rows, work_rows = await asyncio.gather(
         db.fetchall(
@@ -560,7 +577,7 @@ async def calculate_members_workload_capacity(
             (clean_uids,),
         ),
         db.fetchall(
-            """WITH targets AS (SELECT UNNEST($1::text[]) AS uid)
+            f"""WITH targets AS (SELECT UNNEST($1::text[]) AS uid)
                SELECT
                    tg.uid AS user_id,
                    COUNT(t.task_id) AS task_count,
@@ -577,9 +594,9 @@ async def calculate_members_workload_capacity(
                 AND (
                       (t.project_id IS NULL AND t.guild_id = $2)
                       OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.guild_id = $2)
-                    )
+                    ){privacy_clause}
                GROUP BY tg.uid""",
-            (clean_uids, str(guild_id)),
+            work_params,
         ),
     )
 

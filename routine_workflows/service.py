@@ -377,7 +377,8 @@ async def _verify_task_checklist_access(
             project = await collab_service.get_project(int(proj_id), str(guild_id))
         except collab_service.ProjectNotFound:
             raise PermissionError("You do not have permission to access this task.")
-        if is_guild_admin or project.owner_id == uid:
+        is_home_admin = bool(is_guild_admin and str(project.guild_id) == str(guild_id))
+        if is_home_admin or project.owner_id == uid:
             return
         role = await collab_service.get_member_role(int(proj_id), uid)
         if is_private:

@@ -40,23 +40,36 @@ async def soft_delete_task(
     if t_proj_id and t_guild_id:
         if guild_id is not None and str(t_guild_id) != str(guild_id):
             return False
-        if not (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) and task_owner != user_id:
+        same_guild_admin = bool(
+            is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))
+        )
+        if not same_guild_admin and task_owner != user_id:
             from collaboration import service as collab_service
-            # Check project role permission
-            can_delete = await collab_service.check_project_permission(
-                int(t_proj_id),
-                user_id,
-                "can_delete_tasks",
-                is_guild_admin=False,
-                caller_guild_id=str(guild_id) if guild_id is not None else None,
-            )
-            if not can_delete:
+            if bool(row.get("is_private")):
                 try:
                     proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
                 except collab_service.ProjectNotFound:
                     return False
                 if proj.owner_id != user_id:
-                    return False
+                    role = await collab_service.get_member_role(int(t_proj_id), user_id)
+                    if role != "lead":
+                        return False
+            else:
+                # Check project role permission
+                can_delete = await collab_service.check_project_permission(
+                    int(t_proj_id),
+                    user_id,
+                    "can_delete_tasks",
+                    is_guild_admin=False,
+                    caller_guild_id=str(guild_id) if guild_id is not None else None,
+                )
+                if not can_delete:
+                    try:
+                        proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                    except collab_service.ProjectNotFound:
+                        return False
+                    if proj.owner_id != user_id:
+                        return False
     else:
         # Personal task — only the owner (or guild admin of the same guild when task is guild-scoped and not private) can delete
         same_guild_admin = bool(
@@ -101,8 +114,9 @@ async def soft_delete_task(
     if t_proj_id and t_guild_id:
         try:
             from collaboration import service as collab_service
+            detail = f"#{task_id} (private)" if bool(row.get("is_private")) else str(row["task"])
             await collab_service.log_activity(
-                int(t_proj_id), str(t_guild_id), user_id, "task_deleted", str(row["task"])
+                int(t_proj_id), str(t_guild_id), user_id, "task_deleted", detail
             )
             db.query_cache.invalidate_tables(["tasks", "project_activity_log"])
         except Exception as exc:
@@ -216,8 +230,9 @@ async def restore_task(
     if t_proj_id and t_guild_id:
         try:
             from collaboration import service as collab_service
+            detail = f"#{task_id} (private)" if bool(row.get("is_private")) else str(row["task"])
             await collab_service.log_activity(
-                int(t_proj_id), str(t_guild_id), user_id, "task_restored", str(row["task"])
+                int(t_proj_id), str(t_guild_id), user_id, "task_restored", detail
             )
             db.query_cache.invalidate_tables(["tasks", "project_activity_log"])
         except Exception as exc:

@@ -273,26 +273,60 @@ async def strike_active_boss(
     pal_lvl = int((pal_row or {}).get("guild_paladin") or 0)
     dmg, is_crit = compute_boss_attack_damage(priority, task_tags, boss.weakness_tags, paladin_level=pal_lvl)
 
-    updated = await db.fetchone(
-        """
-        UPDATE guild_boss_raids
-           SET current_hp = GREATEST(0, current_hp - $2),
-               status = CASE WHEN current_hp - $2 <= 0 THEN 'defeated' ELSE status END
-         WHERE boss_id = $1 AND status = 'active'
-         RETURNING current_hp, status
-        """,
-        (boss.boss_id, dmg),
-    )
-    if not updated:
-        return None
+    clean_reason = (reason or "Strike")[:120]
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO users (user_id) VALUES ($1) ON CONFLICT DO NOTHING",
+                    uid,
+                )
+                updated_row = await conn.fetchrow(
+                    """
+                    UPDATE guild_boss_raids
+                       SET current_hp = GREATEST(0, current_hp - $2),
+                           status = CASE WHEN current_hp - $2 <= 0 THEN 'defeated' ELSE status END
+                     WHERE boss_id = $1 AND status = 'active' AND ends_at > NOW()
+                     RETURNING current_hp, status
+                    """,
+                    boss.boss_id,
+                    dmg,
+                )
+                if not updated_row:
+                    return None
+                updated = dict(updated_row)
+                await conn.execute(
+                    """
+                    INSERT INTO guild_boss_damage_log (boss_id, user_id, damage, is_crit, reason)
+                    VALUES ($1, $2, $3, $4, $5)
+                    """,
+                    boss.boss_id,
+                    uid,
+                    dmg,
+                    is_crit,
+                    clean_reason,
+                )
+    else:
+        updated = await db.fetchone(
+            """
+            UPDATE guild_boss_raids
+               SET current_hp = GREATEST(0, current_hp - $2),
+                   status = CASE WHEN current_hp - $2 <= 0 THEN 'defeated' ELSE status END
+             WHERE boss_id = $1 AND status = 'active' AND ends_at > NOW()
+             RETURNING current_hp, status
+            """,
+            (boss.boss_id, dmg),
+        )
+        if not updated:
+            return None
 
-    await db.aexecute(
-        """
-        INSERT INTO guild_boss_damage_log (boss_id, user_id, damage, is_crit, reason)
-        VALUES ($1, $2, $3, $4, $5)
-        """,
-        (boss.boss_id, uid, dmg, is_crit, (reason or "Strike")[:120]),
-    )
+        await db.aexecute(
+            """
+            INSERT INTO guild_boss_damage_log (boss_id, user_id, damage, is_crit, reason)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            (boss.boss_id, uid, dmg, is_crit, clean_reason),
+        )
     db.query_cache.invalidate_tables(["guild_boss_raids", "guild_boss_damage_log"])
 
     new_hp = int(updated["current_hp"])

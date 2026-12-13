@@ -331,7 +331,7 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
                     project_id,
                     uid,
                     guild_id=guild_id,
-                    is_guild_admin=_is_guild_admin(interaction),
+                    is_guild_admin=False,
                 )
                 scope_label = f"{proj['name']} (#{project_id})"
             except PermissionError:

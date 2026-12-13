@@ -305,7 +305,7 @@ async def compute_team_fairness(project_id: int, *, viewer_id: Optional[str] = N
                        SELECT SUM(COALESCE(t.estimated_hours, 2.0))
                        FROM tasks t
                        WHERE t.project_id = pm.project_id AND t.is_deleted = FALSE
-                         AND t.status IN ('Pending', 'In_Progress')
+                         AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                          {priv_clause}
                          AND (
                              t.owner_id = pm.user_id
@@ -575,7 +575,7 @@ async def compute_risk_and_survival_audit(
             end_dt = _parse_dt(r.get("completed_at")) or now
             hrs = max(0.5, (end_dt - c_dt).total_seconds() / 3600.0)
             observations.append((hrs, True))
-        elif st in ("Pending", "In_Progress", "Blocked"):
+        elif st in ("Pending", "In_Progress", "In_Review", "Blocked"):
             age_h = max(0.5, (now - c_dt).total_seconds() / 3600.0)
             observations.append((age_h, False))
             open_tasks.append({"task_id": int(r["task_id"]), "task": str(r.get("task") or ""), "age_hours": age_h})

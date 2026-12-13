@@ -445,11 +445,19 @@ class AmbientSoundscapeSource(discord.AudioSource):
         return False
 
     def stop(self) -> None:
-        self._stop_event.set()
-        with self._lock:
-            self._ring.clear()
+        stop_event = getattr(self, "_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+        lock = getattr(self, "_lock", None)
+        ring = getattr(self, "_ring", None)
+        if lock is not None and ring is not None:
+            with lock:
+                ring.clear()
+        elif ring is not None:
+            ring.clear()
 
     def cleanup(self) -> None:
         self.stop()
-        if self._producer.is_alive() and threading.current_thread() is not self._producer:
-            self._producer.join(timeout=0.5)
+        producer = getattr(self, "_producer", None)
+        if producer is not None and producer.is_alive() and threading.current_thread() is not producer:
+            producer.join(timeout=0.5)

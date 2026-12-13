@@ -96,7 +96,7 @@ async def run_zombie_hazard_scan(
            FROM tasks
            WHERE is_deleted = FALSE
              AND COALESCE(is_private, FALSE) = FALSE
-             AND status IN ('Pending', 'In_Progress', 'Blocked', 'Completed')
+             AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked', 'Completed')
            ORDER BY updated_at DESC
            LIMIT 400""",
         (),
@@ -116,7 +116,7 @@ async def run_zombie_hazard_scan(
             e_dt = r["completed_at"]
             e_dt = e_dt if e_dt.tzinfo else e_dt.replace(tzinfo=timezone.utc)
             obs.append((max(0.5, (e_dt - c_dt).total_seconds() / 3600.0), True))
-        elif st in ("Pending", "In_Progress", "Blocked"):
+        elif st in ("Pending", "In_Progress", "In_Review", "Blocked"):
             age_h = max(0.5, (now - c_dt).total_seconds() / 3600.0)
             obs.append((age_h, False))
             open_list.append({**dict(r), "age_hours": age_h})
@@ -157,6 +157,7 @@ async def run_zombie_hazard_scan(
                         "age_hours": round(item["age_hours"], 1),
                     },
                     guild_id=gid,
+                    owner_id=str(item.get("owner_id") or "") or None,
                     dedup_key=f"zombie:{tid}:{now.strftime('%Y-%m-%d')}",
                 )
             except Exception as exc:

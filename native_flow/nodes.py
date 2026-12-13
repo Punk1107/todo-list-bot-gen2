@@ -210,10 +210,12 @@ async def execute_node(
     if kind == "debounce":
         window_sec = float(cfg.get("window_sec") or 20.0)
         key_tpl = str(cfg.get("key") or f"wf:{ctx.workflow.workflow_id}:{node.id}")
+        tenant = ctx.workflow.guild_id or f"user:{ctx.workflow.owner_id}"
         passed: list[dict[str, Any]] = []
         for it in items:
             k = str(render_sandbox_value(key_tpl, item=it, nodes=ctx.node_outputs, trigger=ctx.trigger_payload, variables=ctx.variables, static_data=ctx.static_data))
-            ok, suppressed = debounce_coalescer.check(k, window_sec=window_sec)
+            scoped_k = f"{tenant}:{ctx.workflow.workflow_id}:{k}"
+            ok, suppressed = debounce_coalescer.check(scoped_k, window_sec=window_sec)
             if ok:
                 passed.append({**it, "_coalesced_prev": suppressed})
         return NodeOutput(ports={"main": passed} if passed else {})
@@ -222,10 +224,12 @@ async def execute_node(
         capacity = float(cfg.get("capacity") or 10.0)
         refill = float(cfg.get("refill_per_sec") or 1.0)
         key_tpl = str(cfg.get("key") or f"wf:{ctx.workflow.workflow_id}:{ctx.workflow.guild_id or 'dm'}")
+        tenant = ctx.workflow.guild_id or f"user:{ctx.workflow.owner_id}"
         passed = []
         for it in items:
             k = str(render_sandbox_value(key_tpl, item=it, nodes=ctx.node_outputs, trigger=ctx.trigger_payload, variables=ctx.variables, static_data=ctx.static_data))
-            if token_bucket.allow(k, capacity=capacity, refill_per_sec=refill):
+            scoped_k = f"{tenant}:{ctx.workflow.workflow_id}:{k}"
+            if token_bucket.allow(scoped_k, capacity=capacity, refill_per_sec=refill):
                 passed.append(it)
         return NodeOutput(ports={"main": passed} if passed else {})
 
@@ -525,6 +529,7 @@ async def execute_node(
                 guild_id=ctx.workflow.guild_id,
                 topic=topic,
                 payload=payload if isinstance(payload, dict) else {"value": payload},
+                owner_id=ctx.workflow.owner_id,
                 source_workflow_id=ctx.workflow.workflow_id,
                 correlation_id=ctx.correlation_id,
                 hop_count=ctx.hop_count + 1,
@@ -584,11 +589,26 @@ async def execute_node(
     raise ValueError(f"Unsupported node kind '{kind}'.")
 
 
+def _is_workflow_owner_guild_admin(ctx: ExecutionContext) -> bool:
+    if not ctx.workflow.guild_id or not str(ctx.workflow.guild_id).isdigit() or ctx.bot is None:
+        return False
+    guild = ctx.bot.get_guild(int(ctx.workflow.guild_id))
+    if guild is None:
+        return False
+    owner_uid = str(ctx.workflow.owner_id or "")
+    if not owner_uid.isdigit():
+        return False
+    member = guild.get_member(int(owner_uid))
+    perms = getattr(member, "guild_permissions", None) if member is not None else None
+    return bool(perms and (perms.administrator or perms.manage_guild))
+
+
 async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: ExecutionContext) -> NodeOutput:
     cfg = node.config or {}
     op = str(cfg.get("op") or "create").strip().lower()
     out: list[dict[str, Any]] = []
     created_ids: list[int] = []
+    is_owner_admin = _is_workflow_owner_guild_admin(ctx)
 
     for it in items:
         rendered = render_sandbox_value(
@@ -604,16 +624,29 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
 
         if op == "create":
             if proj_id is not None:
-                proj = await db.afetchone(
-                    "SELECT guild_id FROM projects WHERE project_id=$1",
-                    (proj_id,),
-                )
-                if not proj or ctx.workflow.guild_id is None or str(proj.get("guild_id") or "") != str(ctx.workflow.guild_id):
+                if ctx.workflow.guild_id is None:
                     raise PermissionError(f"Project #{proj_id} does not belong to this workflow's server.")
+                from portal import service as portal_service
+                try:
+                    await portal_service.verify_project_access(
+                        proj_id,
+                        str(ctx.workflow.owner_id),
+                        guild_id=str(ctx.workflow.guild_id),
+                        is_guild_admin=is_owner_admin,
+                    )
+                except ValueError as exc:
+                    raise PermissionError(f"Project #{proj_id} does not belong to this workflow's server.") from exc
             title = str(rendered.get("title") or it.get("title") or f"Workflow Task ({ctx.workflow.name})")[:200]
             prio = max(0, min(7, int(rendered.get("priority") or it.get("priority") or 3)))
             tags = str(rendered.get("tags") or it.get("tags") or "") or None
-            owner = str(rendered.get("owner_id") or ctx.workflow.owner_id)
+            req_owner = rendered.get("owner_id")
+            if req_owner is not None and str(req_owner) != str(ctx.workflow.owner_id):
+                if ctx.workflow.guild_id is not None and is_owner_admin:
+                    owner = str(req_owner)
+                else:
+                    owner = str(ctx.workflow.owner_id)
+            else:
+                owner = str(ctx.workflow.owner_id)
             row = await db.afetchone(
                 """INSERT INTO tasks (task, priority, status, tags, owner_id, project_id, guild_id)
                    VALUES ($1, $2, 'Pending', $3, $4, $5, $6) RETURNING task_id""",
@@ -629,7 +662,7 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
             tid = int(rendered.get("task_id") or it.get("task_id") or 0)
             if tid > 0:
                 t_row = await db.afetchone(
-                    "SELECT task_id, owner_id, guild_id, project_id FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+                    "SELECT task_id, owner_id, guild_id, project_id, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
                     (tid,),
                 )
                 if not t_row:
@@ -639,7 +672,24 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                         raise PermissionError(f"Task #{tid} belongs to a different server.")
                 elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
                     raise PermissionError(f"Personal workflow cannot update task #{tid} owned by another user.")
+                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Cannot update private task #{tid} owned by another user.")
                 t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                if ctx.workflow.guild_id is not None and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    if t_pid is None:
+                        if not is_owner_admin:
+                            raise PermissionError(f"Only the task owner or a guild admin can update task #{tid}.")
+                    elif not is_owner_admin:
+                        from portal import service as portal_service
+                        try:
+                            await portal_service.verify_project_access(
+                                t_pid,
+                                str(ctx.workflow.owner_id),
+                                guild_id=str(ctx.workflow.guild_id),
+                                is_guild_admin=False,
+                            )
+                        except ValueError as exc:
+                            raise PermissionError(f"Task #{tid} belongs to an inaccessible project.") from exc
                 check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
 
                 if rendered.get("priority") is not None:
@@ -666,7 +716,7 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
             tid = int(rendered.get("task_id") or it.get("task_id") or 0)
             if tid > 0:
                 t_row = await db.afetchone(
-                    "SELECT task_id, owner_id, guild_id, project_id FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+                    "SELECT task_id, owner_id, guild_id, project_id, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
                     (tid,),
                 )
                 if not t_row:
@@ -676,7 +726,24 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                         raise PermissionError(f"Task #{tid} belongs to a different server.")
                 elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
                     raise PermissionError(f"Personal workflow cannot complete task #{tid} owned by another user.")
+                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Cannot complete private task #{tid} owned by another user.")
                 t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                if ctx.workflow.guild_id is not None and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    if t_pid is None:
+                        if not is_owner_admin:
+                            raise PermissionError(f"Only the task owner or a guild admin can complete task #{tid}.")
+                    elif not is_owner_admin:
+                        from portal import service as portal_service
+                        try:
+                            await portal_service.verify_project_access(
+                                t_pid,
+                                str(ctx.workflow.owner_id),
+                                guild_id=str(ctx.workflow.guild_id),
+                                is_guild_admin=False,
+                            )
+                        except ValueError as exc:
+                            raise PermissionError(f"Task #{tid} belongs to an inaccessible project.") from exc
                 check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
 
                 await db.aexecute("UPDATE tasks SET status='Completed', completed_at=NOW(), updated_at=NOW() WHERE task_id=$1", (tid,))
@@ -783,7 +850,24 @@ async def _exec_action_engagement(node: NodeDef, items: list[dict[str, Any]], ct
     for it in items:
         rendered = render_sandbox_value(cfg, item=it, nodes=ctx.node_outputs, trigger=ctx.trigger_payload, variables=ctx.variables, static_data=ctx.static_data)
         if not ctx.dry_run and op == "award_coins":
+            if not ctx.workflow.guild_id or not str(ctx.workflow.guild_id).isdigit():
+                raise PermissionError("Economy rewards require a guild workflow.")
+            if not ctx.workflow.manifest.allow_economy_rewards:
+                raise PermissionError("Workflow capability manifest forbids economy rewards.")
+            if ctx.bot is None:
+                raise PermissionError("Cannot verify guild administrator permissions for economy rewards.")
+            guild = ctx.bot.get_guild(int(ctx.workflow.guild_id))
+            if guild is None:
+                raise PermissionError("Workflow guild is unavailable for economy reward verification.")
+            owner_uid = str(ctx.workflow.owner_id or "")
+            owner_member = guild.get_member(int(owner_uid)) if owner_uid.isdigit() else None
+            owner_perms = getattr(owner_member, "guild_permissions", None) if owner_member is not None else None
+            if not (owner_perms and owner_perms.administrator):
+                raise PermissionError("Workflow owner must be a server administrator to award Focus Coins.")
             uid = str(rendered.get("user_id") or it.get("user_id") or ctx.workflow.owner_id)
+            target_member = guild.get_member(int(uid)) if uid.isdigit() else None
+            if target_member is None:
+                raise PermissionError("Target user is not a member of this server.")
             amt = max(1, min(500, int(rendered.get("amount") or 15)))
             try:
                 from gamification import economy as econ

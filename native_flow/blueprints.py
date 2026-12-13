@@ -345,6 +345,7 @@ def export_workflow_json(wf: WorkflowDef) -> str:
             "allow_dm": wf.manifest.allow_dm,
             "allow_role_mutations": wf.manifest.allow_role_mutations,
             "allow_sub_workflows": wf.manifest.allow_sub_workflows,
+            "allow_economy_rewards": wf.manifest.allow_economy_rewards,
             "allowed_tables": wf.manifest.allowed_tables,
         },
     }
@@ -391,6 +392,7 @@ def parse_imported_flow_json(
     if not allow_role_mutations:
         manifest.allow_role_mutations = False
         manifest.allowed_roles = []
+        manifest.allow_economy_rewards = False
     wf = WorkflowDef(
         workflow_id=0,
         guild_id=guild_id,

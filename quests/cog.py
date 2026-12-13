@@ -4,13 +4,15 @@ quests/cog.py — Discord Slash Command Cog for Server Co-op Quests and Guild Ra
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Optional
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from core.database import db
+from core.security import rate_limit_check
 from locales.i18n import t
 from quests import boss_renderer, boss_service, service
 from quests.views import build_quest_embed
@@ -201,6 +203,7 @@ class QuestsCog(commands.Cog, name="Quests"):
             app_commands.Choice(name="🦑 Deadline Leviathan", value="leviathan"),
         ],
     )
+    @rate_limit_check("command")
     async def quest_boss(
         self,
         interaction: discord.Interaction,
@@ -251,6 +254,37 @@ class QuestsCog(commands.Cog, name="Quests"):
             return
 
         if action == "attack":
+            active_boss = await boss_service.get_active_boss(gid)
+            if not active_boss:
+                await interaction.followup.send(t("boss_no_active", lang), ephemeral=True)
+                return
+            last_hit = await db.fetchone(
+                """
+                SELECT created_at
+                  FROM guild_boss_damage_log
+                 WHERE boss_id = $1 AND user_id = $2 AND reason LIKE 'Direct Raid Strike%'
+                 ORDER BY created_at DESC
+                 LIMIT 1
+                """,
+                (active_boss.boss_id, uid),
+            )
+            if last_hit and last_hit.get("created_at") is not None:
+                last_dt = last_hit["created_at"]
+                if isinstance(last_dt, str):
+                    last_dt = datetime.fromisoformat(last_dt.replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                elapsed = datetime.now(timezone.utc) - last_dt
+                cooldown = timedelta(minutes=60)
+                if elapsed < cooldown:
+                    rem_mins = max(1, int((cooldown - elapsed).total_seconds() // 60) + 1)
+                    await interaction.followup.send(
+                        f"⏳ คุณเพิ่งโจมตีบอสโดยตรงไปเมื่อสักครู่ กรุณารออีกประมาณ **{rem_mins} นาที** "
+                        f"/ Direct Raid Strike is on cooldown. Please wait about **{rem_mins} min**.",
+                        ephemeral=True,
+                    )
+                    return
+
             hit = await boss_service.strike_active_boss(
                 gid,
                 uid,

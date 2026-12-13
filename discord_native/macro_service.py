@@ -415,6 +415,14 @@ async def execute_macro(
 
             cat_id = step.get("category_id")
             cat_id = int(cat_id) if cat_id is not None else None
+            if cat_id is not None:
+                cat_row = await db.afetchone(
+                    "SELECT category_id FROM categories WHERE category_id=$1 AND owner_id=$2",
+                    (cat_id, str(actor_id)),
+                )
+                if not cat_row:
+                    result.warnings.append(f"Category #{cat_id} not owned by actor; cleared category.")
+                    cat_id = None
 
             # Verify project access if targeting a shared project
             if proj_id is not None:

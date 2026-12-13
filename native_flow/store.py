@@ -169,18 +169,22 @@ async def list_workflows(
     *,
     status: Optional[str] = None,
     limit: int = 30,
+    all_guilds: bool = False,
 ) -> list[WorkflowDef]:
     conds: list[str] = []
     params: list[Any] = []
     idx = 1
-    if guild_id:
-        conds.append(f"guild_id = ${idx}")
-        params.append(str(guild_id))
-        idx += 1
-    elif owner_id:
-        conds.append(f"owner_id = ${idx}")
-        params.append(str(owner_id))
-        idx += 1
+    if not all_guilds:
+        if guild_id:
+            conds.append(f"guild_id = ${idx}")
+            params.append(str(guild_id))
+            idx += 1
+        else:
+            conds.append("guild_id IS NULL")
+            if owner_id:
+                conds.append(f"owner_id = ${idx}")
+                params.append(str(owner_id))
+                idx += 1
     if status:
         conds.append(f"status = ${idx}")
         params.append(status)

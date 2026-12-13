@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import re
 from typing import Optional
 
 from automation.cron_parser import CronSyntaxError, parse_cron
@@ -26,7 +27,12 @@ from native_flow.models import (
     NodeDef,
     WorkflowDef,
 )
-from native_flow.sandbox import SandboxSecurityError, extract_expressions, validate_expression_ast
+from native_flow.sandbox import (
+    SandboxSecurityError,
+    extract_expressions,
+    validate_expression_ast,
+    validate_safe_regex,
+)
 
 
 @dataclass
@@ -180,9 +186,29 @@ def validate_workflow(wf: WorkflowDef) -> ValidationReport:
                 except CronSyntaxError as exc:
                     errors.append(f"Node '{n.id}' invalid cron '{cron_expr}': {exc}")
 
+        # Trigger & utility regex safety check (ReDoS guard)
+        cfg = n.config or {}
+        if n.kind in TRIGGER_KINDS:
+            req_regex = str(cfg.get("regex") or "").strip()
+            if req_regex and not req_regex.startswith("{{"):
+                try:
+                    pat, _ = validate_safe_regex(req_regex, "")
+                    re.compile(pat)
+                except (SandboxSecurityError, re.error) as exc:
+                    errors.append(f"Node '{n.id}' invalid trigger regex: {exc}")
+        elif n.kind == "utility":
+            u_op = str(cfg.get("op") or "").strip().lower()
+            if u_op in ("regex_extract", "regex_replace"):
+                u_pat = str(cfg.get("pattern") or "").strip()
+                if u_pat and not u_pat.startswith("{{"):
+                    try:
+                        pat, _ = validate_safe_regex(u_pat, "")
+                        re.compile(pat)
+                    except (SandboxSecurityError, re.error) as exc:
+                        errors.append(f"Node '{n.id}' invalid utility regex: {exc}")
+
         # Compile-time Capability Manifest check (Feature 97)
         try:
-            cfg = n.config or {}
             if n.kind == "action_discord":
                 op = str(cfg.get("op") or "send_embed").lower()
                 cid = str(cfg.get("channel_id") or "")

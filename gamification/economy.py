@@ -347,6 +347,14 @@ async def purchase_shop_item(
     if getattr(db, "_pool", None) is not None:
         async with db.acquire() as conn:
             async with conn.transaction():
+                if kind == "streak_freeze":
+                    tok_row = await conn.fetchrow(
+                        "SELECT COALESCE(streak_freeze_tokens, 0) AS tok FROM users WHERE user_id = $1 FOR UPDATE",
+                        uid,
+                    )
+                    if tok_row and int(tok_row["tok"]) >= 3:
+                        raise ValueError("You already have the maximum 3 Streak Freeze Tokens.")
+
                 if int(item_id) > 0 and item.get("stock") is not None:
                     reserved = await conn.fetchrow(
                         """
@@ -412,6 +420,14 @@ async def purchase_shop_item(
                 remaining_coins = int(debited["focus_coins"])
     else:
         # Fallback path for unit tests mocking db.fetchone / db.aexecute without a live pool
+        if kind == "streak_freeze":
+            tok_row = await db.fetchone(
+                "SELECT COALESCE(streak_freeze_tokens, 0) AS tok FROM users WHERE user_id = $1",
+                (uid,),
+            )
+            if tok_row and int(tok_row.get("tok") or 0) >= 3:
+                raise ValueError("You already have the maximum 3 Streak Freeze Tokens.")
+
         debited = await db.fetchone(
             """
             UPDATE users
@@ -519,6 +535,7 @@ async def get_user_bounty_board(user_id: str, *, today: Optional[date] = None) -
           FROM tasks
          WHERE owner_id = $1
            AND status = 'Completed'
+           AND is_deleted = FALSE
            AND completed_at >= $2
            AND created_at <= completed_at - INTERVAL '7 days'
         """,
@@ -698,7 +715,7 @@ async def refresh_guild_league_standings(
             INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score, updated_at)
             VALUES ($1, $2, 'Bronze', $3, $4, $5, $6, NOW())
             ON CONFLICT (season_id, user_id) DO UPDATE SET
-                points = EXCLUDED.points,
+                points = GREATEST(guild_league_entries.points, EXCLUDED.points),
                 wins_or_hits = EXCLUDED.wins_or_hits,
                 total_trials = EXCLUDED.total_trials,
                 wilson_score = EXCLUDED.wilson_score,

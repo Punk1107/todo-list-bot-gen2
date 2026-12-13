@@ -761,6 +761,7 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
             if not is_admin:
                 parsed.manifest.allow_role_mutations = False
                 parsed.manifest.allowed_roles = []
+                parsed.manifest.allow_economy_rewards = False
             saved = await nf_store.create_workflow(
                 guild_id=gid,
                 owner_id=uid,

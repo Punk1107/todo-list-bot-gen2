@@ -28,6 +28,7 @@ import time
 from typing import Any, Optional
 
 from analytics.math_stats import P2QuantileEstimator
+from native_flow.sandbox import validate_safe_regex
 
 
 # ── 1. Bloom Filter Event Deduplicator (Feature 88 / 117) ─────────────────────
@@ -294,10 +295,12 @@ def run_utility_op(op: str, items: list[dict[str, Any]], config: dict[str, Any])
         pattern = str(config.get("pattern") or "")
         field = str(config.get("field") or "text")
         out_field = str(config.get("out_field") or "extracted")
-        compiled = re.compile(pattern)
+        pat, _ = validate_safe_regex(pattern, "")
+        compiled = re.compile(pat)
         out = []
         for it in items:
-            m = compiled.search(str(it.get(field) or ""))
+            _, txt = validate_safe_regex(pat, str(it.get(field) or ""))
+            m = compiled.search(txt)
             row = dict(it)
             if m:
                 row[out_field] = m.groupdict() if m.groupdict() else (list(m.groups()) if m.groups() else m.group(0))
@@ -311,8 +314,13 @@ def run_utility_op(op: str, items: list[dict[str, Any]], config: dict[str, Any])
         repl = str(config.get("repl") or "")
         field = str(config.get("field") or "text")
         out_field = str(config.get("out_field") or field)
-        compiled = re.compile(pattern)
-        return [{**it, out_field: compiled.sub(repl, str(it.get(field) or ""))} for it in items]
+        pat, _ = validate_safe_regex(pattern, "")
+        compiled = re.compile(pat)
+        out = []
+        for it in items:
+            _, txt = validate_safe_regex(pat, str(it.get(field) or ""))
+            out.append({**it, out_field: compiled.sub(repl, txt)})
+        return out
 
     if kind == "sort":
         key_field = str(config.get("by") or "priority")
