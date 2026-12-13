@@ -148,7 +148,47 @@ async def upgrade_talent(user_id: str, branch: str) -> TalentAllocation:
     b = str(branch).lower().strip()
     if b not in TALENT_BRANCHES:
         raise ValueError(f"Unknown talent branch: {branch!r}")
-    cur = await get_user_talents(user_id)
+    uid = str(user_id)
+
+    # Atomic transaction path with row-level FOR UPDATE locks when pool is live
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO user_rpg_talents (user_id) VALUES ($1) ON CONFLICT DO NOTHING",
+                    uid,
+                )
+                u_row = await conn.fetchrow(
+                    "SELECT COALESCE(rpg_level, 1) AS lvl FROM users WHERE user_id = $1 FOR UPDATE",
+                    uid,
+                )
+                t_row = await conn.fetchrow(
+                    "SELECT sprinter, deep_monk, guild_paladin, knowledge_sage FROM user_rpg_talents WHERE user_id = $1 FOR UPDATE",
+                    uid,
+                )
+                lvl = int(u_row["lvl"] if u_row else 1)
+                t_dict = dict(t_row) if t_row else {}
+                spent = (
+                    int(t_dict.get("sprinter") or 0)
+                    + int(t_dict.get("deep_monk") or 0)
+                    + int(t_dict.get("guild_paladin") or 0)
+                    + int(t_dict.get("knowledge_sage") or 0)
+                )
+                if spent >= max(0, lvl - 1):
+                    raise ValueError("No unspent Talent Points available. Level up your RPG rank to earn more!")
+                cur_lvl = int(t_dict.get(b) or 0)
+                if cur_lvl >= 5:
+                    raise ValueError(f"{TALENT_BRANCHES[b][1]} is already at maximum rank (5/5)!")
+                # Safe allowlisted column name (validated against TALENT_BRANCHES)
+                await conn.execute(
+                    f"UPDATE user_rpg_talents SET {b} = {b} + 1, updated_at = NOW() WHERE user_id = $1",
+                    uid,
+                )
+        db.query_cache.invalidate_table("user_rpg_talents")
+        return await get_user_talents(uid)
+
+    # Fallback path for unit tests mocking db.fetchone / db.aexecute without a live pool
+    cur = await get_user_talents(uid)
     if cur.available_points <= 0:
         raise ValueError("No unspent Talent Points available. Level up your RPG rank to earn more!")
     cur_lvl = int(getattr(cur, b))
@@ -164,10 +204,10 @@ async def upgrade_talent(user_id: str, branch: str) -> TalentAllocation:
             {b} = LEAST(5, user_rpg_talents.{b} + 1),
             updated_at = NOW()
         """,
-        (str(user_id),),
+        (uid,),
     )
     db.query_cache.invalidate_table("user_rpg_talents")
-    return await get_user_talents(user_id)
+    return await get_user_talents(uid)
 
 
 # ── Feature 37: Focus Coins Economy & Guild Reward Store ──────────────────────
@@ -304,54 +344,123 @@ async def purchase_shop_item(
     if item.get("stock") is not None and int(item["stock"]) <= 0:
         raise ValueError("This item is currently out of stock.")
 
-    # Atomic debit
-    debited = await db.fetchone(
-        """
-        UPDATE users
-           SET focus_coins = focus_coins - $1
-         WHERE user_id = $2 AND COALESCE(focus_coins, 0) >= $1
-         RETURNING focus_coins
-        """,
-        (price, uid),
-    )
-    if not debited:
-        bal = await get_user_coin_balance(uid)
-        raise ValueError(f"Insufficient Focus Coins (need `{price}`, you have `{bal}`).")
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                if int(item_id) > 0 and item.get("stock") is not None:
+                    reserved = await conn.fetchrow(
+                        """
+                        UPDATE guild_shop_items
+                           SET stock = stock - 1
+                         WHERE item_id = $1 AND guild_id = $2 AND is_active = TRUE AND stock > 0
+                         RETURNING stock
+                        """,
+                        int(item_id),
+                        gid,
+                    )
+                    if not reserved:
+                        raise ValueError("This item is currently out of stock.")
 
-    if int(item_id) > 0 and item.get("stock") is not None:
-        await db.aexecute(
-            "UPDATE guild_shop_items SET stock = GREATEST(0, stock - 1) WHERE item_id = $1",
-            (int(item_id),),
-        )
+                debited = await conn.fetchrow(
+                    """
+                    UPDATE users
+                       SET focus_coins = focus_coins - $1
+                     WHERE user_id = $2 AND COALESCE(focus_coins, 0) >= $1
+                     RETURNING focus_coins
+                    """,
+                    price,
+                    uid,
+                )
+                if not debited:
+                    bal_row = await conn.fetchrow(
+                        "SELECT COALESCE(focus_coins, 0) AS bal FROM users WHERE user_id = $1",
+                        uid,
+                    )
+                    bal = int(bal_row["bal"] if bal_row else 0)
+                    raise ValueError(f"Insufficient Focus Coins (need `{price}`, you have `{bal}`).")
 
-    if kind == "streak_freeze":
-        await db.aexecute(
-            "UPDATE users SET streak_freeze_tokens = LEAST(3, COALESCE(streak_freeze_tokens, 0) + 1) WHERE user_id = $1",
-            (uid,),
-        )
-    elif kind == "custom_title" and clean_title:
-        await db.aexecute(
-            "UPDATE users SET custom_rpg_title = $1 WHERE user_id = $2",
-            (clean_title, uid),
-        )
+                if kind == "streak_freeze":
+                    await conn.execute(
+                        "UPDATE users SET streak_freeze_tokens = LEAST(3, COALESCE(streak_freeze_tokens, 0) + 1) WHERE user_id = $1",
+                        uid,
+                    )
+                elif kind == "custom_title" and clean_title:
+                    await conn.execute(
+                        "UPDATE users SET custom_rpg_title = $1 WHERE user_id = $2",
+                        clean_title,
+                        uid,
+                    )
 
-    await db.aexecute(
-        "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
-        (uid, -price, f"Shop purchase: {item['name']}"),
-    )
-    await db.aexecute(
-        """
-        INSERT INTO user_shop_purchases (guild_id, user_id, item_id, item_name, item_kind, price_paid)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        """,
-        (gid, uid, int(item_id) if int(item_id) > 0 else None, str(item["name"]), kind, price),
-    )
+                await conn.execute(
+                    "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
+                    uid,
+                    -price,
+                    f"Shop purchase: {item['name']}",
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO user_shop_purchases (guild_id, user_id, item_id, item_name, item_kind, price_paid)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    """,
+                    gid,
+                    uid,
+                    int(item_id) if int(item_id) > 0 else None,
+                    str(item["name"]),
+                    kind,
+                    price,
+                )
+                remaining_coins = int(debited["focus_coins"])
+    else:
+        # Fallback path for unit tests mocking db.fetchone / db.aexecute without a live pool
+        debited = await db.fetchone(
+            """
+            UPDATE users
+               SET focus_coins = focus_coins - $1
+             WHERE user_id = $2 AND COALESCE(focus_coins, 0) >= $1
+             RETURNING focus_coins
+            """,
+            (price, uid),
+        )
+        if not debited:
+            bal = await get_user_coin_balance(uid)
+            raise ValueError(f"Insufficient Focus Coins (need `{price}`, you have `{bal}`).")
+
+        if int(item_id) > 0 and item.get("stock") is not None:
+            await db.aexecute(
+                "UPDATE guild_shop_items SET stock = GREATEST(0, stock - 1) WHERE item_id = $1",
+                (int(item_id),),
+            )
+
+        if kind == "streak_freeze":
+            await db.aexecute(
+                "UPDATE users SET streak_freeze_tokens = LEAST(3, COALESCE(streak_freeze_tokens, 0) + 1) WHERE user_id = $1",
+                (uid,),
+            )
+        elif kind == "custom_title" and clean_title:
+            await db.aexecute(
+                "UPDATE users SET custom_rpg_title = $1 WHERE user_id = $2",
+                (clean_title, uid),
+            )
+
+        await db.aexecute(
+            "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
+            (uid, -price, f"Shop purchase: {item['name']}"),
+        )
+        await db.aexecute(
+            """
+            INSERT INTO user_shop_purchases (guild_id, user_id, item_id, item_name, item_kind, price_paid)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            (gid, uid, int(item_id) if int(item_id) > 0 else None, str(item["name"]), kind, price),
+        )
+        remaining_coins = int(debited["focus_coins"])
+
     db.query_cache.invalidate_tables(["users", "guild_shop_items", "user_shop_purchases", "coin_transactions"])
     return {
         "item_name": str(item["name"]),
         "item_kind": kind,
         "price_paid": price,
-        "remaining_coins": int(debited["focus_coins"]),
+        "remaining_coins": remaining_coins,
         "custom_title": clean_title,
     }
 
@@ -549,7 +658,10 @@ async def get_or_create_active_season(guild_id: str) -> dict[str, Any]:
     return dict(created)
 
 
-async def refresh_guild_league_standings(guild_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+async def refresh_guild_league_standings(
+    guild_id: str,
+    limit: Optional[int] = 20,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Compute fair Wilson Score Lower Bound (F113) standings for active 4-week guild season."""
     season = await get_or_create_active_season(guild_id)
     sid = int(season["season_id"])
@@ -596,39 +708,41 @@ async def refresh_guild_league_standings(guild_id: str) -> tuple[dict[str, Any],
         )
 
     db.query_cache.invalidate_table("guild_league_entries")
-    standings = await db.fetchall(
-        """
-        SELECT user_id, division, points, wins_or_hits, total_trials, wilson_score
-          FROM guild_league_entries
-         WHERE season_id = $1
-         ORDER BY points DESC, wilson_score DESC
-         LIMIT 20
-        """,
-        (sid,),
-    )
+    if limit is None:
+        standings = await db.fetchall(
+            """
+            SELECT user_id, division, points, wins_or_hits, total_trials, wilson_score
+              FROM guild_league_entries
+             WHERE season_id = $1
+             ORDER BY points DESC, wilson_score DESC
+            """,
+            (sid,),
+        )
+    else:
+        standings = await db.fetchall(
+            """
+            SELECT user_id, division, points, wins_or_hits, total_trials, wilson_score
+              FROM guild_league_entries
+             WHERE season_id = $1
+             ORDER BY points DESC, wilson_score DESC
+             LIMIT $2
+            """,
+            (sid, int(limit)),
+        )
     return season, [dict(s) for s in (standings or [])]
 
 
 async def advance_league_season_soft_reset(guild_id: str) -> dict[str, Any]:
     """Promote Top 25%, Demote Bottom 20%, and Soft-Reset scores into Season N+1."""
-    season, standings = await refresh_guild_league_standings(guild_id)
+    season, standings = await refresh_guild_league_standings(guild_id, limit=None)
     old_sid = int(season["season_id"])
     next_num = int(season["season_num"]) + 1
     now = datetime.now(timezone.utc)
 
-    await db.aexecute("UPDATE guild_league_seasons SET status = 'completed' WHERE season_id = $1", (old_sid,))
-    new_season = await db.fetchone(
-        """
-        INSERT INTO guild_league_seasons (guild_id, season_num, starts_at, ends_at, status)
-        VALUES ($1, $2, $3, $4, 'active')
-        RETURNING *
-        """,
-        (str(guild_id), next_num, now, now + timedelta(days=28)),
-    )
-    new_sid = int(new_season["season_id"])
     n = len(standings)
     promoted = 0
     demoted = 0
+    next_entries: list[tuple[str, str, float]] = []
 
     for idx, entry in enumerate(standings):
         div = str(entry["division"])
@@ -646,13 +760,86 @@ async def advance_league_season_soft_reset(guild_id: str) -> dict[str, Any]:
 
         # Soft reset: 50% carry-over toward baseline 50 pts so newcomers catch up fairly
         soft_pts = round(0.5 * float(entry["points"]) + 25.0, 2)
-        await db.aexecute(
+        next_entries.append((str(entry["user_id"]), new_div, soft_pts))
+
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                closed = await conn.fetchrow(
+                    """
+                    UPDATE guild_league_seasons
+                       SET status = 'completed'
+                     WHERE season_id = $1 AND status = 'active'
+                     RETURNING season_id
+                    """,
+                    old_sid,
+                )
+                if not closed:
+                    return {
+                        "new_season_num": int(season["season_num"]),
+                        "participants": 0,
+                        "promoted": 0,
+                        "demoted": 0,
+                        "already_advanced": True,
+                    }
+                new_season = await conn.fetchrow(
+                    """
+                    INSERT INTO guild_league_seasons (guild_id, season_num, starts_at, ends_at, status)
+                    VALUES ($1, $2, $3, $4, 'active')
+                    RETURNING *
+                    """,
+                    str(guild_id),
+                    next_num,
+                    now,
+                    now + timedelta(days=28),
+                )
+                new_sid = int(new_season["season_id"])
+                for uid_str, new_div, soft_pts in next_entries:
+                    await conn.execute(
+                        """
+                        INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score)
+                        VALUES ($1, $2, $3, $4, 0, 0, 0.0)
+                        """,
+                        new_sid,
+                        uid_str,
+                        new_div,
+                        soft_pts,
+                    )
+    else:
+        closed = await db.fetchone(
             """
-            INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score)
-            VALUES ($1, $2, $3, $4, 0, 0, 0.0)
+            UPDATE guild_league_seasons
+               SET status = 'completed'
+             WHERE season_id = $1 AND status = 'active'
+             RETURNING season_id
             """,
-            (new_sid, str(entry["user_id"]), new_div, soft_pts),
+            (old_sid,),
         )
+        if not closed:
+            return {
+                "new_season_num": int(season["season_num"]),
+                "participants": 0,
+                "promoted": 0,
+                "demoted": 0,
+                "already_advanced": True,
+            }
+        new_season = await db.fetchone(
+            """
+            INSERT INTO guild_league_seasons (guild_id, season_num, starts_at, ends_at, status)
+            VALUES ($1, $2, $3, $4, 'active')
+            RETURNING *
+            """,
+            (str(guild_id), next_num, now, now + timedelta(days=28)),
+        )
+        new_sid = int(new_season["season_id"])
+        for uid_str, new_div, soft_pts in next_entries:
+            await db.aexecute(
+                """
+                INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score)
+                VALUES ($1, $2, $3, $4, 0, 0, 0.0)
+                """,
+                (new_sid, uid_str, new_div, soft_pts),
+            )
 
     db.query_cache.invalidate_tables(["guild_league_seasons", "guild_league_entries"])
     return {

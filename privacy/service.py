@@ -109,6 +109,10 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("project_task_threads", "created_by"),
         ("project_task_dependencies", "created_by"),
         ("routine_event_rules", "created_by"),
+        ("doc_revisions", "edited_by"),
+        ("task_review_rules", "created_by"),
+        ("task_review_events", "reviewer_id"),
+        ("architecture_decisions", "author_id"),
     ]
     personal_delete_tables = [
         ("tasks_archive", "owner_id"),
@@ -128,6 +132,10 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("user_themes", "user_id"),
         ("daily_standups", "user_id"),
         ("task_completion_events", "user_id"),
+        ("dnd_notification_queue", "user_id"),
+        ("user_bounty_claims", "user_id"),
+        ("guild_league_entries", "user_id"),
+        ("consensus_votes", "user_id"),
     ]
 
     async def _run_gdpr_steps(exec_fn, fetch_fn, fetchrow_fn) -> None:
@@ -313,11 +321,37 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
                    )""",
                 (uid,),
             )
+        await exec_fn(
+            "DELETE FROM task_embeddings_tfidf WHERE task_id IN (SELECT task_id FROM tasks WHERE owner_id=$1 AND project_id IS NULL)",
+            (uid,),
+        )
         del_personal = await fetch_fn(
             "DELETE FROM tasks WHERE owner_id=$1 AND project_id IS NULL RETURNING task_id",
             (uid,),
         )
         report.personal_tasks_deleted = len(del_personal or [])
+        await exec_fn(
+            "UPDATE task_embeddings_tfidf SET owner_id=$2 WHERE owner_id=$1",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+
+        # Clean up personal Gen 6.0 macros/workflows and anonymize guild-owned rows
+        await exec_fn(
+            "DELETE FROM command_macros WHERE owner_id=$1 AND (guild_id IS NULL OR scope='personal')",
+            (uid,),
+        )
+        await exec_fn(
+            "UPDATE command_macros SET owner_id=$2 WHERE owner_id=$1",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
+        await exec_fn(
+            "DELETE FROM native_workflows WHERE owner_id=$1 AND guild_id IS NULL",
+            (uid,),
+        )
+        await exec_fn(
+            "UPDATE native_workflows SET owner_id=$2 WHERE owner_id=$1",
+            (uid, DELETED_USER_SENTINEL_ID),
+        )
 
         # Detach category FK references on surviving shared/archived tasks before deleting user categories
         await exec_fn(
@@ -399,6 +433,10 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         "user_rpg_profiles", "guild_quest_participants", "calendar_feed_tokens",
         "task_templates", "saved_filters", "user_chime_settings",
         "user_themes", "daily_standups", "task_completion_events",
+        "doc_revisions", "task_review_rules", "task_review_events",
+        "architecture_decisions", "command_macros", "dnd_notification_queue",
+        "user_bounty_claims", "guild_league_entries", "consensus_votes",
+        "native_workflows", "task_embeddings_tfidf",
     ])
     await db.alog_action("system", "gdpr_erasure_completed", detail="Anonymized & erased user account")
     log.info(

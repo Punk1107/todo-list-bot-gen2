@@ -445,10 +445,12 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             or (is_home_admin and not is_private)
             or await service.is_user_assigned_to_task(task_id, uid, actor_roles)
         )
+        project_accessible = False
         if not authorized and task_row.get("project_id") is not None:
             from collaboration import service as collab_service
             try:
                 proj = await collab_service.get_project(int(task_row["project_id"]), gid)
+                project_accessible = True
                 proj_home_admin = is_admin and str(proj.guild_id) == gid
                 role = await collab_service.get_member_role(int(task_row["project_id"]), uid)
                 if is_private:
@@ -459,6 +461,20 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
                         authorized = True
             except Exception:
                 pass
+        if not authorized and not is_private and gid and (
+            (bool(task_gid) and str(task_gid) == gid) or project_accessible
+        ):
+            rule_row = await db.afetchone(
+                "SELECT required_role_id FROM task_review_rules WHERE task_id = $1",
+                (task_id,),
+            )
+            req_role = (
+                rule_row.get("required_role_id")
+                if rule_row and hasattr(rule_row, "get")
+                else (rule_row["required_role_id"] if rule_row else None)
+            )
+            if req_role is not None and int(req_role) in {int(r) for r in actor_roles}:
+                authorized = True
         if not authorized:
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return

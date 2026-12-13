@@ -41,7 +41,7 @@ from native_flow.nodes import (
     run_compensation,
 )
 from native_flow.sandbox import evaluate_expression
-from native_flow.validator import validate_workflow
+from native_flow.validator import check_runtime_manifest, validate_workflow
 
 log = logging.getLogger(__name__)
 
@@ -402,9 +402,17 @@ async def _post_approval_gate_message(
     cid = str(approval_state.get("channel_id") or "")
     if not cid.isdigit():
         return
+    check_runtime_manifest(wf.manifest, channel_id=cid)
     ch = bot.get_channel(int(cid))
     if not ch or not hasattr(ch, "send"):
         return
+    ch_guild = getattr(ch, "guild", None)
+    if wf.guild_id is None:
+        if ch_guild is not None:
+            raise PermissionError("Personal workflow cannot post approval gates to guild channels.")
+    else:
+        if ch_guild is None or str(ch_guild.id) != str(wf.guild_id):
+            raise PermissionError("Cross-guild approval channel send blocked.")
     from native_flow.views import PersistentApprovalView
     quorum_n = int(approval_state.get("quorum_n") or 1)
     role_id = str(approval_state.get("role_id") or "")

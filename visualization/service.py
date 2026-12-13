@@ -235,7 +235,10 @@ async def get_project_velocity_history(project_id: int) -> dict[str, Any]:
 # Gen 6.0 Pillar 8: Kanban Swimlane + Little's Law (F45) & 6-Axis Radar (F46)
 # ─────────────────────────────────────────────────────────────────────────────
 
-async def get_project_kanban_snapshot_data(project_id: int) -> dict[str, Any]:
+async def get_project_kanban_snapshot_data(
+    project_id: int,
+    viewer_id: Optional[str] = None,
+) -> dict[str, Any]:
     """Fetch 4-column Kanban tasks & compute Little's Law recommended WIP (F102)."""
     from visualization.studio_math import compute_littles_law_wip
 
@@ -255,18 +258,34 @@ async def get_project_kanban_snapshot_data(project_id: int) -> dict[str, Any]:
         except Exception:
             pass
 
-    rows = await db.fetchall(
-        """
-        SELECT task_id, task, status, priority, deadline, created_at, completed_at
-          FROM tasks
-         WHERE project_id = $1
-           AND COALESCE(is_deleted, FALSE) = FALSE
-           AND status <> 'Cancelled'
-         ORDER BY priority DESC, task_id ASC
-         LIMIT 200
-        """,
-        (int(project_id),),
-    )
+    if viewer_id is not None:
+        rows = await db.fetchall(
+            """
+            SELECT task_id, task, status, priority, deadline, created_at, completed_at
+              FROM tasks
+             WHERE project_id = $1
+               AND COALESCE(is_deleted, FALSE) = FALSE
+               AND status <> 'Cancelled'
+               AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+             ORDER BY priority DESC, task_id ASC
+             LIMIT 200
+            """,
+            (int(project_id), str(viewer_id)),
+        )
+    else:
+        rows = await db.fetchall(
+            """
+            SELECT task_id, task, status, priority, deadline, created_at, completed_at
+              FROM tasks
+             WHERE project_id = $1
+               AND COALESCE(is_deleted, FALSE) = FALSE
+               AND status <> 'Cancelled'
+               AND COALESCE(is_private, FALSE) = FALSE
+             ORDER BY priority DESC, task_id ASC
+             LIMIT 200
+            """,
+            (int(project_id),),
+        )
     now = datetime.now(timezone.utc)
     cutoff_30d = now - timedelta(days=30)
 
@@ -281,7 +300,7 @@ async def get_project_kanban_snapshot_data(project_id: int) -> dict[str, Any]:
 
     for r in rows or []:
         st_raw = str(r.get("status") or "Pending").strip().lower().replace(" ", "_")
-        if st_raw in ("in_progress", "inprogress"):
+        if st_raw in ("in_progress", "inprogress", "in_review", "inreview"):
             key = "in_progress"
         elif st_raw == "blocked":
             key = "blocked"

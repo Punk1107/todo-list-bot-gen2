@@ -526,6 +526,8 @@ async def simulate_what_if_slippage(
 
     project_id = int(t_row["project_id"])
     proj = await _authorize_project(project_id, actor_id, guild_id, is_guild_admin)
+    if bool(t_row.get("is_private")) and str(t_row.get("owner_id")) != str(actor_id):
+        raise PermissionError("Task is private.")
     include_priv = bool(t_row.get("is_private") and str(t_row.get("owner_id")) == str(actor_id))
 
     baseline = await cpm_engine.calculate_project_cpm(

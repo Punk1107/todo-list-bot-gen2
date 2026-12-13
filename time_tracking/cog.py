@@ -331,6 +331,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             interaction.guild
             and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
         )
+        query_guild_id = gid
+        query_is_admin = is_admin
         if project_id is not None:
             if not gid:
                 await interaction.response.send_message(t("proj_guild_only", lang), ephemeral=True)
@@ -347,6 +349,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 if role is None:
                     await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
                     return
+            query_guild_id = str(project.guild_id)
+            query_is_admin = is_home_admin
 
         if not gid and not target_uid:
             target_uid = uid
@@ -359,9 +363,9 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         data = await service.calculate_estimation_accuracy(
             project_id=project_id,
             user_id=target_uid,
-            guild_id=gid,
+            guild_id=query_guild_id,
             viewer_id=uid,
-            is_guild_admin=is_admin,
+            is_guild_admin=query_is_admin,
         )
 
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
@@ -449,7 +453,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 FROM task_assignments ta
                 JOIN tasks t ON ta.task_id = t.task_id
                 JOIN projects p ON t.project_id = p.project_id
-                WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress') AND t.is_deleted = FALSE
+                WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review') AND t.is_deleted = FALSE
                 LIMIT 15
                 """,
                 (guild_id,),
@@ -699,7 +703,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                   FROM task_assignments ta
                   JOIN tasks t ON ta.task_id = t.task_id
                   JOIN projects p ON t.project_id = p.project_id
-                 WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress') AND t.is_deleted = FALSE
+                 WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review') AND t.is_deleted = FALSE
                  LIMIT 20
                 """,
                 (guild_id,),

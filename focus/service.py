@@ -708,14 +708,22 @@ def compute_milestone_update(
         is_goal_met = today_sec >= goal_sec
         if not was_goal_met and is_goal_met:
             streak = max(1, streak + 1)
+        out_date = local_today
     else:
         # New calendar day in user's local timezone
         gap_days = (local_today - prev_last_date).days if prev_last_date is not None else 999
-        if gap_days > 1:
-            streak = 0
-        today_sec = add
-        if today_sec >= goal_sec:
-            streak = (streak + 1) if gap_days == 1 else 1
+        if gap_days < 0:
+            # Timezone shifted backwards: preserve streak and avoid regressing last_focus_date
+            today_sec = max(0, int(prev_today_seconds)) + add
+            out_date = prev_last_date or local_today
+        else:
+            prev_met_goal = prev_today_seconds >= goal_sec
+            if gap_days > 1 or (gap_days == 1 and not prev_met_goal):
+                streak = 0
+            today_sec = add
+            if today_sec >= goal_sec:
+                streak = (streak + 1) if (gap_days == 1 and prev_met_goal) else 1
+            out_date = local_today
 
     longest = max(longest, streak)
 
@@ -730,7 +738,7 @@ def compute_milestone_update(
             all_badges.append(code)
             newly_unlocked.append(code)
 
-    return total_sec, streak, longest, today_sec, local_today, all_badges, newly_unlocked
+    return total_sec, streak, longest, today_sec, out_date, all_badges, newly_unlocked
 
 
 def _parse_badges(raw: Any) -> list[str]:
@@ -766,69 +774,116 @@ async def record_focus_completion(
     ts = now_utc or datetime.now(timezone.utc)
     local_today = ts.astimezone(tz).date()
 
-    row = await db.fetchone(
-        """
-        SELECT total_focus_seconds, focus_streak_days, longest_focus_streak,
-               today_focus_seconds, last_focus_date, unlocked_badges
-          FROM user_focus_milestones
-         WHERE user_id = $1
-        """,
-        (uid,),
-    )
-    prev_total = int((row or {}).get("total_focus_seconds") or 0)
-    prev_streak = int((row or {}).get("focus_streak_days") or 0)
-    prev_longest = int((row or {}).get("longest_focus_streak") or 0)
-    prev_today = int((row or {}).get("today_focus_seconds") or 0)
-    prev_date_raw = (row or {}).get("last_focus_date")
-    prev_date: Optional[date] = None
-    if isinstance(prev_date_raw, datetime):
-        prev_date = prev_date_raw.date()
-    elif isinstance(prev_date_raw, date):
-        prev_date = prev_date_raw
-    elif isinstance(prev_date_raw, str):
-        try:
-            prev_date = date.fromisoformat(prev_date_raw[:10])
-        except ValueError:
-            prev_date = None
-    prev_badges = _parse_badges((row or {}).get("unlocked_badges"))
+    def _compute_from_row(row_dict: dict[str, Any]) -> tuple[int, int, int, int, date, list[str], list[str]]:
+        prev_total = int(row_dict.get("total_focus_seconds") or 0)
+        prev_streak = int(row_dict.get("focus_streak_days") or 0)
+        prev_longest = int(row_dict.get("longest_focus_streak") or 0)
+        prev_today = int(row_dict.get("today_focus_seconds") or 0)
+        prev_date_raw = row_dict.get("last_focus_date")
+        prev_date: Optional[date] = None
+        if isinstance(prev_date_raw, datetime):
+            prev_date = prev_date_raw.date()
+        elif isinstance(prev_date_raw, date):
+            prev_date = prev_date_raw
+        elif isinstance(prev_date_raw, str):
+            try:
+                prev_date = date.fromisoformat(prev_date_raw[:10])
+            except ValueError:
+                prev_date = None
+        prev_badges = _parse_badges(row_dict.get("unlocked_badges"))
+        return compute_milestone_update(
+            prev_total_seconds=prev_total,
+            prev_streak_days=prev_streak,
+            prev_longest_streak=prev_longest,
+            prev_today_seconds=prev_today,
+            prev_last_date=prev_date,
+            prev_badges=prev_badges,
+            added_seconds=add_sec,
+            local_today=local_today,
+            daily_goal_minutes=profile.daily_goal_minutes,
+        )
 
-    (
-        new_total,
-        new_streak,
-        new_longest,
-        new_today,
-        new_date,
-        all_badges,
-        newly_unlocked,
-    ) = compute_milestone_update(
-        prev_total_seconds=prev_total,
-        prev_streak_days=prev_streak,
-        prev_longest_streak=prev_longest,
-        prev_today_seconds=prev_today,
-        prev_last_date=prev_date,
-        prev_badges=prev_badges,
-        added_seconds=add_sec,
-        local_today=local_today,
-        daily_goal_minutes=profile.daily_goal_minutes,
-    )
-
-    await db.aexecute(
-        """
-        INSERT INTO user_focus_milestones
-            (user_id, total_focus_seconds, focus_streak_days, longest_focus_streak,
-             today_focus_seconds, last_focus_date, unlocked_badges, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())
-        ON CONFLICT (user_id) DO UPDATE SET
-            total_focus_seconds = EXCLUDED.total_focus_seconds,
-            focus_streak_days = EXCLUDED.focus_streak_days,
-            longest_focus_streak = EXCLUDED.longest_focus_streak,
-            today_focus_seconds = EXCLUDED.today_focus_seconds,
-            last_focus_date = EXCLUDED.last_focus_date,
-            unlocked_badges = EXCLUDED.unlocked_badges,
-            updated_at = NOW()
-        """,
-        (uid, new_total, new_streak, new_longest, new_today, new_date, json.dumps(all_badges)),
-    )
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    SELECT total_focus_seconds, focus_streak_days, longest_focus_streak,
+                           today_focus_seconds, last_focus_date, unlocked_badges
+                      FROM user_focus_milestones
+                     WHERE user_id = $1
+                       FOR UPDATE
+                    """,
+                    uid,
+                )
+                (
+                    new_total,
+                    new_streak,
+                    new_longest,
+                    new_today,
+                    new_date,
+                    all_badges,
+                    newly_unlocked,
+                ) = _compute_from_row(dict(row) if row else {})
+                await conn.execute(
+                    """
+                    INSERT INTO user_focus_milestones
+                        (user_id, total_focus_seconds, focus_streak_days, longest_focus_streak,
+                         today_focus_seconds, last_focus_date, unlocked_badges, updated_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        total_focus_seconds = EXCLUDED.total_focus_seconds,
+                        focus_streak_days = EXCLUDED.focus_streak_days,
+                        longest_focus_streak = EXCLUDED.longest_focus_streak,
+                        today_focus_seconds = EXCLUDED.today_focus_seconds,
+                        last_focus_date = EXCLUDED.last_focus_date,
+                        unlocked_badges = EXCLUDED.unlocked_badges,
+                        updated_at = NOW()
+                    """,
+                    uid,
+                    new_total,
+                    new_streak,
+                    new_longest,
+                    new_today,
+                    new_date,
+                    json.dumps(all_badges),
+                )
+    else:
+        row = await db.fetchone(
+            """
+            SELECT total_focus_seconds, focus_streak_days, longest_focus_streak,
+                   today_focus_seconds, last_focus_date, unlocked_badges
+              FROM user_focus_milestones
+             WHERE user_id = $1
+            """,
+            (uid,),
+        )
+        (
+            new_total,
+            new_streak,
+            new_longest,
+            new_today,
+            new_date,
+            all_badges,
+            newly_unlocked,
+        ) = _compute_from_row(dict(row) if row else {})
+        await db.aexecute(
+            """
+            INSERT INTO user_focus_milestones
+                (user_id, total_focus_seconds, focus_streak_days, longest_focus_streak,
+                 today_focus_seconds, last_focus_date, unlocked_badges, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())
+            ON CONFLICT (user_id) DO UPDATE SET
+                total_focus_seconds = EXCLUDED.total_focus_seconds,
+                focus_streak_days = EXCLUDED.focus_streak_days,
+                longest_focus_streak = EXCLUDED.longest_focus_streak,
+                today_focus_seconds = EXCLUDED.today_focus_seconds,
+                last_focus_date = EXCLUDED.last_focus_date,
+                unlocked_badges = EXCLUDED.unlocked_badges,
+                updated_at = NOW()
+            """,
+            (uid, new_total, new_streak, new_longest, new_today, new_date, json.dumps(all_badges)),
+        )
     db.query_cache.invalidate_table("user_focus_milestones")
 
     return FocusMilestoneSnapshot(
@@ -892,8 +947,11 @@ async def get_user_milestones(
 
     today_sec = int(row.get("today_focus_seconds") or 0) if last_d == local_today else 0
     streak = int(row.get("focus_streak_days") or 0)
-    if last_d is not None and (local_today - last_d).days > 1:
-        streak = 0
+    if last_d is not None:
+        gap = (local_today - last_d).days
+        goal_sec = max(60, int(profile.daily_goal_minutes) * 60)
+        if gap > 1 or (gap == 1 and int(row.get("today_focus_seconds") or 0) < goal_sec):
+            streak = 0
 
     return FocusMilestoneSnapshot(
         user_id=uid,

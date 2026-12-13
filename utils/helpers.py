@@ -959,7 +959,7 @@ def build_task_embed(row, lang: str, tz_name: str,
             dt = datetime.fromisoformat(deadline)
         if dt.tzinfo is None:
             dt = pytz.utc.localize(dt)
-        if dt < datetime.now(pytz.utc) and status in ("Pending", "In_Progress"):
+        if dt < datetime.now(pytz.utc) and status in ("Pending", "In_Progress", "In_Review"):
             status = "Overdue"
     except Exception:
         pass
@@ -1231,7 +1231,7 @@ def build_task_list_embed(
     worst_color = 0x5865F2  # default blurple
     if tasks:
         for row in tasks:
-            if row["status"] not in ("Pending", "In_Progress", "Overdue"):
+            if row["status"] not in ("Pending", "In_Progress", "In_Review", "Overdue"):
                 continue
             c = urgency_color(row["deadline"], row["status"])
             # Priority: red > orange > yellow > blurple > green
@@ -1274,7 +1274,7 @@ def build_task_list_embed(
                     dt = datetime.fromisoformat(dl_val)
                 if dt.tzinfo is None:
                     dt = pytz.utc.localize(dt)
-                is_overdue = dt < now and row["status"] in ("Pending", "In_Progress")
+                is_overdue = dt < now and row["status"] in ("Pending", "In_Progress", "In_Review")
             except Exception:
                 is_overdue = False
 

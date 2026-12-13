@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import discord
@@ -108,13 +108,14 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             return
 
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
+        is_admin = _is_guild_admin(interaction)
         if project_id is not None:
             try:
                 proj = await verify_project_access(
                     project_id,
                     uid,
                     guild_id=guild_id,
-                    is_guild_admin=_is_guild_admin(interaction),
+                    is_guild_admin=is_admin,
                 )
                 scope_label = f"{proj.get('emoji') or '📁'} {proj['name']} (#{project_id})"
             except PermissionError:
@@ -126,12 +127,15 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
         else:
             scope_label = "Personal Workspace"
 
+        board_opts: dict[str, Any] = {"view": view}
+        if is_admin:
+            board_opts["adm"] = True
         token, exp_ts = sign_ephemeral_token(
             "board",
             uid,
             guild_id=guild_id,
             project_id=project_id,
-            opts={"view": view},
+            opts=board_opts,
         )
         url = f"{base_url}/portal/board?token={token}"
 
@@ -248,12 +252,13 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             return
 
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
+        is_admin = _is_guild_admin(interaction)
         try:
             proj = await verify_project_access(
                 project_id,
                 uid,
                 guild_id=guild_id,
-                is_guild_admin=_is_guild_admin(interaction),
+                is_guild_admin=is_admin,
             )
         except PermissionError:
             await interaction.followup.send(t("portal_forbidden", lang), ephemeral=True)
@@ -262,11 +267,13 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
 
+        graph_opts = {"adm": True} if is_admin else None
         token, exp_ts = sign_ephemeral_token(
             "graph",
             uid,
             guild_id=guild_id,
             project_id=project_id,
+            opts=graph_opts,
         )
         url = f"{base_url}/portal/graph?token={token}"
         embed = discord.Embed(
@@ -403,12 +410,13 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             return
 
         guild_id = str(interaction.guild_id) if interaction.guild_id else None
+        is_admin = _is_guild_admin(interaction)
         try:
             proj = await verify_project_access(
                 project_id,
                 uid,
                 guild_id=guild_id,
-                is_guild_admin=_is_guild_admin(interaction),
+                is_guild_admin=is_admin,
             )
         except PermissionError:
             await interaction.followup.send(t("portal_forbidden", lang), ephemeral=True)
@@ -417,12 +425,15 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
 
+        inv_opts: dict[str, Any] = {"days": int(days), "billable_only": bool(billable_only)}
+        if is_admin:
+            inv_opts["adm"] = True
         token, exp_ts = sign_ephemeral_token(
             "invoice",
             uid,
             guild_id=guild_id,
             project_id=project_id,
-            opts={"days": int(days), "billable_only": bool(billable_only)},
+            opts=inv_opts,
         )
         url = f"{base_url}/portal/invoice?token={token}"
         embed = discord.Embed(

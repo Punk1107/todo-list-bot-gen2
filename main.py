@@ -482,6 +482,10 @@ async def on_app_command_error(
         msg = t("err_dm_not_allowed", lang)
     elif isinstance(actual_error, discord.app_commands.CommandNotFound) or isinstance(error, discord.app_commands.CommandNotFound):
         return   # Silently ignore — can happen during deploy
+    elif isinstance(actual_error, discord.app_commands.CheckFailure) or isinstance(error, discord.app_commands.CheckFailure):
+        if interaction.response.is_done():
+            return
+        msg = t("permission_denied", lang)
     else:
         # ── Record & dispatch unhandled errors ──────────────────────────────
         if interaction.command:

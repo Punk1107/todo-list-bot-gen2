@@ -3899,7 +3899,7 @@ class TestRound12SystemWideBugfixes:
         ):
             await rcog.recurring_loop.coro(rcog)
             upd_sql = fake_conn.execute.await_args_list[0].args[0]
-            assert "status IN ('Pending', 'In_Progress')" in upd_sql
+            assert "status IN ('Pending', 'In_Progress', 'In_Review')" in upd_sql
             mock_inv.assert_called_with("tasks")
 
         # 2. ReactionCog._handle_quick_complete routes through gamification_service & scopes DM to guild_id IS NULL

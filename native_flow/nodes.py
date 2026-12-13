@@ -27,7 +27,7 @@ from native_flow.math_nodes import (
     token_bucket,
 )
 from native_flow.models import MAX_SUBFLOW_DEPTH, NodeDef, WorkflowDef
-from native_flow.sandbox import evaluate_expression, render_sandbox_value
+from native_flow.sandbox import evaluate_expression, render_sandbox_value, validate_safe_regex
 from native_flow.validator import check_runtime_manifest
 from search_recommendation.adaptive_weights import compute_wsjf_score
 
@@ -144,7 +144,8 @@ def eval_rule_condition(
         vals = rhs if isinstance(rhs, (list, tuple, set)) else [x.strip() for x in str(rhs or "").split(",")]
         return lhs in vals or str(lhs) in [str(v) for v in vals]
     if op == "regex":
-        return bool(re.search(str(rhs or ""), str(lhs or "")))
+        pat, txt = validate_safe_regex(rhs, lhs)
+        return bool(re.search(pat, txt))
     return False
 
 
@@ -427,6 +428,19 @@ async def execute_node(
         timeout_h = float(cfg.get("timeout_hours") or 24.0)
         quorum_n = max(1, int(cfg.get("quorum_n") or 1))
         resume_at = datetime.now(timezone.utc) + timedelta(hours=max(0.1, timeout_h))
+        cid = str(cfg.get("channel_id") or "")
+        if cid:
+            check_runtime_manifest(ctx.workflow.manifest, channel_id=cid)
+            if cid.isdigit() and ctx.bot is not None:
+                ch = ctx.bot.get_channel(int(cid))
+                if ch is not None:
+                    ch_guild = getattr(ch, "guild", None)
+                    if ctx.workflow.guild_id is None:
+                        if ch_guild is not None:
+                            raise PermissionError("Personal workflow cannot post approval gates to guild channels.")
+                    else:
+                        if ch_guild is None or str(ch_guild.id) != str(ctx.workflow.guild_id):
+                            raise PermissionError("Cross-guild approval channel send blocked.")
         if ctx.dry_run:
             return NodeOutput(ports={"approved": [{**it, "_dry_run_approved": True} for it in items]})
         return NodeOutput(
@@ -435,7 +449,7 @@ async def execute_node(
                 suspend_type="quorum" if quorum_n > 1 else "approval",
                 resume_at=resume_at,
                 approval_state={
-                    "channel_id": str(cfg.get("channel_id") or ""),
+                    "channel_id": cid,
                     "role_id": str(cfg.get("role_id") or ""),
                     "prompt": str(render_sandbox_value(cfg.get("prompt") or "Approval required", item=items[0] if items else {}, nodes=ctx.node_outputs, trigger=ctx.trigger_payload, variables=ctx.variables, static_data=ctx.static_data)),
                     "quorum_n": quorum_n,
@@ -589,6 +603,13 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
             continue
 
         if op == "create":
+            if proj_id is not None:
+                proj = await db.afetchone(
+                    "SELECT guild_id FROM projects WHERE project_id=$1",
+                    (proj_id,),
+                )
+                if not proj or ctx.workflow.guild_id is None or str(proj.get("guild_id") or "") != str(ctx.workflow.guild_id):
+                    raise PermissionError(f"Project #{proj_id} does not belong to this workflow's server.")
             title = str(rendered.get("title") or it.get("title") or f"Workflow Task ({ctx.workflow.name})")[:200]
             prio = max(0, min(7, int(rendered.get("priority") or it.get("priority") or 3)))
             tags = str(rendered.get("tags") or it.get("tags") or "") or None
@@ -628,10 +649,16 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                     await db.aexecute("UPDATE tasks SET priority=$1, updated_at=NOW() WHERE task_id=$2", (new_prio, tid))
                 if rendered.get("status"):
                     new_status = str(rendered["status"]).strip()
-                    allowed_statuses = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
+                    allowed_statuses = {"Pending", "In_Progress", "In_Review", "Blocked", "Completed", "Cancelled"}
                     if new_status not in allowed_statuses:
                         raise ValueError(f"Invalid task status '{new_status}'.")
-                    await db.aexecute("UPDATE tasks SET status=$1, updated_at=NOW() WHERE task_id=$2", (new_status, tid))
+                    if new_status == "Completed":
+                        await db.aexecute(
+                            "UPDATE tasks SET status=$1, completed_at=COALESCE(completed_at, NOW()), updated_at=NOW() WHERE task_id=$2",
+                            (new_status, tid),
+                        )
+                    else:
+                        await db.aexecute("UPDATE tasks SET status=$1, updated_at=NOW() WHERE task_id=$2", (new_status, tid))
                 db.query_cache.invalidate_table("tasks")
             out.append({**it, "task_id": tid, "updated": True})
 
@@ -730,6 +757,15 @@ async def _exec_action_discord(node: NodeDef, items: list[dict[str, Any]], ctx: 
                 member = guild.get_member(int(target_uid))
                 role = guild.get_role(int(rid))
                 bot_member = guild.me
+                owner_uid = str(ctx.workflow.owner_id or "")
+                owner_member = guild.get_member(int(owner_uid)) if owner_uid.isdigit() else None
+                if owner_member is None:
+                    raise PermissionError("Workflow owner is not a member of this server.")
+                owner_perms = getattr(owner_member, "guild_permissions", None)
+                if not (owner_perms and (owner_perms.manage_roles or owner_perms.administrator)):
+                    raise PermissionError("Workflow owner lacks manage_roles/administrator permission.")
+                if role is not None and owner_member.id != guild.owner_id and not (role < owner_member.top_role):
+                    raise PermissionError("Target role is at or above workflow owner's top role.")
                 # Enforce Role Hierarchy + Bot Top Role guard (Feature 79)
                 if member and role and bot_member and role < bot_member.top_role:
                     if op == "add_role":

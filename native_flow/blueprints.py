@@ -359,6 +359,7 @@ def parse_imported_flow_json(
     channel_remap: Optional[str] = None,
     project_remap: Optional[int] = None,
     role_remap: Optional[str] = None,
+    allow_role_mutations: bool = True,
 ) -> WorkflowDef:
     """Parse & remap a ``.flow.json`` export and validate it with Kahn + Tarjan before saving."""
     try:
@@ -386,6 +387,10 @@ def parse_imported_flow_json(
         nodes.append(NodeDef.from_dict(nd))
 
     edges = [EdgeDef.from_dict(e) for e in (data.get("edges") or [])]
+    manifest = CapabilityManifest.from_dict(data.get("manifest"))
+    if not allow_role_mutations:
+        manifest.allow_role_mutations = False
+        manifest.allowed_roles = []
     wf = WorkflowDef(
         workflow_id=0,
         guild_id=guild_id,
@@ -397,7 +402,7 @@ def parse_imported_flow_json(
         business_hours_only=bool(data.get("business_hours_only", False)),
         nodes=nodes,
         edges=edges,
-        manifest=CapabilityManifest.from_dict(data.get("manifest")),
+        manifest=manifest,
     )
     report = validate_workflow(wf)
     if not report.valid:

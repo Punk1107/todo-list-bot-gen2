@@ -21,6 +21,7 @@ import zlib
 
 from core.database import db
 from search_recommendation.fts_engine import FtsEngine
+from search_recommendation.query_builder import SqlQueryBuilder
 from search_recommendation.models import (
     SearchMode,
     SearchQuery,
@@ -323,45 +324,16 @@ class HybridSearchEngine:
 
     def __init__(self, fts_engine: Optional[FtsEngine] = None) -> None:
         self._fts = fts_engine or FtsEngine()
+        self._builder = SqlQueryBuilder()
 
     async def _fetch_scoped_candidates(self, query: SearchQuery) -> list[dict[str, Any]]:
         f = query.filter
-        where_parts = ["t.is_deleted = FALSE"]
+        where_parts: list[str] = []
         params: list[Any] = []
+        idx = [1]
 
-        if f.owner_id and not f.guild_id:
-            params.append(str(f.owner_id))
-            where_parts.append(f"t.owner_id = ${len(params)}")
-        elif f.guild_id:
-            params.append(str(f.guild_id))
-            g_ph = f"${len(params)}"
-            where_parts.append(f"t.guild_id = {g_ph}")
-            if f.caller_id:
-                params.append(str(f.caller_id))
-                c_ph = f"${len(params)}"
-                where_parts.append(f"(COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = {c_ph})")
-                if not f.is_guild_admin:
-                    where_parts.append(
-                        f"(t.owner_id = {c_ph} OR ("
-                        f"t.project_id IS NOT NULL AND ("
-                        f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = {c_ph}) "
-                        f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {c_ph})"
-                        f")))"
-                    )
-            else:
-                where_parts.append("COALESCE(t.is_private, FALSE) = FALSE")
-
-        if f.status:
-            params.append(f.status)
-            where_parts.append(f"t.status = ${len(params)}")
-        if f.priority_min is not None:
-            params.append(int(f.priority_min))
-            where_parts.append(f"t.priority >= ${len(params)}")
-        if f.priority_max is not None:
-            params.append(int(f.priority_max))
-            where_parts.append(f"t.priority <= ${len(params)}")
-        if not f.include_subtasks:
-            where_parts.append("t.parent_task_id IS NULL")
+        self._builder._apply_scope(f, where_parts, params, idx)
+        self._builder._apply_field_filters(f, where_parts, params, idx)
 
         sql = f"""
             SELECT t.task_id, t.task, t.deadline, t.priority, t.status,

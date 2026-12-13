@@ -141,18 +141,66 @@ def _fn_slice(text: Any, start: int = 0, end: Optional[int] = None) -> Any:
     return seq[int(start) : (int(end) if end is not None else None)]
 
 
-def _fn_regex_match(pattern: str, text: Any) -> bool:
-    pat = str(pattern)
-    if len(pat) > 200:
+_MAX_STRING_OUTPUT = 10_000
+_MAX_REGEX_PATTERN_LEN = 200
+_MAX_REGEX_INPUT_LEN = 2_000
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\([^()]*([+*]|\{\d+,\d*\})[^()]*\)\s*([+*]|\{\d+,\d*\})"
+)
+
+
+def validate_safe_regex(pattern: Any, text: Any) -> tuple[str, str]:
+    pat = str(pattern or "")
+    txt = str(text or "")
+    if len(pat) > _MAX_REGEX_PATTERN_LEN:
         raise SandboxSecurityError("Regex pattern too long (>200 chars).")
-    return bool(re.search(pat, str(text or "")))
+    if len(txt) > _MAX_REGEX_INPUT_LEN:
+        raise SandboxSecurityError("Regex input too long (>2000 chars).")
+    if _NESTED_QUANTIFIER_RE.search(pat):
+        raise SandboxSecurityError("Unsafe nested quantifier regex pattern blocked.")
+    return pat, txt
+
+
+def _fn_replace(s: Any, a: Any, b: Any) -> str:
+    src = str(s or "")
+    old = str(a)
+    new = str(b)
+    if old == "":
+        est_len = len(src) + (len(src) + 1) * len(new)
+        if est_len > _MAX_STRING_OUTPUT:
+            raise SandboxSecurityError(f"replace() output exceeds {_MAX_STRING_OUTPUT} chars.")
+    elif len(new) > len(old):
+        occurrences = src.count(old)
+        est_len = len(src) + occurrences * (len(new) - len(old))
+        if est_len > _MAX_STRING_OUTPUT:
+            raise SandboxSecurityError(f"replace() output exceeds {_MAX_STRING_OUTPUT} chars.")
+    res = src.replace(old, new)
+    if len(res) > _MAX_STRING_OUTPUT:
+        raise SandboxSecurityError(f"replace() output exceeds {_MAX_STRING_OUTPUT} chars.")
+    return res
+
+
+def _fn_join(sep: Any, arr: Any) -> str:
+    sep_s = str(sep)
+    parts: list[str] = []
+    total = 0
+    for idx, x in enumerate(arr or []):
+        part = str(x)
+        total += len(part) + (len(sep_s) if idx > 0 else 0)
+        if total > _MAX_STRING_OUTPUT:
+            raise SandboxSecurityError(f"join() output exceeds {_MAX_STRING_OUTPUT} chars.")
+        parts.append(part)
+    return sep_s.join(parts)
+
+
+def _fn_regex_match(pattern: str, text: Any) -> bool:
+    pat, txt = validate_safe_regex(pattern, text)
+    return bool(re.search(pat, txt))
 
 
 def _fn_regex_find(pattern: str, text: Any) -> list[str]:
-    pat = str(pattern)
-    if len(pat) > 200:
-        raise SandboxSecurityError("Regex pattern too long (>200 chars).")
-    return [str(m) for m in re.findall(pat, str(text or ""))[:50]]
+    pat, txt = validate_safe_regex(pattern, text)
+    return [str(m) for m in re.findall(pat, txt)[:50]]
 
 
 def _fn_format_tz(iso_val: Any, tz_name: str = "Asia/Bangkok", fmt: str = "%Y-%m-%d %H:%M") -> str:
@@ -213,11 +261,11 @@ SAFE_FUNCTIONS: dict[str, Any] = {
     "upper": lambda s: str(s or "").upper(),
     "strip": lambda s: str(s or "").strip(),
     "slice": _fn_slice,
-    "replace": lambda s, a, b: str(s or "").replace(str(a), str(b)),
+    "replace": _fn_replace,
     "regex_match": _fn_regex_match,
     "regex_find": _fn_regex_find,
     "split": lambda s, sep=",": str(s or "").split(str(sep)),
-    "join": lambda sep, arr: str(sep).join(str(x) for x in (arr or [])),
+    "join": _fn_join,
     "contains": lambda container, needle: str(needle).lower() in str(container or "").lower(),
     # Date
     "format_tz": _fn_format_tz,

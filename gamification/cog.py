@@ -453,16 +453,29 @@ class GamificationCog(commands.Cog, name="Gamification"):
 
         bal = await economy.get_user_coin_balance(uid)
         items = await economy.list_shop_items(gid)
-        lines = []
+        header = f"🪙 **Your Balance:** `{bal:,} Focus Coins`\n\n"
+        desc_parts: list[str] = []
+        current_len = len(header)
+        shown = 0
         for it in items:
             stock_s = f" · Stock `{it['stock']}`" if it.get("stock") is not None else ""
-            lines.append(
+            entry = (
                 f"**ID `{it['item_id']}`** — **{it['name']}** (`🪙 {int(it['price']):,}`{stock_s})\n"
                 f"   └ _{it.get('description') or 'Server Reward'}_"
             )
+            sep_len = 2 if desc_parts else 0
+            if current_len + sep_len + len(entry) > 3900:
+                break
+            desc_parts.append(entry)
+            current_len += sep_len + len(entry)
+            shown += 1
+        remaining = len(items) - shown
+        body = "\n\n".join(desc_parts)
+        if remaining > 0:
+            body += f"\n… (+{remaining} more)"
         embed = discord.Embed(
             title=f"🛒 {t('shop_title', lang)}",
-            description=f"🪙 **Your Balance:** `{bal:,} Focus Coins`\n\n" + "\n\n".join(lines),
+            description=header + body,
             color=0xF0B232,
         )
         embed.set_footer(text="Use /shop buy item_id:<id> to redeem rewards!")
