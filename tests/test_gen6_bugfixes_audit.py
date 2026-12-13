@@ -805,3 +805,48 @@ class TestRound7AuditFixes:
         assert "p.guild_id =" in inspect.getsource(jan_mod.search_archived_tasks)
         assert "p.guild_id =" in inspect.getsource(tt_svc.get_user_timesheet)
         assert "p.guild_id =" in inspect.getsource(auto_eng.get_escalation_status)
+
+
+# ── 9. Round 8 Audit Fixes (3 final bugs — reused existing test file) ──────────
+
+class TestRound8AuditFixes:
+    @pytest.mark.asyncio
+    async def test_verify_project_access_require_write_blocks_viewer(self):
+        from portal import service as portal_svc
+
+        proj_row = {
+            "project_id": 7,
+            "guild_id": "100",
+            "name": "Alpha",
+            "description": "",
+            "owner_id": "owner_1",
+            "lead_id": None,
+            "status": "active",
+            "color": "#5865F2",
+            "emoji": "📁",
+            "budget": None,
+            "currency": "USD",
+        }
+        with patch.object(
+            portal_svc.db,
+            "fetchone",
+            new=AsyncMock(side_effect=[proj_row, {"role": "viewer"}]),
+        ):
+            with pytest.raises(PermissionError):
+                await portal_svc.verify_project_access(
+                    7, "viewer_u", guild_id="100", is_guild_admin=False, require_write=True
+                )
+
+    def test_native_flow_create_and_goal_create_pass_require_write(self):
+        from goals_habits.cog import GoalsHabitsCog
+        from native_flow import nodes as nf_nodes
+
+        assert "require_write=True" in inspect.getsource(nf_nodes._exec_action_task)
+        assert "require_write=True" in inspect.getsource(GoalsHabitsCog.goal_create.callback)
+
+    def test_collaboration_update_task_status_blocks_cross_guild_role_all_signoff(self):
+        from collaboration import service as collab_svc
+
+        src = inspect.getsource(collab_svc.update_task_status)
+        assert "summary_pre.role_ids" in src
+        assert "str(guild_id) != str(target_guild)" in src

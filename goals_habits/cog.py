@@ -92,7 +92,9 @@ class GoalsHabitsCog(commands.Cog, name="Goals & Habits"):
                 return
             is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
             try:
-                await verify_project_access(project_id, uid, guild_id=gid, is_guild_admin=is_admin)
+                await verify_project_access(
+                    project_id, uid, guild_id=gid, is_guild_admin=is_admin, require_write=True
+                )
             except (PermissionError, ValueError) as exc:
                 await interaction.followup.send(f"❌ {exc}", ephemeral=True)
                 return
@@ -255,7 +257,9 @@ class GoalsHabitsCog(commands.Cog, name="Goals & Habits"):
         if project_id is not None:
             is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
             try:
-                await verify_project_access(project_id, uid, guild_id=gid, is_guild_admin=is_admin)
+                await verify_project_access(
+                    project_id, uid, guild_id=gid, is_guild_admin=is_admin, require_write=True
+                )
             except (PermissionError, ValueError) as exc:
                 await interaction.followup.send(f"❌ {exc}", ephemeral=True)
                 return

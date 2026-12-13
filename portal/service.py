@@ -113,6 +113,7 @@ async def verify_project_access(
     guild_id: Optional[str] = None,
     is_guild_admin: bool = False,
     require_lead: bool = False,
+    require_write: bool = False,
 ) -> dict[str, Any]:
     """
     Verify project existence and user access.
@@ -148,6 +149,8 @@ async def verify_project_access(
         raise PermissionError("You do not have access to this project.")
     if require_lead and str(member.get("role", "")) != "lead":
         raise PermissionError("Only project owners, leads, or server admins can perform this action.")
+    if require_write and str(member.get("role", "")) not in ("owner", "lead", "member"):
+        raise PermissionError("Read-only project viewers cannot perform this action.")
 
     return dict(proj)
 

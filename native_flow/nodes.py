@@ -697,6 +697,7 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                         str(ctx.workflow.owner_id),
                         guild_id=str(ctx.workflow.guild_id),
                         is_guild_admin=is_owner_admin,
+                        require_write=True,
                     )
                 except ValueError as exc:
                     raise PermissionError(f"Project #{proj_id} does not belong to this workflow's server.") from exc
