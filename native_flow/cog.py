@@ -616,7 +616,11 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
 
         if dlq_id is None:
             pending = (
-                await nf_store.list_pending_dlq(gid, limit=15)
+                await nf_store.list_pending_dlq(
+                    gid,
+                    limit=15,
+                    owner_id=None if self._is_guild_admin(interaction) else uid,
+                )
                 if gid is not None
                 else await nf_store.list_pending_dlq(None, limit=15, owner_id=uid)
             )

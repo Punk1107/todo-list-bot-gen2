@@ -279,7 +279,17 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
 
         actor_roles = [int(r.id) for r in getattr(interaction.user, "roles", [])]
         summary_pre = await service.get_assignment_summary(task_id)
-        role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
+        target_guild = interaction.guild
+        if (
+            summary_pre.role_ids
+            and task_gid is not None
+            and str(interaction.guild_id) != str(task_gid)
+        ):
+            target_guild = self.bot.get_guild(int(task_gid))
+            if target_guild is None and summary_pre.assignment_mode == "all_signoff":
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
+        role_members = _resolve_role_member_ids(target_guild, summary_pre.role_ids)
         is_owner = str(task_row["owner_id"]) == uid
         is_direct_assigned = uid in summary_pre.user_ids
         actor_role_set = set(actor_roles)
@@ -449,27 +459,52 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
             if not (callable(getattr(r, "is_default", None)) and r.is_default())
         ]
         task_gid = task_row.get("guild_id")
+        proj_id = task_row.get("project_id")
         is_private = bool(task_row.get("is_private"))
-        is_home_admin = is_admin and bool(task_gid) and str(task_gid) == gid
+        proj = None
+        proj_fetched = False
+        project_accessible = False
+        if proj_id is not None:
+            if is_admin:
+                from collaboration import service as collab_service
+                proj_fetched = True
+                try:
+                    proj = await collab_service.get_project(int(proj_id), gid)
+                    project_accessible = True
+                except Exception:
+                    proj = None
+            is_home_admin = bool(
+                is_admin
+                and proj is not None
+                and getattr(proj, "guild_id", None) is not None
+                and str(proj.guild_id) == gid
+            )
+        else:
+            is_home_admin = bool(is_admin and bool(task_gid) and str(task_gid) == gid)
         authorized = (
             str(task_row.get("owner_id") or "") == uid
             or (is_home_admin and not is_private)
             or await service.is_user_assigned_to_task(task_id, uid, actor_roles)
         )
-        project_accessible = False
-        if not authorized and task_row.get("project_id") is not None:
+        if not authorized and proj_id is not None:
             from collaboration import service as collab_service
             try:
-                proj = await collab_service.get_project(int(task_row["project_id"]), gid)
-                project_accessible = True
-                proj_home_admin = is_admin and str(proj.guild_id) == gid
-                role = await collab_service.get_member_role(int(task_row["project_id"]), uid)
-                if is_private:
-                    if proj.owner_id == uid or proj_home_admin or role == "lead":
-                        authorized = True
-                else:
-                    if proj.owner_id == uid or proj_home_admin or role is not None:
-                        authorized = True
+                if not proj_fetched:
+                    proj = await collab_service.get_project(int(proj_id), gid)
+                    project_accessible = True
+                if proj is not None:
+                    proj_home_admin = bool(
+                        is_admin
+                        and getattr(proj, "guild_id", None) is not None
+                        and str(proj.guild_id) == gid
+                    )
+                    role = await collab_service.get_member_role(int(proj_id), uid)
+                    if is_private:
+                        if proj.owner_id == uid or proj_home_admin or role == "lead":
+                            authorized = True
+                    else:
+                        if proj.owner_id == uid or proj_home_admin or role is not None:
+                            authorized = True
             except Exception:
                 pass
         if not authorized and not is_private and gid and (

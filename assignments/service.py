@@ -625,14 +625,33 @@ async def _verify_reviewer_eligibility(
 ) -> None:
     """Enforce Role-Gated Peer Review permissions (QA Role / Project Lead / Admin)."""
     task_gid = task.get("guild_id")
+    proj_id = task.get("project_id")
     is_private = bool(task.get("is_private"))
-    is_home_admin = bool(
-        is_guild_admin
-        and bool(task_gid)
-        and guild_id is not None
-        and str(task_gid) == str(guild_id)
-        and (task.get("project_id") is not None or not is_private)
-    )
+    project = None
+    project_fetched = False
+    if proj_id is not None:
+        if is_guild_admin and guild_id is not None:
+            from collaboration import service as collab_service
+            project_fetched = True
+            try:
+                project = await collab_service.get_project(int(proj_id), str(guild_id))
+            except collab_service.ProjectNotFound:
+                project = None
+        is_home_admin = bool(
+            is_guild_admin
+            and guild_id is not None
+            and project is not None
+            and getattr(project, "guild_id", None) is not None
+            and str(project.guild_id) == str(guild_id)
+        )
+    else:
+        is_home_admin = bool(
+            is_guild_admin
+            and bool(task_gid)
+            and guild_id is not None
+            and str(task_gid) == str(guild_id)
+            and not is_private
+        )
     if is_home_admin:
         return
 
@@ -651,16 +670,20 @@ async def _verify_reviewer_eligibility(
     ):
         return
 
-    proj_id = task.get("project_id")
     if proj_id is not None and (rule is None or rule.require_lead):
         from collaboration import service as collab_service
         try:
-            proj = await collab_service.get_project(int(proj_id), str(guild_id or task.get("guild_id") or ""))
-            if proj.owner_id == actor:
-                return
-            role = await collab_service.get_member_role(int(proj_id), actor)
-            if role == "lead":
-                return
+            proj = (
+                project
+                if project_fetched
+                else await collab_service.get_project(int(proj_id), str(guild_id or task.get("guild_id") or ""))
+            )
+            if proj is not None:
+                if proj.owner_id == actor:
+                    return
+                role = await collab_service.get_member_role(int(proj_id), actor)
+                if role == "lead":
+                    return
         except Exception:
             pass
 
@@ -697,13 +720,30 @@ async def submit_for_review(
     is_owner = str(task.get("owner_id")) == actor
     is_assigned = await is_user_assigned_to_task(task_id, actor)
     task_gid = task.get("guild_id")
-    is_home_admin = bool(
-        is_guild_admin
-        and bool(task_gid)
-        and guild_id is not None
-        and str(task_gid) == str(guild_id)
-        and (task.get("project_id") is not None or not bool(task.get("is_private")))
-    )
+    proj_id = task.get("project_id")
+    if proj_id is not None:
+        project = None
+        if is_guild_admin and guild_id is not None:
+            from collaboration import service as collab_service
+            try:
+                project = await collab_service.get_project(int(proj_id), str(guild_id))
+            except collab_service.ProjectNotFound:
+                project = None
+        is_home_admin = bool(
+            is_guild_admin
+            and guild_id is not None
+            and project is not None
+            and getattr(project, "guild_id", None) is not None
+            and str(project.guild_id) == str(guild_id)
+        )
+    else:
+        is_home_admin = bool(
+            is_guild_admin
+            and bool(task_gid)
+            and guild_id is not None
+            and str(task_gid) == str(guild_id)
+            and not bool(task.get("is_private"))
+        )
     if not (is_owner or is_assigned or is_home_admin):
         await _require_manage_permission(task, actor, guild_id=guild_id, is_guild_admin=is_guild_admin)
 

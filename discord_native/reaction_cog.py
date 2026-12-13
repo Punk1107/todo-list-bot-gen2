@@ -220,7 +220,7 @@ class ReactionCog(commands.Cog, name="ReactionTriggers"):
         where_conditions = f"""
             WHERE task_id = $1
               AND is_deleted = FALSE
-              AND status IN ('Pending', 'In_Progress', 'In_Review')
+              AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
               {guild_clause}
               AND COALESCE(assignment_mode, 'first_wins') != 'all_signoff'
               AND NOT EXISTS (

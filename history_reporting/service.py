@@ -64,41 +64,58 @@ async def _fetch_accessible_task_row(
     t_proj_id = row.get("project_id") if hasattr(row, "get") else None
     t_guild_id = row.get("guild_id") if hasattr(row, "get") else None
     is_private = bool(row.get("is_private")) if hasattr(row, "get") else False
-    same_guild_admin = bool(
-        is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
-    )
 
-    if t_proj_id and t_guild_id:
-        if guild_id and str(t_guild_id) != str(guild_id):
+    if t_proj_id is not None:
+        if task_owner == user_id:
+            if guild_id and t_guild_id and str(t_guild_id) != str(guild_id):
+                try:
+                    from collaboration import service as collab_service
+                    await collab_service.get_project(int(t_proj_id), str(guild_id))
+                except Exception as exc:
+                    log.warning("Project permission check failed for task %d: %s", task_id, exc)
+                    return None
+            return row
+        if not guild_id:
             return None
-        if not same_guild_admin and task_owner != user_id:
-            try:
-                from collaboration import service as collab_service
-                if is_private:
-                    proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+        try:
+            from collaboration import service as collab_service
+            proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
+            proj_gid = getattr(proj, "guild_id", None)
+            is_home_admin = bool(
+                is_guild_admin and proj_gid is not None and str(proj_gid) == str(guild_id)
+            )
+            if is_home_admin:
+                return row
+            if is_private:
+                if proj.owner_id != user_id:
+                    role = await collab_service.get_member_role(int(t_proj_id), user_id)
+                    if role != "lead":
+                        return None
+            else:
+                can_view = await collab_service.check_project_permission(
+                    int(t_proj_id),
+                    user_id,
+                    "can_view_tasks",
+                    is_guild_admin=is_home_admin,
+                    caller_guild_id=str(guild_id),
+                )
+                if not can_view:
                     if proj.owner_id != user_id:
                         role = await collab_service.get_member_role(int(t_proj_id), user_id)
-                        if role != "lead":
+                        if not role:
                             return None
-                else:
-                    can_view = await collab_service.check_project_permission(
-                        int(t_proj_id),
-                        user_id,
-                        "can_view_tasks",
-                        is_guild_admin=same_guild_admin,
-                        caller_guild_id=str(guild_id) if guild_id is not None else None,
-                    )
-                    if not can_view:
-                        proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
-                        if proj.owner_id != user_id:
-                            role = await collab_service.get_member_role(int(t_proj_id), user_id)
-                            if not role:
-                                return None
-            except Exception as exc:
-                log.warning("Project permission check failed for task %d: %s", task_id, exc)
-                return None
+        except Exception as exc:
+            log.warning("Project permission check failed for task %d: %s", task_id, exc)
+            return None
     else:
-        if task_owner != user_id and (is_private or not same_guild_admin):
+        same_guild_admin = bool(
+            is_guild_admin
+            and guild_id
+            and t_guild_id
+            and str(t_guild_id) == str(guild_id)
+            and not is_private
+        )
+        if task_owner != user_id and not same_guild_admin:
             return None
 
     return row
@@ -114,20 +131,27 @@ async def _can_edit_task(
     t_proj_id = row.get("project_id") if hasattr(row, "get") else None
     t_guild_id = row.get("guild_id") if hasattr(row, "get") else None
     is_private = bool(row.get("is_private")) if hasattr(row, "get") else False
-    same_guild_admin = bool(
-        is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
-    )
     if str(row["owner_id"]) == user_id:
+        if t_proj_id is not None and guild_id and t_guild_id and str(t_guild_id) != str(guild_id):
+            try:
+                from collaboration import service as collab_service
+                await collab_service.get_project(int(t_proj_id), str(guild_id))
+            except Exception:
+                return False
         return True
-    if same_guild_admin and (t_proj_id is not None or not is_private):
-        return True
-    if t_proj_id and t_guild_id:
-        if guild_id and str(t_guild_id) != str(guild_id):
+    if t_proj_id is not None:
+        if not guild_id:
             return False
         try:
             from collaboration import service as collab_service
+            proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
+            proj_gid = getattr(proj, "guild_id", None)
+            is_home_admin = bool(
+                is_guild_admin and proj_gid is not None and str(proj_gid) == str(guild_id)
+            )
+            if is_home_admin:
+                return True
             if is_private:
-                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
                 if proj.owner_id == user_id:
                     return True
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
@@ -136,15 +160,21 @@ async def _can_edit_task(
                 int(t_proj_id),
                 user_id,
                 "can_edit_tasks",
-                is_guild_admin=same_guild_admin,
-                caller_guild_id=str(guild_id) if guild_id is not None else None,
+                is_guild_admin=is_home_admin,
+                caller_guild_id=str(guild_id),
             ):
                 return True
-            proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
             return proj.owner_id == user_id
         except Exception:
             return False
-    return False
+    same_guild_admin = bool(
+        is_guild_admin
+        and guild_id
+        and t_guild_id
+        and str(t_guild_id) == str(guild_id)
+        and not is_private
+    )
+    return same_guild_admin
 
 
 async def get_task_audit_history(

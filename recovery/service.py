@@ -37,39 +37,58 @@ async def soft_delete_task(
     t_guild_id = row.get("guild_id")
 
     # Permission check
-    if t_proj_id and t_guild_id:
-        if guild_id is not None and str(t_guild_id) != str(guild_id):
-            return False
-        same_guild_admin = bool(
-            is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))
-        )
-        if not same_guild_admin and task_owner != user_id:
+    if t_proj_id:
+        if task_owner != user_id:
+            if not guild_id:
+                return False
             from collaboration import service as collab_service
-            if bool(row.get("is_private")):
+            proj = None
+            proj_fetched = False
+            is_home_admin = False
+            if is_guild_admin:
+                proj_fetched = True
                 try:
-                    proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                    proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
                 except collab_service.ProjectNotFound:
                     return False
-                if proj.owner_id != user_id:
-                    role = await collab_service.get_member_role(int(t_proj_id), user_id)
-                    if role != "lead":
-                        return False
-            else:
-                # Check project role permission
-                can_delete = await collab_service.check_project_permission(
-                    int(t_proj_id),
-                    user_id,
-                    "can_delete_tasks",
-                    is_guild_admin=False,
-                    caller_guild_id=str(guild_id) if guild_id is not None else None,
+                is_home_admin = bool(
+                    getattr(proj, "guild_id", None) is not None
+                    and str(proj.guild_id) == str(guild_id)
                 )
-                if not can_delete:
-                    try:
-                        proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
-                    except collab_service.ProjectNotFound:
-                        return False
-                    if proj.owner_id != user_id:
-                        return False
+            if not is_home_admin:
+                if bool(row.get("is_private")):
+                    if not proj_fetched:
+                        try:
+                            proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
+                        except collab_service.ProjectNotFound:
+                            return False
+                    if proj is None or proj.owner_id != user_id:
+                        role = await collab_service.get_member_role(int(t_proj_id), user_id)
+                        if role != "lead":
+                            return False
+                else:
+                    # Check project role permission
+                    can_delete = await collab_service.check_project_permission(
+                        int(t_proj_id),
+                        user_id,
+                        "can_delete_tasks",
+                        is_guild_admin=False,
+                        caller_guild_id=str(guild_id),
+                    )
+                    if not can_delete:
+                        if not proj_fetched:
+                            try:
+                                proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
+                            except collab_service.ProjectNotFound:
+                                return False
+                        if proj is None or proj.owner_id != user_id:
+                            return False
+        elif guild_id is not None and t_guild_id and str(t_guild_id) != str(guild_id):
+            from collaboration import service as collab_service
+            try:
+                await collab_service.get_project(int(t_proj_id), str(guild_id))
+            except collab_service.ProjectNotFound:
+                return False
     else:
         # Personal task — only the owner (or guild admin of the same guild when task is guild-scoped and not private) can delete
         same_guild_admin = bool(
@@ -166,19 +185,30 @@ async def restore_task(
     parent_id = row.get("parent_task_id")
 
     # Permission check
-    if t_proj_id and t_guild_id:
-        if guild_id is not None and str(t_guild_id) != str(guild_id):
-            return False, "permission_denied", None
-        if not (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) and task_owner != user_id:
+    if t_proj_id:
+        if task_owner != user_id:
+            if not guild_id:
+                return False, "permission_denied", None
             from collaboration import service as collab_service
             try:
-                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
             except collab_service.ProjectNotFound:
                 return False, "permission_denied", None
-            if proj.owner_id != user_id:
+            is_home_admin = bool(
+                is_guild_admin
+                and getattr(proj, "guild_id", None) is not None
+                and str(proj.guild_id) == str(guild_id)
+            )
+            if not is_home_admin and proj.owner_id != user_id:
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
                 if role != "lead":
                     return False, "permission_denied", None
+        elif guild_id is not None and t_guild_id and str(t_guild_id) != str(guild_id):
+            from collaboration import service as collab_service
+            try:
+                await collab_service.get_project(int(t_proj_id), str(guild_id))
+            except collab_service.ProjectNotFound:
+                return False, "permission_denied", None
     else:
         same_guild_admin = bool(
             is_guild_admin
@@ -309,19 +339,30 @@ async def hard_delete_trash(
     t_proj_id = row.get("project_id")
     t_guild_id = row.get("guild_id")
 
-    if t_proj_id and t_guild_id:
-        if guild_id is not None and str(t_guild_id) != str(guild_id):
-            return False
-        if not (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) and task_owner != user_id:
+    if t_proj_id:
+        if task_owner != user_id:
+            if not guild_id:
+                return False
             from collaboration import service as collab_service
             try:
-                proj = await collab_service.get_project(int(t_proj_id), str(t_guild_id))
+                proj = await collab_service.get_project(int(t_proj_id), str(guild_id))
             except collab_service.ProjectNotFound:
                 return False
-            if proj.owner_id != user_id:
+            is_home_admin = bool(
+                is_guild_admin
+                and getattr(proj, "guild_id", None) is not None
+                and str(proj.guild_id) == str(guild_id)
+            )
+            if not is_home_admin and proj.owner_id != user_id:
                 role = await collab_service.get_member_role(int(t_proj_id), user_id)
                 if role != "lead":
                     return False
+        elif guild_id is not None and t_guild_id and str(t_guild_id) != str(guild_id):
+            from collaboration import service as collab_service
+            try:
+                await collab_service.get_project(int(t_proj_id), str(guild_id))
+            except collab_service.ProjectNotFound:
+                return False
     else:
         same_guild_admin = bool(
             is_guild_admin
@@ -367,7 +408,7 @@ async def bulk_hard_delete_trash(
         return 0
 
     from collaboration import service as collab_service
-    proj_cache: dict[tuple[int, str], tuple[str, Optional[str]]] = {}
+    proj_cache: dict[tuple[int, str], tuple[str, Optional[str], Optional[str], bool]] = {}
     authorized_ids: list[int] = []
     affected_owners: set[str] = set()
 
@@ -378,22 +419,39 @@ async def bulk_hard_delete_trash(
         t_guild_id = row.get("guild_id")
         allowed = False
 
-        if t_proj_id and t_guild_id:
-            if guild_id is not None and str(t_guild_id) != str(guild_id):
+        if t_proj_id:
+            if task_owner == user_id:
+                if guild_id is not None and t_guild_id and str(t_guild_id) != str(guild_id):
+                    pkey = (int(t_proj_id), str(guild_id))
+                    if pkey not in proj_cache:
+                        try:
+                            proj = await collab_service.get_project(pkey[0], pkey[1])
+                            role = await collab_service.get_member_role(pkey[0], user_id)
+                            proj_cache[pkey] = (proj.owner_id, getattr(proj, "guild_id", None), role, True)
+                        except collab_service.ProjectNotFound:
+                            proj_cache[pkey] = ("", None, None, False)
+                    allowed = proj_cache[pkey][3]
+                else:
+                    allowed = True
+            elif not guild_id:
                 allowed = False
-            elif (is_guild_admin and (guild_id is None or str(t_guild_id) == str(guild_id))) or task_owner == user_id:
-                allowed = True
             else:
-                pkey = (int(t_proj_id), str(t_guild_id))
+                pkey = (int(t_proj_id), str(guild_id))
                 if pkey not in proj_cache:
                     try:
                         proj = await collab_service.get_project(pkey[0], pkey[1])
                         role = await collab_service.get_member_role(pkey[0], user_id)
-                        proj_cache[pkey] = (proj.owner_id, role)
+                        proj_cache[pkey] = (proj.owner_id, getattr(proj, "guild_id", None), role, True)
                     except collab_service.ProjectNotFound:
-                        proj_cache[pkey] = ("", None)
-                p_owner, p_role = proj_cache[pkey]
-                allowed = (p_owner == user_id) or (p_role == "lead")
+                        proj_cache[pkey] = ("", None, None, False)
+                p_owner, p_guild_id, p_role, p_found = proj_cache[pkey]
+                is_home_admin = bool(
+                    is_guild_admin
+                    and p_found
+                    and p_guild_id is not None
+                    and str(p_guild_id) == str(guild_id)
+                )
+                allowed = p_found and (is_home_admin or (p_owner == user_id) or (p_role == "lead"))
         else:
             same_guild_admin = bool(
                 is_guild_admin
