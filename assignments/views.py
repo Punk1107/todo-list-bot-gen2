@@ -24,7 +24,11 @@ def _is_guild_admin(interaction: discord.Interaction) -> bool:
 
 
 def _actor_role_ids(interaction: discord.Interaction) -> list[int]:
-    return [int(r.id) for r in getattr(interaction.user, "roles", [])]
+    return [
+        int(r.id)
+        for r in getattr(interaction.user, "roles", [])
+        if not (callable(getattr(r, "is_default", None)) and r.is_default())
+    ]
 
 
 class RequestChangesModal(ui.Modal):

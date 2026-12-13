@@ -413,8 +413,12 @@ async def _post_approval_gate_message(
         return
     ch_guild = getattr(ch, "guild", None)
     if wf.guild_id is None:
-        if ch_guild is not None:
-            raise PermissionError("Personal workflow cannot post approval gates to guild channels.")
+        if not (
+            isinstance(ch, discord.DMChannel)
+            and ch.recipient is not None
+            and str(ch.recipient.id) == str(wf.owner_id)
+        ):
+            raise PermissionError("Personal workflow can only post approval gates to its owner's DM channel.")
     else:
         if ch_guild is None or str(ch_guild.id) != str(wf.guild_id):
             raise PermissionError("Cross-guild approval channel send blocked.")

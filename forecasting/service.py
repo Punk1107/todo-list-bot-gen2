@@ -290,7 +290,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE sprint_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params: tuple = (int(sprint_id), uid)
@@ -298,7 +298,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE milestone_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params = (int(milestone_id), uid)
@@ -306,7 +306,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE project_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params = (int(resolved_project_id), uid)
@@ -314,23 +314,41 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE owner_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review')
                      LIMIT 500"""
         rem_params = (uid,)
 
     if resolved_project_id is not None:
-        hist_sql = """SELECT COALESCE(completed_at, updated_at) AS comp_dt,
-                             COALESCE(story_points, 0) AS sp
-                      FROM tasks
-                      WHERE project_id = $1 AND status = 'Completed' AND is_deleted = FALSE
-                        AND COALESCE(completed_at, updated_at) >= $2
-                      LIMIT 2000"""
-        hist_params: tuple = (int(resolved_project_id), hist_start_naive)
-        status_sql = """SELECT status, COUNT(*) AS cnt
-                        FROM tasks
-                        WHERE project_id = $1 AND is_deleted = FALSE
-                        GROUP BY status"""
-        status_params: tuple = (int(resolved_project_id),)
+        if user_id is not None:
+            hist_sql = """SELECT COALESCE(completed_at, updated_at) AS comp_dt,
+                                 COALESCE(story_points, 0) AS sp
+                          FROM tasks
+                          WHERE project_id = $1 AND status = 'Completed' AND is_deleted = FALSE
+                            AND COALESCE(completed_at, updated_at) >= $2
+                            AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)
+                          LIMIT 2000"""
+            hist_params: tuple = (int(resolved_project_id), hist_start_naive, uid)
+            status_sql = """SELECT status, COUNT(*) AS cnt
+                            FROM tasks
+                            WHERE project_id = $1 AND is_deleted = FALSE
+                              AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+                            GROUP BY status"""
+            status_params: tuple = (int(resolved_project_id), uid)
+        else:
+            hist_sql = """SELECT COALESCE(completed_at, updated_at) AS comp_dt,
+                                 COALESCE(story_points, 0) AS sp
+                          FROM tasks
+                          WHERE project_id = $1 AND status = 'Completed' AND is_deleted = FALSE
+                            AND COALESCE(completed_at, updated_at) >= $2
+                            AND COALESCE(is_private, FALSE) = FALSE
+                          LIMIT 2000"""
+            hist_params = (int(resolved_project_id), hist_start_naive)
+            status_sql = """SELECT status, COUNT(*) AS cnt
+                            FROM tasks
+                            WHERE project_id = $1 AND is_deleted = FALSE
+                              AND COALESCE(is_private, FALSE) = FALSE
+                            GROUP BY status"""
+            status_params = (int(resolved_project_id),)
         pred_sql = """SELECT prediction_id, target_date, predicted_prob, actual_outcome
                       FROM forecast_predictions
                       WHERE project_id = $1
@@ -405,7 +423,7 @@ async def simulate_sprint_or_milestone(
     counts = {str(r["status"]): int(r["cnt"] or 0) for r in (status_rows or [])}
     comp_c = counts.get("Completed", 0)
     canc_c = counts.get("Cancelled", 0)
-    inprog_c = counts.get("In_Progress", 0)
+    inprog_c = counts.get("In_Progress", 0) + counts.get("In_Review", 0)
     markov = solve_absorbing_markov(
         pending_to_inprog=inprog_c + comp_c // 2,
         pending_to_completed=max(0, comp_c - comp_c // 2),
@@ -714,15 +732,28 @@ async def detect_velocity_drift(
         if proj.get("owner_id") and str(proj["owner_id"]) not in lead_user_ids:
             lead_user_ids.insert(0, str(proj["owner_id"]))
 
-        task_rows = await db.afetchall(
-            """SELECT status, priority, created_at,
-                      COALESCE(completed_at, updated_at) AS comp_dt
-               FROM tasks
-               WHERE project_id = $1 AND is_deleted = FALSE
-                 AND (created_at >= $2 OR (status = 'Completed' AND COALESCE(completed_at, updated_at) >= $2))
-               LIMIT 3000""",
-            (int(project_id), cutoff_naive),
-        )
+        if user_id is not None:
+            task_rows = await db.afetchall(
+                """SELECT status, priority, created_at,
+                          COALESCE(completed_at, updated_at) AS comp_dt
+                   FROM tasks
+                   WHERE project_id = $1 AND is_deleted = FALSE
+                     AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)
+                     AND (created_at >= $2 OR (status = 'Completed' AND COALESCE(completed_at, updated_at) >= $2))
+                   LIMIT 3000""",
+                (int(project_id), cutoff_naive, uid),
+            )
+        else:
+            task_rows = await db.afetchall(
+                """SELECT status, priority, created_at,
+                          COALESCE(completed_at, updated_at) AS comp_dt
+                   FROM tasks
+                   WHERE project_id = $1 AND is_deleted = FALSE
+                     AND COALESCE(is_private, FALSE) = FALSE
+                     AND (created_at >= $2 OR (status = 'Completed' AND COALESCE(completed_at, updated_at) >= $2))
+                   LIMIT 3000""",
+                (int(project_id), cutoff_naive),
+            )
     else:
         task_rows = await db.afetchall(
             """SELECT status, priority, created_at,
@@ -886,7 +917,7 @@ async def analyze_workload_contention(
                       ) AS is_federated
                FROM tasks t
                LEFT JOIN projects p ON p.project_id = t.project_id
-               WHERE t.status IN ('Pending', 'In_Progress')
+               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
                  AND t.is_deleted = FALSE
                  AND t.deadline IS NOT NULL
                  AND (
@@ -909,7 +940,7 @@ async def analyze_workload_contention(
                       ) AS is_federated
                FROM tasks t
                JOIN projects p ON p.project_id = t.project_id
-               WHERE t.status IN ('Pending', 'In_Progress')
+               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
                  AND t.is_deleted = FALSE
                  AND COALESCE(t.is_private, FALSE) = FALSE
                  AND t.deadline IS NOT NULL
@@ -921,12 +952,19 @@ async def analyze_workload_contention(
                      )
                  )
                  AND (
+                     p.owner_id = $3
+                     OR EXISTS (
+                         SELECT 1 FROM project_members pm
+                         WHERE pm.project_id = p.project_id AND pm.user_id = $3
+                     )
+                 )
+                 AND (
                      t.owner_id = $1
                      OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.task_id AND ta.user_id = $1)
                      OR EXISTS (SELECT 1 FROM task_assignees ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = $1)
                  )
                LIMIT 500""",
-            (t_uid, str(guild_id)),
+            (t_uid, str(guild_id), v_uid),
         )
 
     day_raw = [0.0] * horizon

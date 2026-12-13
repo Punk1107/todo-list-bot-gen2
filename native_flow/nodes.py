@@ -13,6 +13,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 import re
 from typing import Any, Optional
 
@@ -420,7 +421,10 @@ async def execute_node(
     # ── Feature 78: Durable Wait & Approval Gate Nodes ──
     if kind == "wait":
         delay_mins = float(cfg.get("minutes") or 0) + float(cfg.get("hours") or 0) * 60.0 + float(cfg.get("days") or 0) * 1440.0
-        resume_at = datetime.now(timezone.utc) + timedelta(minutes=max(1.0, delay_mins))
+        if not math.isfinite(delay_mins):
+            raise ValueError("Wait delay must be a finite number.")
+        delay_mins = min(max(1.0, delay_mins), 365.0 * 1440.0)
+        resume_at = datetime.now(timezone.utc) + timedelta(minutes=delay_mins)
         if ctx.dry_run:
             return NodeOutput(ports={"main": [{**it, "_dry_run_wait_until": resume_at.isoformat()} for it in items]})
         return NodeOutput(
@@ -430,8 +434,11 @@ async def execute_node(
 
     if kind == "approval":
         timeout_h = float(cfg.get("timeout_hours") or 24.0)
+        if not math.isfinite(timeout_h):
+            raise ValueError("Approval timeout_hours must be a finite number.")
+        timeout_h = min(max(0.1, timeout_h), 720.0)
         quorum_n = max(1, int(cfg.get("quorum_n") or 1))
-        resume_at = datetime.now(timezone.utc) + timedelta(hours=max(0.1, timeout_h))
+        resume_at = datetime.now(timezone.utc) + timedelta(hours=timeout_h)
         cid = str(cfg.get("channel_id") or "")
         if cid:
             check_runtime_manifest(ctx.workflow.manifest, channel_id=cid)
@@ -440,8 +447,12 @@ async def execute_node(
                 if ch is not None:
                     ch_guild = getattr(ch, "guild", None)
                     if ctx.workflow.guild_id is None:
-                        if ch_guild is not None:
-                            raise PermissionError("Personal workflow cannot post approval gates to guild channels.")
+                        if not (
+                            isinstance(ch, discord.DMChannel)
+                            and ch.recipient is not None
+                            and str(ch.recipient.id) == str(ctx.workflow.owner_id)
+                        ):
+                            raise PermissionError("Personal workflow can only post approval gates to its owner's DM channel.")
                     else:
                         if ch_guild is None or str(ch_guild.id) != str(ctx.workflow.guild_id):
                             raise PermissionError("Cross-guild approval channel send blocked.")
@@ -548,13 +559,19 @@ async def execute_node(
         sub_wf = await nf_store.get_workflow(target_wf_id)
         if not sub_wf:
             raise ValueError(f"Sub-workflow #{target_wf_id} not found.")
+        if sub_wf.status != "active":
+            raise PermissionError(f"Sub-workflow #{target_wf_id} is not active.")
         if ctx.workflow.guild_id is not None:
             if sub_wf.guild_id != ctx.workflow.guild_id:
                 raise PermissionError(
                     f"Sub-workflow #{target_wf_id} belongs to a different server."
                 )
+            if str(sub_wf.owner_id) != str(ctx.workflow.owner_id) and not _is_workflow_owner_guild_admin(ctx):
+                raise PermissionError(
+                    f"Only workflow owner or guild admin can invoke sub-workflow #{target_wf_id}."
+                )
         else:
-            if sub_wf.guild_id is not None or sub_wf.owner_id != ctx.workflow.owner_id:
+            if sub_wf.guild_id is not None or str(sub_wf.owner_id) != str(ctx.workflow.owner_id):
                 raise PermissionError(
                     f"Personal workflow cannot invoke sub-workflow #{target_wf_id}."
                 )
@@ -796,8 +813,12 @@ async def _exec_action_discord(node: NodeDef, items: list[dict[str, Any]], ctx: 
             if ch and hasattr(ch, "send"):
                 ch_guild = getattr(ch, "guild", None)
                 if ctx.workflow.guild_id is None:
-                    if ch_guild is not None:
-                        raise PermissionError("Personal workflow cannot send embeds to guild channels.")
+                    if not (
+                        isinstance(ch, discord.DMChannel)
+                        and ch.recipient is not None
+                        and str(ch.recipient.id) == str(ctx.workflow.owner_id)
+                    ):
+                        raise PermissionError("Personal workflow can only send embeds to its owner's DM channel.")
                 else:
                     if ch_guild is None or not str(ctx.workflow.guild_id).isdigit() or ch_guild.id != int(ctx.workflow.guild_id):
                         raise PermissionError("Cross-guild channel send blocked.")
@@ -809,6 +830,18 @@ async def _exec_action_discord(node: NodeDef, items: list[dict[str, Any]], ctx: 
                 await ch.send(embed=emb)
         elif op == "send_dm":
             target_uid = str(rendered.get("user_id") or it.get("owner_id") or ctx.workflow.owner_id)
+            if ctx.workflow.guild_id is None:
+                if target_uid != str(ctx.workflow.owner_id):
+                    raise PermissionError("Personal workflow can only DM its own owner.")
+            else:
+                if target_uid != str(ctx.workflow.owner_id) and not _is_workflow_owner_guild_admin(ctx):
+                    raise PermissionError("Only guild admins can DM other users from a guild workflow.")
+                if ctx.bot is not None:
+                    if not str(ctx.workflow.guild_id).isdigit() or not target_uid.isdigit():
+                        raise PermissionError("Invalid guild or target user for workflow DM.")
+                    guild = ctx.bot.get_guild(int(ctx.workflow.guild_id))
+                    if guild is None or guild.get_member(int(target_uid)) is None:
+                        raise PermissionError("Workflow can only DM members of its guild.")
             from discord_native import dnd_service
             await dnd_service.deliver_or_queue_dm(
                 ctx.bot,

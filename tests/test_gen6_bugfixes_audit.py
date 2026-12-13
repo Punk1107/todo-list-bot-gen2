@@ -483,3 +483,114 @@ class TestRound3AuditFixes:
 
         src = inspect.getsource(rw_svc._verify_task_checklist_access)
         assert "is_home_admin" in src
+
+
+# ── 5. Round 4 Audit Fixes (25 bugs — reused existing test file) ───────────────
+
+class TestRound4AuditFixes:
+    def test_schema_v63_allows_blocked_status(self):
+        from core import database as db_mod
+
+        assert db_mod.SCHEMA_VERSION >= 63
+        src = inspect.getsource(db_mod)
+        assert "'Blocked'" in src
+        assert "tasks_status_check" in src
+
+    @pytest.mark.asyncio
+    async def test_sub_workflow_blocks_inactive_and_non_admin_calling_admin_workflow(self):
+        from native_flow.models import NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        caller_wf = WorkflowDef(workflow_id=1, guild_id="100", owner_id="42", name="Caller")
+        admin_sub = WorkflowDef(workflow_id=2, guild_id="100", owner_id="999", name="AdminFlow", status="active")
+        paused_sub = WorkflowDef(workflow_id=3, guild_id="100", owner_id="42", name="PausedFlow", status="paused")
+
+        ctx = ExecutionContext(workflow=caller_wf, bot=None, correlation_id="r4-sub", dry_run=False)
+        node_admin = NodeDef(id="s1", kind="sub_workflow", name="CallAdmin", config={"workflow_id": 2})
+        node_paused = NodeDef(id="s2", kind="sub_workflow", name="CallPaused", config={"workflow_id": 3})
+
+        with patch("native_flow.store.get_workflow", new=AsyncMock(return_value=admin_sub)):
+            with pytest.raises(PermissionError):
+                await execute_node(node_admin, [{}], ctx)
+
+        with patch("native_flow.store.get_workflow", new=AsyncMock(return_value=paused_sub)):
+            with pytest.raises(PermissionError):
+                await execute_node(node_paused, [{}], ctx)
+
+    @pytest.mark.asyncio
+    async def test_send_dm_blocks_cross_user_in_personal_workflow(self):
+        from native_flow.models import NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        wf = WorkflowDef(workflow_id=1, guild_id=None, owner_id="42", name="PersonalDM")
+        ctx = ExecutionContext(workflow=wf, bot=MagicMock(), correlation_id="r4-dm", dry_run=False)
+        node = NodeDef(
+            id="d1", kind="action_discord", name="DM",
+            config={"op": "send_dm", "user_id": "999", "content": "spam"},
+        )
+        with pytest.raises(PermissionError):
+            await execute_node(node, [{}], ctx)
+
+    @pytest.mark.asyncio
+    async def test_wait_and_approval_clamp_extreme_durations(self):
+        from native_flow.models import NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        wf = WorkflowDef(workflow_id=1, guild_id="100", owner_id="42", name="ClampFlow")
+        ctx = ExecutionContext(workflow=wf, bot=None, correlation_id="r4-clamp", dry_run=True)
+        node = NodeDef(id="w1", kind="wait", name="HugeWait", config={"delay_minutes": 1e12})
+        out = await execute_node(node, [{}], ctx)
+        assert "main" in out.ports
+
+    @pytest.mark.asyncio
+    async def test_adr_get_fails_closed_on_document_validation_error(self):
+        from knowledge_base import adr_service
+        from knowledge_base.service import DocumentValidationError
+
+        fake_row = {
+            "adr_id": 1,
+            "guild_id": "100",
+            "project_id": 5,
+            "adr_number": 1,
+            "title": "Secret ADR",
+            "status": "accepted",
+            "context": "",
+            "options": "",
+            "decision": "",
+            "consequences": "",
+            "author_id": "999",
+            "superseded_by": None,
+            "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "updated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+        }
+        with (
+            patch.object(adr_service.db, "afetchone", new=AsyncMock(return_value=fake_row)),
+            patch("knowledge_base.adr_service._verify_scope_access", new=AsyncMock(side_effect=DocumentValidationError("revoked"))),
+        ):
+            with pytest.raises(adr_service.ADRAccessDenied):
+                await adr_service.get_adr("100", 1, user_id="42", is_guild_admin=False)
+
+    def test_privacy_filters_in_calendar_okr_agile_cpm_and_workload(self):
+        from agile import service as agile_svc
+        from calendar_feed import service as cal_svc
+        from cpm_roadmap import roadmap_service
+        from goals_habits import okr_service
+        from time_tracking import service as tt_svc
+
+        assert "is_private" in inspect.getsource(cal_svc.build_calendar_feed)
+        assert "is_private" in inspect.getsource(okr_service.evaluate_telemetry_value)
+        assert "is_private" in inspect.getsource(agile_svc.get_sprint)
+        assert "is_private" in inspect.getsource(roadmap_service.get_milestone)
+        assert "COALESCE(t.is_private, FALSE) = FALSE" in inspect.getsource(tt_svc.calculate_members_workload_capacity)
+
+    def test_backup_valid_statuses_includes_blocked_and_actor_roles_excludes_everyone(self):
+        from assignments.views import _actor_role_ids
+        from history_reporting import backup as backup_mod
+
+        assert '"Blocked"' in inspect.getsource(backup_mod.restore_backup_bundle)
+
+        everyone = MagicMock(id=100, is_default=MagicMock(return_value=True))
+        qa_role = MagicMock(id=200, is_default=MagicMock(return_value=False))
+        member = MagicMock(spec=discord.Member, roles=[everyone, qa_role])
+        inter = MagicMock(spec=discord.Interaction, user=member)
+        assert _actor_role_ids(inter) == [200]

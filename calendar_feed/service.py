@@ -130,6 +130,7 @@ async def build_calendar_feed(token: str) -> str:
              AND deadline IS NOT NULL
              AND NULLIF(TRIM(deadline), '') IS NOT NULL
              AND is_deleted = FALSE
+             AND COALESCE(is_private, FALSE) = FALSE
              AND status NOT IN ('Completed', 'Cancelled')
            ORDER BY deadline ASC, task_id ASC
            LIMIT 500""",

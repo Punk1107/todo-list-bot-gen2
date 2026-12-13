@@ -205,7 +205,11 @@ def build_epic_embed(epic: Epic, tasks: list[dict[str, Any]], lang: str = "th") 
             tid = t_info["task_id"]
             name = str(t_info["task"])[:40]
             pts = f"({t_info['story_points']} pts)" if t_info.get("story_points") else ""
-            status_ico = "✅" if t_info["status"] == "Completed" else ("⚡" if t_info["status"] == "In_Progress" else "📋")
+            status_ico = (
+                "✅" if t_info["status"] == "Completed"
+                else ("⚡" if t_info["status"] in ("In_Progress", "In Progress")
+                      else ("🔎" if t_info["status"] == "In_Review" else "📋"))
+            )
             block = [f"{status_ico} `#{tid}` **{name}** {pts}"]
 
             # Subtasks indentation

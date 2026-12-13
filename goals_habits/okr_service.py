@@ -367,7 +367,9 @@ async def evaluate_telemetry_value(
                 COUNT(*) FILTER (WHERE status = 'Completed') AS done_cnt,
                 COUNT(*) FILTER (WHERE status <> 'Cancelled') AS total_cnt
               FROM tasks
-             WHERE project_id = $1 AND COALESCE(is_deleted, FALSE) = FALSE
+             WHERE project_id = $1
+               AND COALESCE(is_deleted, FALSE) = FALSE
+               AND COALESCE(is_private, FALSE) = FALSE
             """,
             (pid,),
         )
@@ -389,6 +391,7 @@ async def evaluate_telemetry_value(
                   FROM tasks
                  WHERE project_id = $1
                    AND COALESCE(is_deleted, FALSE) = FALSE
+                   AND COALESCE(is_private, FALSE) = FALSE
                    AND COALESCE(tags, '') ILIKE $2
                 """,
                 (int(pid), f"%{tag}%"),

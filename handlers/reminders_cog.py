@@ -80,7 +80,7 @@ async def _build_digest_embed(
         db.afetchall(
             f"""SELECT task_id, task, deadline, priority
                FROM tasks
-               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND is_deleted=FALSE
                  AND deadline BETWEEN $2 AND $3{scope_sql}
                ORDER BY priority DESC, deadline ASC LIMIT 10""",
             today_params,
@@ -89,13 +89,13 @@ async def _build_digest_embed(
             f"""SELECT COUNT(*) AS pending_total,
                       COUNT(*) FILTER (WHERE deadline < $2) AS overdue_count
                FROM tasks
-               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE{count_scope_sql}""",
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND is_deleted=FALSE{count_scope_sql}""",
             count_params,
         ),
         db.afetchall(
             f"""SELECT task_id, task, deadline, priority
                FROM tasks
-               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review') AND is_deleted=FALSE
+               WHERE owner_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND is_deleted=FALSE
                  AND deadline > $2 AND deadline <= $3{scope_sql}
                ORDER BY deadline ASC LIMIT 3""",
             upcoming_params,
@@ -241,7 +241,7 @@ class DailyDigestView(discord.ui.View):
         now_iso = datetime.now(UTC).isoformat()
         counts_row = await db.afetchone(
             """SELECT COUNT(*) AS total_count,
-                      COUNT(*) FILTER (WHERE status='Pending' AND deadline<$2) AS overdue_count
+                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND deadline<$2) AS overdue_count
                FROM tasks
                WHERE owner_id=$1 AND parent_task_id IS NULL AND is_deleted=FALSE""",
             (uid, now_iso),
@@ -346,7 +346,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                           COALESCE(u.dnd_end, '07:30') AS dnd_end
                    FROM tasks t
                    JOIN users u ON t.owner_id = u.user_id
-                   WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
+                   WHERE t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                      AND t.is_deleted = FALSE
                      AND t.deadline <= $1
                      AND t.deadline > $2
@@ -547,7 +547,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 async with conn.transaction():
                     expired = await conn.fetch(
                         """SELECT * FROM tasks
-                           WHERE status IN ('Pending', 'In_Progress', 'In_Review')
+                           WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                              AND is_deleted = FALSE
                              AND (recurring IS NOT NULL OR recurrence_rule IS NOT NULL)
                              AND NULLIF(TRIM(deadline), '') IS NOT NULL
@@ -622,7 +622,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             await conn.execute(
                                 """UPDATE tasks
                                    SET status='Completed', completed_at=NOW(), updated_at=NOW()
-                                   WHERE task_id = ANY($1::int[]) AND status IN ('Pending', 'In_Progress', 'In_Review')""",
+                                   WHERE task_id = ANY($1::int[]) AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')""",
                                 complete_ids,
                             )
                             await conn.executemany(
@@ -637,7 +637,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                                 await conn.execute(
                                     """UPDATE tasks
                                        SET status='Completed', completed_at=NOW(), updated_at=NOW()
-                                       WHERE task_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review')""",
+                                       WHERE task_id=$1 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')""",
                                     tid_c,
                                 )
                                 await conn.execute(
@@ -1014,7 +1014,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
                               COALESCE(u.dnd_end, '07:30') AS dnd_end
                        FROM tasks t
                        JOIN users u ON t.owner_id = u.user_id
-                       WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
+                       WHERE t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                          AND t.is_deleted = FALSE
                          AND t.deadline BETWEEN $1 AND $2
                          AND (t.dm_reminded & $3) = 0

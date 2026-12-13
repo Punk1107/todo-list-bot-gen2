@@ -304,7 +304,7 @@ async def get_sprint(sprint_id: int) -> Optional[Sprint]:
             COALESCE(SUM(t.story_points), 0) AS total_points,
             COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM sprints s
-        LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+        LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE s.sprint_id = $1
         GROUP BY s.sprint_id
         """,
@@ -338,7 +338,7 @@ async def list_sprints(project_id: int, status: Optional[str] = None) -> list[Sp
                 COALESCE(SUM(t.story_points), 0) AS total_points,
                 COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
             FROM sprints s
-            LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+            LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
             WHERE s.project_id = $1 AND s.status = $2
             GROUP BY s.sprint_id
             ORDER BY s.created_at DESC
@@ -356,7 +356,7 @@ async def list_sprints(project_id: int, status: Optional[str] = None) -> list[Sp
                 COALESCE(SUM(t.story_points), 0) AS total_points,
                 COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
             FROM sprints s
-            LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+            LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
             WHERE s.project_id = $1
             GROUP BY s.sprint_id
             ORDER BY
@@ -481,7 +481,7 @@ async def get_velocity_stats(project_id: int) -> VelocityStats:
             s.sprint_id, s.name,
             COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM sprints s
-        LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE
+        LEFT JOIN tasks t ON t.sprint_id = s.sprint_id AND t.is_deleted = FALSE AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE s.project_id = $1 AND s.status = 'closed'
         GROUP BY s.sprint_id, s.name, s.created_at
         ORDER BY s.created_at DESC
@@ -503,7 +503,7 @@ async def get_velocity_stats(project_id: int) -> VelocityStats:
             COUNT(task_id) AS backlog_count,
             COALESCE(SUM(story_points), 0) AS backlog_points
         FROM tasks
-        WHERE project_id = $1 AND sprint_id IS NULL AND is_deleted = FALSE AND status NOT IN ('Completed', 'Cancelled')
+        WHERE project_id = $1 AND sprint_id IS NULL AND is_deleted = FALSE AND status NOT IN ('Completed', 'Cancelled') AND COALESCE(is_private, FALSE) = FALSE
         """,
         (project_id,),
     )
@@ -616,7 +616,7 @@ async def list_epics(project_id: int, status: Optional[str] = None) -> list[Epic
             COALESCE(SUM(t.story_points), 0) AS total_points,
             COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM epics e
-        LEFT JOIN tasks t ON t.epic_id = e.epic_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+        LEFT JOIN tasks t ON t.epic_id = e.epic_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE e.project_id = $1
     """
     params: list[Any] = [project_id]
@@ -643,7 +643,7 @@ async def get_epic(epic_id: int) -> Optional[Epic]:
             COALESCE(SUM(t.story_points), 0) AS total_points,
             COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM epics e
-        LEFT JOIN tasks t ON t.epic_id = e.epic_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+        LEFT JOIN tasks t ON t.epic_id = e.epic_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE e.epic_id = $1
         GROUP BY e.epic_id
         """,

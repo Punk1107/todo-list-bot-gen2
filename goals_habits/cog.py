@@ -321,7 +321,11 @@ class GoalsHabitsCog(commands.Cog, name="Goals & Habits"):
             return
 
         embeds = [gh_views.build_okr_embed(o) for o in objs[:3]]
-        view = gh_views.GoalOkrView(uid, objs[0].objective_id) if len(objs) == 1 else None
+        view = (
+            gh_views.GoalOkrView(uid, objs[0].objective_id, guild_id=gid, is_guild_admin=is_admin)
+            if len(objs) == 1
+            else None
+        )
         if view is not None:
             await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
         else:

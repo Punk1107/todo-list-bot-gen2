@@ -195,7 +195,7 @@ async def compute_weekly_snapshot(
     tasks_list = list(task_rows or [])
     total_tasks = len(tasks_list)
     completed_tasks = [r for r in tasks_list if r.get("status") == "Completed"]
-    pending_count = sum(1 for r in tasks_list if r.get("status") in ("Pending", "In_Progress"))
+    pending_count = sum(1 for r in tasks_list if r.get("status") in ("Pending", "In_Progress", "In_Review", "Blocked"))
     cancelled_count = sum(1 for r in tasks_list if r.get("status") == "Cancelled")
     completed_count = len(completed_tasks)
 

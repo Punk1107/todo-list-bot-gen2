@@ -2992,7 +2992,7 @@ class TestRound9SystemWideBugfixes:
             await snz_view.confirm.callback(inter)
             sql = mock_snz.await_args.args[0]
             assert "is_deleted=FALSE" in sql
-            assert "status IN ('Pending', 'In_Progress', 'In_Review')" in sql
+            assert "status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')" in sql
             mock_inv.assert_called_once_with(["tasks"])
 
         # Also check UPDATE 0 returns task_not_found instead of claiming success
@@ -3900,7 +3900,7 @@ class TestRound12SystemWideBugfixes:
         ):
             await rcog.recurring_loop.coro(rcog)
             upd_sql = fake_conn.execute.await_args_list[0].args[0]
-            assert "status IN ('Pending', 'In_Progress', 'In_Review')" in upd_sql
+            assert "status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')" in upd_sql
             mock_inv.assert_called_with("tasks")
 
         # 2. ReactionCog._handle_quick_complete routes through gamification_service & scopes DM to guild_id IS NULL

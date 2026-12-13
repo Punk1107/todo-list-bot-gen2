@@ -319,12 +319,19 @@ LIMIT {limit_placeholder}
             clauses.append(f"t.owner_id = {p(f.owner_id)}")
             clauses.append(f"t.guild_id = {p(f.guild_id)}")
         elif f.guild_id:
-            clauses.append(f"t.guild_id = {p(f.guild_id)}")
+            gid_ph = p(f.guild_id)
+            clauses.append(f"t.guild_id = {gid_ph}")
             clauses.append("COALESCE(t.is_private, FALSE) = FALSE")
             if f.caller_id:
                 caller_ph = p(f.caller_id)
                 if f.is_guild_admin:
-                    clauses.append(f"(t.project_id IS NOT NULL OR t.owner_id = {caller_ph})")
+                    clauses.append(
+                        f"(t.owner_id = {caller_ph} OR ("
+                        f"t.project_id IS NOT NULL AND ("
+                        f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND (p.guild_id = {gid_ph} OR p.owner_id = {caller_ph})) "
+                        f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {caller_ph})"
+                        f")))"
+                    )
                 else:
                     clauses.append(
                         f"(t.owner_id = {caller_ph} OR ("

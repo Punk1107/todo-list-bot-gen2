@@ -109,7 +109,7 @@ async def task_autocomplete(
                FROM tasks
                WHERE owner_id=$1
                  AND is_deleted = FALSE
-                 AND status IN ('Pending', 'In_Progress', 'In_Review')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                  AND parent_task_id IS NULL
                  AND (task ILIKE $2 OR CAST(task_id AS TEXT) ILIKE $2)
                ORDER BY
@@ -124,7 +124,7 @@ async def task_autocomplete(
                FROM tasks
                WHERE owner_id=$1
                  AND is_deleted = FALSE
-                 AND status IN ('Pending', 'In_Progress', 'In_Review')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                  AND parent_task_id IS NULL
                ORDER BY
                  CASE WHEN deadline < $2 THEN 0 ELSE 1 END,
@@ -604,7 +604,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         now_iso = datetime.now(timezone.utc).isoformat()
         stats_row = await db.afetchone(
             """SELECT COUNT(*) AS total_count,
-                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
+                      COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND NULLIF(TRIM(deadline), '') IS NOT NULL AND deadline < $2) AS overdue_count
                FROM tasks
                WHERE (
                    owner_id=$1
@@ -696,17 +696,20 @@ class TasksCog(commands.Cog, name="Tasks"):
             return
 
         owner_uid = str(row["owner_id"]) if "owner_id" in row.keys() and row["owner_id"] else uid
-        # Fetch categories for the Category Select dropdown
-        categories = await db.afetchall(
-            "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
-            (owner_uid,),
-        )
+        # Fetch categories for the Category Select dropdown (owner-only to avoid leaking owner's private categories)
+        categories = None
+        if owner_uid == uid:
+            cat_rows = await db.afetchall(
+                "SELECT * FROM categories WHERE owner_id=$1 OR owner_id='system' ORDER BY name",
+                (owner_uid,),
+            )
+            categories = list(cat_rows)
 
         embed = await _async_build_task_embed(row, lang, tz_name)
         view  = TaskActionView(
             task_id, owner_uid, lang,
             is_pinned=bool(row["is_pinned"]) if "is_pinned" in row.keys() else False,
-            categories=list(categories),
+            categories=categories,
             current_cat_id=row["category_id"],
             current_priority=row["priority"] if "priority" in row.keys() else 0,
             timeout=900.0,

@@ -1017,8 +1017,8 @@ class SettingsCog(commands.Cog, name="Settings"):
             """SELECT
                 COUNT(DISTINCT users.user_id)                                         AS total_users,
                 SUM(CASE WHEN tasks.status='Completed' THEN 1 ELSE 0 END)             AS done_tasks,
-                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review')
+                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN tasks.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                           AND NULLIF(TRIM(tasks.deadline), '') IS NOT NULL
                           AND tasks.deadline < $1
                          THEN 1 ELSE 0 END)                                           AS overdue

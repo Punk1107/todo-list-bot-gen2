@@ -963,7 +963,7 @@ async def get_weekly_retrospective_data(
 
     pending_tasks = [
         t for t in user_tasks
-        if str(t.get("status", "")).lower() in ("pending", "in_progress", "in_review")
+        if str(t.get("status", "")).lower() in ("pending", "in_progress", "in_review", "blocked")
     ]
     total_active_week = completed_tasks_count + len(pending_tasks)
 

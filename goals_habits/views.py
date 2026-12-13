@@ -207,18 +207,32 @@ def build_okr_embed(obj: GoalObjectiveItem) -> discord.Embed:
 
 
 class GoalOkrView(discord.ui.View):
-    def __init__(self, user_id: str, objective_id: int) -> None:
+    def __init__(
+        self,
+        user_id: str,
+        objective_id: int,
+        *,
+        guild_id: Optional[str] = None,
+        is_guild_admin: bool = False,
+    ) -> None:
         super().__init__(timeout=600)
         self.user_id = str(user_id)
         self.objective_id = int(objective_id)
+        self.guild_id = guild_id
+        self.is_guild_admin = bool(is_guild_admin)
 
     @discord.ui.button(label="Sync Live Telemetry", emoji="🔄", style=discord.ButtonStyle.primary)
     async def btn_sync(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message(t("permission_denied", "en"), ephemeral=True)
+            return
         await interaction.response.defer()
         objs = await okr_service.get_objectives_dashboard(
             self.user_id,
             objective_id=self.objective_id,
+            guild_id=self.guild_id,
             sync_telemetry=True,
+            is_guild_admin=self.is_guild_admin,
         )
         if not objs:
             return
