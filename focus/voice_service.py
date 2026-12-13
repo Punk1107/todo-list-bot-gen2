@@ -299,7 +299,12 @@ async def start_ambient_stream(
             if err:
                 log.warning("Ambient playback ended with error in guild %s: %s", guild.id, err)
 
-        vc.play(source, after=_after_play)
+        try:
+            vc.play(source, after=_after_play)
+        except Exception:
+            _ACTIVE_AMBIENT_STREAMS.pop(guild.id, None)
+            source.cleanup()
+            raise
         return state
 
 
@@ -402,6 +407,9 @@ async def play_chime_in_voice(
         vc: Optional[discord.VoiceClient] = None
         resume_ambient = _ACTIVE_AMBIENT_STREAMS.get(guild.id)
         keep_connected = bool(resume_ambient and resume_ambient.channel_id == voice_channel.id)
+        if resume_ambient is not None and not keep_connected:
+            # Do not hijack or disconnect an active ambient stream in a different channel
+            return
         try:
             bot_member = guild.me
             if bot_member is None:
@@ -434,17 +442,29 @@ async def play_chime_in_voice(
                 vc.play(source)
                 await asyncio.sleep(duration + 0.25)
 
-            if keep_connected and resume_ambient is not None and vc and vc.is_connected():
-                # Resume fresh ambient soundscape seamlessly in same channel
-                new_src = audio_synth.AmbientSoundscapeSource(
-                    mode=resume_ambient.source.mode,
-                    volume=resume_ambient.source.volume,
-                )
-                resume_ambient.source.cleanup()
-                resume_ambient.source = new_src
-                vc.play(new_src)
+            if keep_connected and resume_ambient is not None:
+                if vc and vc.is_connected():
+                    # Resume fresh ambient soundscape seamlessly in same channel
+                    new_src = audio_synth.AmbientSoundscapeSource(
+                        mode=resume_ambient.source.mode,
+                        volume=resume_ambient.source.volume,
+                    )
+                    try:
+                        vc.play(new_src)
+                    except Exception:
+                        new_src.cleanup()
+                        raise
+                    resume_ambient.source.cleanup()
+                    resume_ambient.source = new_src
+                else:
+                    _ACTIVE_AMBIENT_STREAMS.pop(guild.id, None)
+                    resume_ambient.source.cleanup()
         except Exception as exc:
             log.debug("Could not play voice chime in channel %s: %s", voice_channel.id, exc)
+            if keep_connected and resume_ambient is not None:
+                if _ACTIVE_AMBIENT_STREAMS.get(guild.id) is resume_ambient and (vc is None or not vc.is_playing()):
+                    _ACTIVE_AMBIENT_STREAMS.pop(guild.id, None)
+                    resume_ambient.source.cleanup()
         finally:
             if not keep_connected:
                 try:

@@ -1140,7 +1140,7 @@ class TasksCog(commands.Cog, name="Tasks"):
         from time_tracking import service as tt_service
         from time_tracking.views import build_estimation_analytics_embed
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         target_uid = str(member.id) if member else None
@@ -1148,9 +1148,10 @@ class TasksCog(commands.Cog, name="Tasks"):
 
         is_admin = bool(
             interaction.guild
-            and getattr(interaction.user, "guild_permissions", None)
-            and interaction.user.guild_permissions.administrator
+            and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
         )
+        is_home_admin = False
+        query_guild_id = gid
         if project_id is not None:
             if not gid:
                 await interaction.followup.send(t("proj_guild_only", lang), ephemeral=True)
@@ -1169,6 +1170,7 @@ class TasksCog(commands.Cog, name="Tasks"):
                 if role is None:
                     await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
                     return
+            query_guild_id = str(proj.guild_id)
 
         if not gid and not target_uid:
             target_uid = uid
@@ -1182,16 +1184,15 @@ class TasksCog(commands.Cog, name="Tasks"):
                 else (interaction.guild.name if interaction.guild else "Personal Tasks")
             )
         )
-        # Public guild response: exclude other users' private tasks (pass viewer_id=None in public guild channel unless DM)
         data = await tt_service.calculate_estimation_accuracy(
             project_id=project_id,
             user_id=target_uid,
-            guild_id=gid,
-            viewer_id=uid if not gid else None,
-            is_guild_admin=False if gid else is_admin,
+            guild_id=query_guild_id,
+            viewer_id=uid,
+            is_guild_admin=(is_home_admin if project_id is not None else is_admin),
         )
         embed = build_estimation_analytics_embed(data, scope_title=scope_title, lang=lang)
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @stats_group.command(
         name="radar",

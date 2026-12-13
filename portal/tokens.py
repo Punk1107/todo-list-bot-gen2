@@ -140,6 +140,8 @@ def verify_ephemeral_token(
     """
     if not token or "." not in token or token.count(".") != 1:
         raise PortalTokenError("invalid", "Invalid or missing portal access token.")
+    if not token.isascii():
+        raise PortalTokenError("invalid", "Malformed portal access token.")
 
     payload_b64, sig_b64 = token.split(".", 1)
     if not payload_b64 or not sig_b64:

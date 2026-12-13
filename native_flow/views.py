@@ -168,6 +168,12 @@ class PersistentApprovalView(ui.View):
         await interaction.response.send_modal(_RejectReasonModal(self.suspend_id))
 
 
+def _interaction_matches_workflow_scope(interaction: discord.Interaction, wf: Any) -> bool:
+    if wf.guild_id is not None:
+        return interaction.guild_id is not None and str(interaction.guild_id) == str(wf.guild_id)
+    return str(wf.owner_id) == str(interaction.user.id)
+
+
 # ── Feature 89: Persistent Discord Button & Form Trigger Panels ───────────────
 
 class _PanelFormModal(ui.Modal):
@@ -194,6 +200,9 @@ class _PanelFormModal(ui.Modal):
         wf = await nf_store.get_workflow(self.workflow_id)
         if not wf or wf.status != "active":
             await interaction.followup.send("⚠️ This workflow is currently inactive.", ephemeral=True)
+            return
+        if not _interaction_matches_workflow_scope(interaction, wf):
+            await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
             return
         payload = {k: ti.value for k, ti in self._inputs}
         payload["user_id"] = str(interaction.user.id)
@@ -241,6 +250,9 @@ class PersistentPanelTriggerView(ui.View):
         wf = await nf_store.get_workflow(self.workflow_id)
         if not wf or wf.status != "active":
             await interaction.followup.send("⚠️ This workflow is currently inactive.", ephemeral=True)
+            return
+        if not _interaction_matches_workflow_scope(interaction, wf):
+            await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
             return
         payload = {
             "user_id": str(interaction.user.id),

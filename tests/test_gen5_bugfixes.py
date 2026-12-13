@@ -1126,8 +1126,9 @@ class TestRound4SystemWideBugfixes:
         ):
             await cog.stats_estimation.callback(cog, inter, project_id=7, member=None)
             mock_get_proj.assert_awaited_once_with(7, "999")
+            inter.response.defer.assert_awaited_once_with(ephemeral=True)
             mock_calc.assert_awaited_once_with(
-                project_id=7, user_id=None, guild_id="999", viewer_id=None, is_guild_admin=False
+                project_id=7, user_id=None, guild_id="999", viewer_id="111", is_guild_admin=False
             )
 
         with patch.object(tt_service.db, "fetchall", new=AsyncMock(return_value=[])) as mock_fetchall:

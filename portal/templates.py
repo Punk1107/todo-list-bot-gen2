@@ -104,6 +104,7 @@ def render_board_html(data: BoardViewData) -> str:
     cols = [
         ("Pending", "⏳ Pending", "#9aa3b8"),
         ("In_Progress", "🔄 In Progress", "#5865f2"),
+        ("In_Review", "👀 In Review", "#f0b232"),
         ("Blocked", "🚫 Blocked", "#ed4245"),
         ("Completed", "✅ Completed", "#23a55a"),
     ]
@@ -202,7 +203,7 @@ def render_board_html(data: BoardViewData) -> str:
         "#tab-k:checked ~ .view-k{display:grid}"
         "#tab-g:checked ~ .view-g{display:block}"
         ".search-box{margin-left:auto;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:10px;min-width:220px}"
-        ".view-k{grid-template-columns:repeat(4,minmax(260px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}"
+        ".view-k{grid-template-columns:repeat(5,minmax(240px,1fr));gap:14px;overflow-x:auto;padding-bottom:8px}"
         ".col{background:var(--panel);border:1px solid var(--border);border-radius:12px;display:flex;flex-direction:column;min-height:360px}"
         ".col-hdr{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-weight:700;border-bottom:1px solid var(--border)}"
         ".cnt{background:var(--card);padding:2px 8px;border-radius:999px;font-size:.78rem}"
@@ -222,7 +223,7 @@ def render_board_html(data: BoardViewData) -> str:
         ".g-track{position:relative;height:24px;background:var(--card);border-radius:6px;overflow:hidden}"
         ".g-today{position:absolute;top:0;bottom:0;width:2px;background:#ed4245;z-index:2}"
         ".g-bar{position:absolute;top:3px;height:18px;border-radius:5px;font-size:.7rem;font-weight:700;color:#fff;display:flex;align-items:center;padding:0 6px;white-space:nowrap;overflow:hidden}"
-        "@media(max-width:900px){.view-k{grid-template-columns:repeat(4,82vw)}.g-row{grid-template-columns:130px 1fr}}"
+        "@media(max-width:900px){.view-k{grid-template-columns:repeat(5,82vw)}.g-row{grid-template-columns:130px 1fr}}"
     )
 
     filter_js = (

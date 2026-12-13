@@ -86,6 +86,8 @@ def _normalize_status(raw: Any) -> str:
     low = s.lower().replace(" ", "_")
     if low in ("in_progress", "inprogress", "doing", "active"):
         return "In_Progress"
+    if low in ("in_review", "inreview", "review"):
+        return "In_Review"
     if low in ("blocked", "stuck", "on_hold"):
         return "Blocked"
     if low in ("completed", "done", "closed"):
@@ -894,6 +896,7 @@ async def build_badge_metric(project_id: int, metric: str) -> BadgeMetricData:
               FROM tasks
              WHERE sprint_id = $1
                AND COALESCE(is_deleted, FALSE) = FALSE
+               AND COALESCE(is_private, FALSE) = FALSE
                AND status <> 'Cancelled'
             """,
             (int(sprint["sprint_id"]),),
@@ -932,6 +935,7 @@ async def build_badge_metric(project_id: int, metric: str) -> BadgeMetricData:
               FROM tasks
              WHERE project_id = $1
                AND COALESCE(is_deleted, FALSE) = FALSE
+               AND COALESCE(is_private, FALSE) = FALSE
                AND status <> 'Cancelled'
             """,
             (int(project_id),),

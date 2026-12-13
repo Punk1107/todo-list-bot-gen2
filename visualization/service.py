@@ -45,6 +45,7 @@ async def get_user_7day_activity(user_id: str) -> list[int]:
     """
     today = datetime.now(timezone.utc).date()
     seven_days_ago = today - timedelta(days=6)
+    seven_days_ago_dt = datetime(seven_days_ago.year, seven_days_ago.month, seven_days_ago.day)
 
     query = """
         SELECT DATE(COALESCE(completed_at, updated_at)) AS cdate, COUNT(*) AS cnt
@@ -55,7 +56,7 @@ async def get_user_7day_activity(user_id: str) -> list[int]:
           AND COALESCE(completed_at, updated_at) >= $2
         GROUP BY cdate
     """
-    rows = await db.fetchall(query, str(user_id), seven_days_ago)
+    rows = await db.fetchall(query, str(user_id), seven_days_ago_dt)
     counts_map = {str(r["cdate"]): int(r["cnt"]) for r in rows}
 
     result = []
@@ -404,6 +405,7 @@ async def _compute_6axis_window(
             (SELECT COUNT(*) FROM tasks
               WHERE owner_id = $1 AND project_id IS NOT NULL
                 AND status = 'Completed'
+                AND is_deleted = FALSE
                 AND completed_at >= $4 AND completed_at < $5) AS shared_done
         """,
         (uid, window_start, window_end, win_start_naive, win_end_naive),
@@ -414,6 +416,7 @@ async def _compute_6axis_window(
           FROM tasks
          WHERE owner_id = $1
            AND status = 'Completed'
+           AND is_deleted = FALSE
            AND estimated_hours IS NOT NULL AND estimated_hours > 0
            AND actual_hours IS NOT NULL AND actual_hours > 0
            AND completed_at >= $2 AND completed_at < $3

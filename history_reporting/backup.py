@@ -661,8 +661,8 @@ async def restore_backup_bundle(
             ins_row = await db.afetchone(
                 """INSERT INTO tasks
                        (task, deadline, priority, status, recurring, tags, description,
-                        is_pinned, owner_id, guild_id, category_id, custom_fields, completed_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb,
+                        is_pinned, is_private, owner_id, guild_id, category_id, custom_fields, completed_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb,
                            CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END)
                    RETURNING task_id""",
                 (
@@ -674,6 +674,7 @@ async def restore_backup_bundle(
                     tags,
                     desc,
                     1 if t_item.get("is_pinned") else 0,
+                    bool(t_item.get("is_private", False)),
                     uid,
                     eff_gid,
                     mapped_cat,

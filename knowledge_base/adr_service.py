@@ -173,20 +173,51 @@ async def create_adr(
 
     await ensure_user(author_id)
 
-    max_row = await db.afetchone(
-        "SELECT COALESCE(MAX(adr_number), 0) AS max_num FROM architecture_decisions WHERE guild_id = $1",
-        (guild_id,),
-    )
-    next_num = int((max_row or {}).get("max_num") or 0) + 1
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext($1))",
+                    f"adr:{guild_id}",
+                )
+                max_row = await conn.fetchrow(
+                    "SELECT COALESCE(MAX(adr_number), 0) AS max_num FROM architecture_decisions WHERE guild_id = $1",
+                    guild_id,
+                )
+                next_num = int((max_row["max_num"] if max_row else 0) or 0) + 1
+                inserted = await conn.fetchrow(
+                    """INSERT INTO architecture_decisions
+                           (adr_number, guild_id, project_id, title, status, context, options_text, decision, consequences, author_id)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                       RETURNING adr_id, adr_number, guild_id, project_id, title, status, context,
+                                 options_text, decision, consequences, superseded_by, author_id, created_at, updated_at""",
+                    next_num,
+                    guild_id,
+                    project_id,
+                    clean_title,
+                    norm_status,
+                    clean_ctx,
+                    clean_opt,
+                    clean_dec,
+                    clean_cons,
+                    author_id,
+                )
+                row = dict(inserted)
+    else:
+        max_row = await db.afetchone(
+            "SELECT COALESCE(MAX(adr_number), 0) AS max_num FROM architecture_decisions WHERE guild_id = $1",
+            (guild_id,),
+        )
+        next_num = int((max_row or {}).get("max_num") or 0) + 1
 
-    row = await db.afetchone(
-        """INSERT INTO architecture_decisions
-               (adr_number, guild_id, project_id, title, status, context, options_text, decision, consequences, author_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-           RETURNING adr_id, adr_number, guild_id, project_id, title, status, context,
-                     options_text, decision, consequences, superseded_by, author_id, created_at, updated_at""",
-        (next_num, guild_id, project_id, clean_title, norm_status, clean_ctx, clean_opt, clean_dec, clean_cons, author_id),
-    )
+        row = await db.afetchone(
+            """INSERT INTO architecture_decisions
+                   (adr_number, guild_id, project_id, title, status, context, options_text, decision, consequences, author_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               RETURNING adr_id, adr_number, guild_id, project_id, title, status, context,
+                         options_text, decision, consequences, superseded_by, author_id, created_at, updated_at""",
+            (next_num, guild_id, project_id, clean_title, norm_status, clean_ctx, clean_opt, clean_dec, clean_cons, author_id),
+        )
     db.query_cache.invalidate_table("architecture_decisions")
     await db.alog_action(author_id, "adr_created", str(row["adr_id"]), f"ADR-{next_num:03d} {clean_title}")
     return ArchitectureDecision.from_row(row)

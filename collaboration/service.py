@@ -912,7 +912,8 @@ async def add_project_task(
     )
     db.invalidate_stats(creator_id)
     task = ProjectTask.from_record(row)
-    await log_activity(project_id, guild_id, creator_id, "task_created", task_name)
+    detail = f"#{task.task_id} (private)" if is_private else task_name
+    await log_activity(project_id, guild_id, creator_id, "task_created", detail)
     return task
 
 
@@ -1280,7 +1281,8 @@ async def delete_project_task(
     db.query_cache.invalidate_tables([
         "tasks", "project_task_dependencies", "project_task_role_assignments",
     ])
-    await log_activity(project_id, guild_id, actor_id, "task_deleted", task.task)
+    detail = f"#{task_id} (private)" if getattr(task, "is_private", False) else task.task
+    await log_activity(project_id, guild_id, actor_id, "task_deleted", detail)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1382,7 +1384,8 @@ async def claim_task(
                 (task_id, project_id, target_guild),
             )
     db.query_cache.invalidate_tables(["tasks", "task_assignments", "project_members"])
-    await log_activity(project_id, guild_id, claimer_id, "task_claimed", task.task)
+    detail = f"#{task_id} (private)" if getattr(task, "is_private", False) else task.task
+    await log_activity(project_id, guild_id, claimer_id, "task_claimed", detail)
     return await get_project_task(task_id, project_id, guild_id)
 
 
@@ -1579,7 +1582,12 @@ async def update_task_status(
                     task_id, project_id, target_guild,
                 )
         db.query_cache.invalidate_tables(["tasks"])
-        await log_activity(project_id, guild_id, actor_id, "status_changed", f"{task.task} -> {new_status}")
+        detail = (
+            f"#{task_id} (private) -> {new_status}"
+            if getattr(task, "is_private", False)
+            else f"{task.task} -> {new_status}"
+        )
+        await log_activity(project_id, guild_id, actor_id, "status_changed", detail)
         return await get_project_task(task_id, project_id, guild_id)
 
     if new_status == "In_Progress" and task.status != "In_Progress":

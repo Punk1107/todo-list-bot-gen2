@@ -24,6 +24,7 @@ import discord
 from core.database import db
 from native_flow.math_nodes import bloom_dedup
 from native_flow.models import MAX_HOP_COUNT, WorkflowDef
+from native_flow.sandbox import SandboxSecurityError, validate_safe_regex
 
 log = logging.getLogger(__name__)
 
@@ -48,9 +49,10 @@ def _trigger_matches(node_cfg: dict[str, Any], event_type: str, payload: dict[st
     if req_regex:
         content = str(payload.get("content") or payload.get("task") or "")
         try:
-            if not re.search(req_regex, content):
+            pat, txt = validate_safe_regex(req_regex, content)
+            if not re.search(pat, txt):
                 return False
-        except re.error:
+        except (re.error, SandboxSecurityError):
             return False
 
     req_emoji = str(node_cfg.get("emoji") or "").strip()
@@ -74,6 +76,7 @@ async def dispatch_event(
     event_type: str,
     guild_id: Optional[str],
     payload: dict[str, Any],
+    owner_id: Optional[str] = None,
     correlation_id: Optional[str] = None,
     hop_count: int = 0,
     dedup_key: Optional[str] = None,
@@ -88,16 +91,22 @@ async def dispatch_event(
     if hop_count > MAX_HOP_COUNT:
         log.warning("Causal loop guard dropped event %s (hop_count=%d)", event_type, hop_count)
         return 0
+    if guild_id is None and not owner_id:
+        return 0
 
     corr_id = correlation_id or uuid.uuid4().hex[:16]
     if dedup_key:
-        if bloom_dedup.seen_or_add(f"{event_type}:{guild_id or 'global'}:{dedup_key}"):
+        scope_key = str(guild_id) if guild_id is not None else f"user:{owner_id}"
+        if bloom_dedup.seen_or_add(f"{event_type}:{scope_key}:{dedup_key}"):
             log.debug("Bloom filter suppressed duplicate event %s (%s)", event_type, dedup_key)
             return 0
 
     from native_flow import engine as nf_engine, store as nf_store
 
-    workflows = await nf_store.list_workflows(guild_id, status="active", limit=100)
+    if guild_id is None:
+        workflows = await nf_store.list_workflows(None, owner_id=owner_id, status="active", limit=100)
+    else:
+        workflows = await nf_store.list_workflows(guild_id, status="active", limit=100)
     matched = [w for w in workflows if _workflow_matches_event(w, trigger_kind, event_type, payload)]
     if not matched:
         return 0
@@ -149,6 +158,7 @@ async def emit_internal_event(
     payload: dict[str, Any],
     *,
     guild_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
     correlation_id: Optional[str] = None,
     hop_count: int = 0,
     dedup_key: Optional[str] = None,
@@ -160,6 +170,7 @@ async def emit_internal_event(
             trigger_kind="trigger_event",
             event_type=event_type,
             guild_id=guild_id,
+            owner_id=owner_id,
             payload={**payload, "event_type": event_type},
             correlation_id=correlation_id,
             hop_count=hop_count,
@@ -176,6 +187,7 @@ def fire_internal_event_bg(
     payload: dict[str, Any],
     *,
     guild_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
     dedup_key: Optional[str] = None,
 ) -> None:
     """Schedule ``emit_internal_event`` on the running asyncio loop without blocking callers."""
@@ -186,7 +198,9 @@ def fire_internal_event_bg(
     except RuntimeError:
         return
     loop.create_task(
-        emit_internal_event(bot, event_type, payload, guild_id=guild_id, dedup_key=dedup_key)
+        emit_internal_event(
+            bot, event_type, payload, guild_id=guild_id, owner_id=owner_id, dedup_key=dedup_key
+        )
     )
 
 
@@ -196,6 +210,7 @@ async def emit_signal(
     guild_id: Optional[str],
     topic: str,
     payload: dict[str, Any],
+    owner_id: Optional[str] = None,
     source_workflow_id: Optional[int] = None,
     correlation_id: Optional[str] = None,
     hop_count: int = 0,
@@ -208,6 +223,8 @@ async def emit_signal(
     corr_id = correlation_id or uuid.uuid4().hex[:16]
     if hop_count > MAX_HOP_COUNT:
         log.warning("Signal '%s' blocked by causal loop guard (hop_count=%d)", topic, hop_count)
+        return 0
+    if guild_id is None and not owner_id:
         return 0
 
     try:
@@ -232,6 +249,7 @@ async def emit_signal(
         trigger_kind="trigger_signal",
         event_type=topic,
         guild_id=guild_id,
+        owner_id=owner_id,
         payload={**payload, "_signal_topic": topic, "_source_workflow_id": source_workflow_id},
         correlation_id=corr_id,
         hop_count=hop_count,

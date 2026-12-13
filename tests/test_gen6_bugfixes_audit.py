@@ -379,3 +379,107 @@ class TestCoreSecurityAndIntegrityFixes:
         for lang_code in SUPPORTED_LANGS:
             mod = importlib.import_module(f"locales.{lang_code}")
             assert "perm_short_edit" in mod.STRINGS, f"Missing perm_short_edit in {lang_code}"
+
+
+# ── 4. Round 3 Audit Fixes (32 bugs — reused existing test file) ───────────────
+
+class TestRound3AuditFixes:
+    def test_roadmap_graph_calls_calculate_project_cpm(self):
+        from cpm_roadmap.cog import RoadmapCog
+
+        src = inspect.getsource(RoadmapCog.roadmap_graph.callback)
+        assert "build_project_cpm_graph" not in src
+        assert "calculate_project_cpm" in src
+
+    @pytest.mark.asyncio
+    async def test_event_bus_fails_closed_when_guild_and_owner_missing(self):
+        from native_flow import event_bus
+
+        with patch("native_flow.store.list_workflows", new=AsyncMock()) as mock_list:
+            cnt = await event_bus.dispatch_event(
+                None, guild_id=None, trigger_kind="trigger_event", event_type="task.created", payload={"task_id": 1}
+            )
+            assert cnt == 0
+            mock_list.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_action_engagement_award_coins_requires_admin_and_manifest(self):
+        from native_flow.models import CapabilityManifest, NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        wf = WorkflowDef(
+            workflow_id=1,
+            guild_id="100",
+            owner_id="42",
+            name="CoinMint",
+            manifest=CapabilityManifest(allow_economy_rewards=False),
+        )
+        ctx = ExecutionContext(workflow=wf, bot=None, correlation_id="r3-coin", dry_run=False)
+        node = NodeDef(id="e1", kind="action_engagement", name="Mint", config={"op": "award_coins", "amount": 500})
+        with pytest.raises(PermissionError):
+            await execute_node(node, [{}], ctx)
+
+    def test_portal_non_ascii_token_raises_portal_token_error(self):
+        from portal.tokens import PortalTokenError, verify_ephemeral_token
+
+        with pytest.raises(PortalTokenError):
+            verify_ephemeral_token("ไม่ถูกต้อง.ลายเซ็น", "board")
+
+    def test_portal_normalize_status_and_badges_privacy(self):
+        from portal import service as portal_svc
+
+        assert portal_svc._normalize_status("In_Review") == "In_Review"
+        badge_src = inspect.getsource(portal_svc.build_badge_metric)
+        assert "COALESCE(is_private, FALSE) = FALSE" in badge_src
+
+    def test_ambient_soundscape_cleanup_safe_after_failed_init(self):
+        from focus.audio_synth import AmbientSoundscapeSource
+
+        with pytest.raises(ValueError):
+            AmbientSoundscapeSource(mode="invalid_mode_xyz")
+        # Trigger GC/cleanup on a partially-initialized instance directly
+        partial = object.__new__(AmbientSoundscapeSource)
+        partial.cleanup()  # Must not raise AttributeError
+
+    @pytest.mark.asyncio
+    async def test_habit_grace_tokens_zero_preserved(self):
+        from goals_habits import habit_service
+
+        fake_row = {
+            "habit_id": 1,
+            "user_id": "u1",
+            "name": "No Excuses",
+            "emoji": "🔥",
+            "habit_type": "positive",
+            "frequency_type": "daily",
+            "weekdays": [],
+            "weekly_quota": 7,
+            "grace_tokens_per_month": 0,
+            "current_streak": 0,
+            "longest_streak": 0,
+            "is_active": True,
+            "stack_parent_id": None,
+            "stack_order": 0,
+        }
+        with (
+            patch.object(habit_service.db, "fetchall", new=AsyncMock(side_effect=[[fake_row], []])),
+            patch.object(habit_service.db, "fetchone", new=AsyncMock(return_value=None)),
+        ):
+            habits = await habit_service.list_user_habits("u1")
+            assert len(habits) == 1
+            assert habits[0].grace_tokens_per_month == 0
+
+    def test_backup_restore_preserves_is_private_and_collab_redacts_activity(self):
+        from collaboration import service as collab_svc
+        from history_reporting import backup as backup_mod
+        from recovery import service as rec_svc
+
+        assert "is_private" in inspect.getsource(backup_mod.restore_backup_bundle)
+        assert "(private)" in inspect.getsource(collab_svc.delete_project_task)
+        assert "(private)" in inspect.getsource(rec_svc.soft_delete_task)
+
+    def test_routine_workflows_uses_is_home_admin(self):
+        from routine_workflows import service as rw_svc
+
+        src = inspect.getsource(rw_svc._verify_task_checklist_access)
+        assert "is_home_admin" in src

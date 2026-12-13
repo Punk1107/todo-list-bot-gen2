@@ -249,7 +249,12 @@ async def execute_workflow(
                 if wf.error_workflow_id and wf.error_workflow_id != wf.workflow_id and hop_count < MAX_HOP_COUNT:
                     try:
                         err_wf = await nf_store.get_workflow(wf.error_workflow_id)
-                        if err_wf and err_wf.status == "active":
+                        if (
+                            err_wf
+                            and err_wf.status == "active"
+                            and err_wf.guild_id == wf.guild_id
+                            and (wf.guild_id is not None or err_wf.owner_id == wf.owner_id)
+                        ):
                             await execute_workflow(
                                 err_wf,
                                 items=[{"source_workflow_id": wf.workflow_id, "failed_node": nid, "error": error_message}],

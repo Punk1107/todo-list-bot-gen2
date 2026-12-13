@@ -158,7 +158,7 @@ async def fetch_triage_inbox(
                    AS assignee_count
             FROM tasks t
             WHERE t.is_deleted = FALSE
-              AND t.status IN ('Pending', 'In_Progress')
+              AND t.status IN ('Pending', 'In_Progress', 'In_Review')
               AND (
                     t.owner_id = $1
                     OR EXISTS (

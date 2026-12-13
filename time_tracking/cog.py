@@ -437,6 +437,10 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 if role is None:
                     await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                     return
+        elif not is_admin:
+            if member is not None and str(member.id) != uid:
+                await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                return
 
         target_uids = [str(member.id)] if member else []
         if not target_uids and project_id:
@@ -445,6 +449,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 (project_id,),
             )
             target_uids = [str(r["user_id"]) for r in rows]
+        elif not target_uids and not is_admin:
+            target_uids = [uid]
         elif not target_uids:
             # Fetch active assignees in this guild
             rows = await db.fetchall(
@@ -462,11 +468,13 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             if uid not in target_uids:
                 target_uids.insert(0, uid)
 
-        metrics_list = await service.calculate_members_workload_capacity(guild_id, target_uids)
+        metrics_list = await service.calculate_members_workload_capacity(
+            guild_id, target_uids, viewer_id=uid
+        )
 
         scope_title = f"Project #{project_id}" if project_id else (f"Member: {member.display_name}" if member else interaction.guild.name)
         embed = build_capacity_embed(metrics_list, scope_title=scope_title, lang=lang)
-        await interaction.followup.send(embed=embed, ephemeral=(not is_admin))
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @workload_group.command(
         name="assign",

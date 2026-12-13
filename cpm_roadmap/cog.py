@@ -235,7 +235,7 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
                 await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
                 return
 
-        cpm_res = await cpm_engine.build_project_cpm_graph(project_id, guild_id)
+        cpm_res = await cpm_engine.calculate_project_cpm(project_id, include_private=False)
         if cpm_res.has_cycle:
             await interaction.followup.send(
                 t("cpm_cycle_error", lang, project_id=project_id),

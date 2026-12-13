@@ -156,6 +156,7 @@ class CapabilityManifest:
     allow_dm: bool = True
     allow_role_mutations: bool = False
     allow_sub_workflows: bool = True
+    allow_economy_rewards: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -166,6 +167,7 @@ class CapabilityManifest:
             "allow_dm": bool(self.allow_dm),
             "allow_role_mutations": bool(self.allow_role_mutations),
             "allow_sub_workflows": bool(self.allow_sub_workflows),
+            "allow_economy_rewards": bool(self.allow_economy_rewards),
         }
 
     @classmethod
@@ -180,6 +182,7 @@ class CapabilityManifest:
             allow_dm=bool(d.get("allow_dm", True)),
             allow_role_mutations=bool(d.get("allow_role_mutations", False)),
             allow_sub_workflows=bool(d.get("allow_sub_workflows", True)),
+            allow_economy_rewards=bool(d.get("allow_economy_rewards", False)),
         )
 
 
