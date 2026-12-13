@@ -174,6 +174,7 @@ async def _portal_board(request: web.Request) -> web.Response:
                 project_id=payload.pid,
                 default_view=default_view,
                 expires_at=exp_dt,
+                is_guild_admin=bool(payload.opts.get("adm")),
             )
     except PermissionError as exc:
         return _html_response(render_error_html("Access Denied", str(exc), 403), status=403)
@@ -238,6 +239,7 @@ async def _portal_graph(request: web.Request) -> web.Response:
                 payload.pid,
                 guild_id=payload.gid,
                 expires_at=exp_dt,
+                is_guild_admin=bool(payload.opts.get("adm")),
             )
     except PermissionError as exc:
         return _html_response(render_error_html("Access Denied", str(exc), 403), status=403)
@@ -269,12 +271,15 @@ async def _portal_rss(request: web.Request) -> web.Response:
             data = await build_feed_data(
                 rec.user_id,
                 project_id=rec.project_id,
+                guild_id=getattr(rec, "guild_id", None),
                 self_url=str(request.url),
             )
             xml_body, content_type = render_feed_xml(data, fmt=fmt)
     except web.HTTPException:
         raise
-    except LookupError:
+    except PermissionError as exc:
+        return _html_response(render_error_html("Access Denied", str(exc), 403), status=403)
+    except (ValueError, LookupError):
         raise web.HTTPNotFound()
     except Exception:
         log.exception("RSS/Atom feed generation failed")
@@ -317,6 +322,7 @@ async def _portal_invoice(request: web.Request) -> web.Response:
                 days=days,
                 billable_only=billable_only,
                 expires_at=exp_dt,
+                is_guild_admin=bool(payload.opts.get("adm")),
             )
     except PermissionError as exc:
         return _html_response(render_error_html("Access Denied", str(exc), 403), status=403)

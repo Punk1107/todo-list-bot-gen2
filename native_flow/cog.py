@@ -749,13 +749,18 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
             return
         try:
             raw_text = (await file.read()).decode("utf-8")
+            is_admin = self._is_guild_admin(interaction)
             parsed = blueprints.parse_imported_flow_json(
                 raw_text,
                 guild_id=gid,
                 owner_id=uid,
                 channel_remap=str(channel.id) if channel else None,
                 project_remap=project_id,
+                allow_role_mutations=is_admin,
             )
+            if not is_admin:
+                parsed.manifest.allow_role_mutations = False
+                parsed.manifest.allowed_roles = []
             saved = await nf_store.create_workflow(
                 guild_id=gid,
                 owner_id=uid,

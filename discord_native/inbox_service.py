@@ -270,6 +270,10 @@ async def triage_set_category(task_id: int, user_id: str, category_id: int) -> i
                      WHERE ta.task_id = tasks.task_id AND ta.user_id = $3
                  )
              )
+             AND EXISTS (
+                 SELECT 1 FROM categories c
+                 WHERE c.category_id = $1 AND c.owner_id = $3
+             )
              AND is_deleted=FALSE
            RETURNING task_id""",
         (int(category_id), int(task_id), str(user_id)),

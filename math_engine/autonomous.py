@@ -95,6 +95,7 @@ async def run_zombie_hazard_scan(
         """SELECT task_id, task, guild_id, project_id, owner_id, priority, status, created_at, completed_at
            FROM tasks
            WHERE is_deleted = FALSE
+             AND COALESCE(is_private, FALSE) = FALSE
              AND status IN ('Pending', 'In_Progress', 'Blocked', 'Completed')
            ORDER BY updated_at DESC
            LIMIT 400""",

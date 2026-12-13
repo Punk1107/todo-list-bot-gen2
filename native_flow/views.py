@@ -62,9 +62,23 @@ async def _handle_approval_vote(
         await interaction.followup.send("ℹ️ This approval gate has already been resolved.", ephemeral=True)
         return
 
+    srow_gid = srow.get("guild_id")
+    if srow_gid is not None:
+        if interaction.guild_id is None or str(interaction.guild_id) != str(srow_gid):
+            await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
+            return
+    else:
+        wf_check = await nf_store.get_workflow(int(srow["workflow_id"]))
+        if not wf_check or str(wf_check.owner_id) != str(interaction.user.id):
+            await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
+            return
+
     st = _parse_json(srow.get("approval_state_json"), {})
     req_role = str(st.get("role_id") or "")
-    if req_role.isdigit() and isinstance(interaction.user, discord.Member):
+    if req_role.isdigit():
+        if not isinstance(interaction.user, discord.Member):
+            await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
+            return
         user_roles = {str(r.id) for r in interaction.user.roles}
         if req_role not in user_roles and not interaction.user.guild_permissions.administrator:
             await interaction.followup.send("❌ You do not hold the required approver role.", ephemeral=True)

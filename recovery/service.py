@@ -26,7 +26,7 @@ async def soft_delete_task(
     Returns True if task was soft-deleted, False if not found or unauthorized.
     """
     row = await db.afetchone(
-        "SELECT task_id, task, owner_id, project_id, guild_id, is_deleted FROM tasks WHERE task_id=$1",
+        "SELECT task_id, task, owner_id, project_id, guild_id, is_deleted, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id=$1",
         (task_id,),
     )
     if not row or row["is_deleted"]:
@@ -58,9 +58,13 @@ async def soft_delete_task(
                 if proj.owner_id != user_id:
                     return False
     else:
-        # Personal task — only the owner (or guild admin of the same guild when task is guild-scoped) can delete
+        # Personal task — only the owner (or guild admin of the same guild when task is guild-scoped and not private) can delete
         same_guild_admin = bool(
-            is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
+            is_guild_admin
+            and guild_id
+            and t_guild_id
+            and str(t_guild_id) == str(guild_id)
+            and not bool(row.get("is_private"))
         )
         if task_owner != user_id and not same_guild_admin:
             return False
@@ -121,7 +125,8 @@ async def restore_task(
         (success, message_key, restored_task_id)
     """
     row = await db.afetchone(
-        """SELECT task_id, task, owner_id, project_id, guild_id, parent_task_id, is_deleted, deleted_at
+        """SELECT task_id, task, owner_id, project_id, guild_id, parent_task_id, is_deleted, deleted_at,
+                  COALESCE(is_private, FALSE) AS is_private
            FROM tasks WHERE task_id=$1""",
         (task_id,),
     )
@@ -162,7 +167,11 @@ async def restore_task(
                     return False, "permission_denied", None
     else:
         same_guild_admin = bool(
-            is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
+            is_guild_admin
+            and guild_id
+            and t_guild_id
+            and str(t_guild_id) == str(guild_id)
+            and not bool(row.get("is_private"))
         )
         if task_owner != user_id and not same_guild_admin:
             return False, "permission_denied", None
@@ -275,7 +284,7 @@ async def hard_delete_trash(
 ) -> bool:
     """Permanently delete a soft-deleted task directly from the trash bin."""
     row = await db.afetchone(
-        "SELECT task_id, owner_id, project_id, guild_id, is_deleted FROM tasks WHERE task_id=$1",
+        "SELECT task_id, owner_id, project_id, guild_id, is_deleted, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id=$1",
         (task_id,),
     )
     if not row or not row["is_deleted"]:
@@ -300,7 +309,11 @@ async def hard_delete_trash(
                     return False
     else:
         same_guild_admin = bool(
-            is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
+            is_guild_admin
+            and guild_id
+            and t_guild_id
+            and str(t_guild_id) == str(guild_id)
+            and not bool(row.get("is_private"))
         )
         if task_owner != user_id and not same_guild_admin:
             return False
@@ -330,7 +343,7 @@ async def bulk_hard_delete_trash(
         return 0
 
     rows = await db.afetchall(
-        """SELECT task_id, owner_id, project_id, guild_id, is_deleted
+        """SELECT task_id, owner_id, project_id, guild_id, is_deleted, COALESCE(is_private, FALSE) AS is_private
            FROM tasks
            WHERE task_id = ANY($1::int[]) AND is_deleted = TRUE""",
         (clean_ids,),
@@ -368,7 +381,11 @@ async def bulk_hard_delete_trash(
                 allowed = (p_owner == user_id) or (p_role == "lead")
         else:
             same_guild_admin = bool(
-                is_guild_admin and guild_id and t_guild_id and str(t_guild_id) == str(guild_id)
+                is_guild_admin
+                and guild_id
+                and t_guild_id
+                and str(t_guild_id) == str(guild_id)
+                and not bool(row.get("is_private"))
             )
             allowed = (task_owner == user_id) or same_guild_admin
 
@@ -400,7 +417,7 @@ async def _cleanup_task_attachments_for_ids(task_ids: list[int]) -> None:
         att_rows = await db.afetchall(
             """DELETE FROM task_attachments
                WHERE task_id = ANY($1::int[])
-                  OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id = ANY($1::int[]))
+                  OR task_id IN (SELECT task_id FROM tasks WHERE parent_task_id = ANY($1::int[]) AND is_deleted = TRUE)
                RETURNING storage_path""",
             (task_ids,),
         )

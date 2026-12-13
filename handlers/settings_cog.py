@@ -1212,6 +1212,13 @@ class SettingsCog(commands.Cog, name="Settings"):
             restore_backup_bundle,
         )
 
+        if getattr(file, "size", 0) > 25 * 1024 * 1024:
+            await interaction.followup.send(
+                "❌ Backup bundle exceeds the 25 MB maximum size limit.",
+                ephemeral=True,
+            )
+            return
+
         try:
             raw_bytes = await file.read()
             bundle_data = parse_backup_bundle_zip(raw_bytes)
@@ -1341,19 +1348,23 @@ class _RestoreBundleConfirmView(discord.ui.View):
         self.user_id = user_id
         self.guild_id = guild_id
         self.lang = lang
+        self._running = False
 
     @discord.ui.button(label="♻️ Execute Restore Now", style=discord.ButtonStyle.success)
     async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)
             return
+        if self._running:
+            return
+        self._running = True
+        button.disabled = True
         await interaction.response.defer(ephemeral=True)
         from history_reporting.backup import restore_backup_bundle
 
         report = await restore_backup_bundle(
             self.bundle_data, self.user_id, guild_id=self.guild_id, dry_run=False
         )
-        button.disabled = True
         await interaction.edit_original_response(embed=_build_restore_bundle_embed(report, self.lang), view=self)
 
 

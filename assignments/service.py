@@ -627,7 +627,10 @@ async def _verify_reviewer_eligibility(
     task_gid = task.get("guild_id")
     is_home_admin = bool(
         is_guild_admin
-        and (not task_gid or (guild_id is not None and str(task_gid) == str(guild_id)))
+        and bool(task_gid)
+        and guild_id is not None
+        and str(task_gid) == str(guild_id)
+        and (task.get("project_id") is not None or not bool(task.get("is_private")))
     )
     if is_home_admin:
         return
@@ -685,7 +688,10 @@ async def submit_for_review(
     task_gid = task.get("guild_id")
     is_home_admin = bool(
         is_guild_admin
-        and (not task_gid or (guild_id is not None and str(task_gid) == str(guild_id)))
+        and bool(task_gid)
+        and guild_id is not None
+        and str(task_gid) == str(guild_id)
+        and (task.get("project_id") is not None or not bool(task.get("is_private")))
     )
     if not (is_owner or is_assigned or is_home_admin):
         await _require_manage_permission(task, actor, guild_id=guild_id, is_guild_admin=is_guild_admin)

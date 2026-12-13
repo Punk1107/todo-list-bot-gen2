@@ -423,11 +423,15 @@ class BulkActionsCog(commands.Cog, name="Bulk Actions"):
             return
 
         src_row = await db.afetchone(
-            "SELECT task_id, task, status FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+            """SELECT task_id, task, status, owner_id, project_id, guild_id,
+                      COALESCE(is_private, FALSE) AS is_private
+               FROM tasks WHERE task_id=$1 AND is_deleted=FALSE""",
             (source_id,),
         )
         tgt_row = await db.afetchone(
-            "SELECT task_id, task, status FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+            """SELECT task_id, task, status, owner_id, project_id, guild_id,
+                      COALESCE(is_private, FALSE) AS is_private
+               FROM tasks WHERE task_id=$1 AND is_deleted=FALSE""",
             (target_id,),
         )
         if not src_row:
@@ -437,7 +441,17 @@ class BulkActionsCog(commands.Cog, name="Bulk Actions"):
             await interaction.followup.send(t("task_not_found", lang, task_id=target_id), ephemeral=True)
             return
 
-        from heuristics.merge_service import MergeConfirmView
+        from heuristics.merge_service import MergeConfirmView, _can_modify_task
+
+        gid = str(interaction.guild_id) if interaction.guild_id else None
+        perms = getattr(interaction.user, "guild_permissions", None)
+        is_admin = bool(interaction.guild and perms and (perms.administrator or perms.manage_guild))
+        if not (
+            await _can_modify_task(dict(src_row), uid, gid, is_admin)
+            and await _can_modify_task(dict(tgt_row), uid, gid, is_admin)
+        ):
+            await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+            return
 
         embed = discord.Embed(
             title=f"🔀 {t('merge_confirm_title', lang)}",

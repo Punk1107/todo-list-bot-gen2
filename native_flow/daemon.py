@@ -122,7 +122,7 @@ async def run_suspended_resume_tick(
             continue
 
         wf = await nf_store.get_workflow(wf_id)
-        if not wf:
+        if not wf or wf.status != "active":
             continue
 
         port = "timeout" if stype in ("approval", "quorum") else "main"

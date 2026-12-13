@@ -1344,7 +1344,7 @@ class ProjectDashboardView(ui.View):
                 await interaction.followup.send(t("proj_no_permission", lang), ephemeral=True)
                 return
 
-        snap = await viz_service.get_project_kanban_snapshot_data(self.project_id)
+        snap = await viz_service.get_project_kanban_snapshot_data(self.project_id, viewer_id=actor_id)
         png_buf = await asyncio.to_thread(
             render_kanban_swimlane_png,
             snap["project_name"],

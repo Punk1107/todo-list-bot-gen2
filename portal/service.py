@@ -159,6 +159,7 @@ async def build_board_data(
     project_id: Optional[int] = None,
     default_view: str = "kanban",
     expires_at: Optional[datetime] = None,
+    is_guild_admin: bool = False,
 ) -> BoardViewData:
     now = _utc_now()
     exp = expires_at or (now + timedelta(minutes=15))
@@ -166,7 +167,12 @@ async def build_board_data(
 
     accent = "#5865F2"
     if project_id is not None:
-        proj = await verify_project_access(project_id, user_id, guild_id=guild_id)
+        proj = await verify_project_access(
+            project_id,
+            user_id,
+            guild_id=guild_id,
+            is_guild_admin=is_guild_admin,
+        )
         title = f"{proj.get('emoji') or '📁'} {proj['name']}"
         subtitle = f"Project #{project_id} · Live Kanban & Gantt Board"
         scope_label = f"Project #{project_id}"
@@ -187,11 +193,12 @@ async def build_board_data(
               LEFT JOIN project_milestones m ON m.milestone_id = t.milestone_id
              WHERE t.project_id = $1
                AND COALESCE(t.is_deleted, FALSE) = FALSE
+               AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $2)
                AND t.status <> 'Cancelled'
              ORDER BY t.priority DESC, t.task_id ASC
              LIMIT 250
             """,
-            (int(project_id),),
+            (int(project_id), str(user_id)),
         )
     else:
         title = "📋 Personal Workspace Board"
@@ -275,6 +282,7 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
           FROM tasks
          WHERE project_id = $1
            AND COALESCE(is_deleted, FALSE) = FALSE
+           AND COALESCE(is_private, FALSE) = FALSE
         """,
         (int(project_id),),
     )
@@ -306,8 +314,8 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
     ms_rows = await db.fetchall(
         """
         SELECT m.milestone_id, m.title, m.target_date, m.status,
-               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND t.status <> 'Cancelled') AS total_tasks,
-               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND t.status = 'Completed') AS completed_tasks
+               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status <> 'Cancelled') AS total_tasks,
+               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status = 'Completed') AS completed_tasks
           FROM project_milestones m
           LEFT JOIN tasks t ON t.milestone_id = m.milestone_id
          WHERE m.project_id = $1
@@ -340,6 +348,7 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
           LEFT JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
          WHERE t.project_id = $1
            AND COALESCE(t.is_deleted, FALSE) = FALSE
+           AND COALESCE(t.is_private, FALSE) = FALSE
            AND t.status NOT IN ('Completed', 'Cancelled')
          GROUP BY t.task_id, t.task, t.priority, t.status, t.deadline
         HAVING t.status = 'Blocked'
@@ -403,10 +412,16 @@ async def build_graph_data(
     *,
     guild_id: Optional[str] = None,
     expires_at: Optional[datetime] = None,
+    is_guild_admin: bool = False,
 ) -> GraphViewData:
     now = _utc_now()
     exp = expires_at or (now + timedelta(minutes=15))
-    proj = await verify_project_access(project_id, user_id, guild_id=guild_id)
+    proj = await verify_project_access(
+        project_id,
+        user_id,
+        guild_id=guild_id,
+        is_guild_admin=is_guild_admin,
+    )
 
     epics = await db.fetchall(
         "SELECT epic_id, name, status, color FROM epics WHERE project_id = $1 ORDER BY epic_id ASC LIMIT 40",
@@ -422,11 +437,12 @@ async def build_graph_data(
           FROM tasks
          WHERE project_id = $1
            AND COALESCE(is_deleted, FALSE) = FALSE
+           AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
            AND status <> 'Cancelled'
          ORDER BY priority DESC, task_id ASC
          LIMIT 120
         """,
-        (int(project_id),),
+        (int(project_id), str(user_id)),
     )
     deps = await db.fetchall(
         """
@@ -599,6 +615,7 @@ async def build_feed_data(
     user_id: str,
     *,
     project_id: Optional[int] = None,
+    guild_id: Optional[str] = None,
     self_url: str = "",
 ) -> FeedData:
     now = _utc_now()
@@ -606,12 +623,7 @@ async def build_feed_data(
     items: list[FeedItem] = []
 
     if project_id is not None:
-        proj = await db.fetchone(
-            "SELECT project_id, name FROM projects WHERE project_id = $1",
-            (int(project_id),),
-        )
-        if not proj:
-            raise LookupError(f"Project #{project_id} not found.")
+        proj = await verify_project_access(project_id, user_id, guild_id=guild_id)
         feed_title = f"To-Do Bot · {proj['name']} Feed"
         feed_subtitle = f"Upcoming deadlines & recent activity for Project #{project_id}"
         feed_id = f"urn:todobot:feed:project:{project_id}"
@@ -622,11 +634,12 @@ async def build_feed_data(
               FROM tasks
              WHERE project_id = $1
                AND COALESCE(is_deleted, FALSE) = FALSE
+               AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                AND status NOT IN ('Completed', 'Cancelled')
              ORDER BY priority DESC, task_id DESC
              LIMIT 60
             """,
-            (int(project_id),),
+            (int(project_id), str(user_id)),
         )
         act_rows = await db.fetchall(
             """
@@ -731,13 +744,19 @@ async def build_invoice_data(
     days: int = 30,
     billable_only: bool = True,
     expires_at: Optional[datetime] = None,
+    is_guild_admin: bool = False,
 ) -> InvoiceViewData:
     now = _utc_now()
     exp = expires_at or (now + timedelta(minutes=15))
     period_days = max(1, min(365, int(days)))
     period_start = now - timedelta(days=period_days)
 
-    proj = await verify_project_access(project_id, user_id, guild_id=guild_id)
+    proj = await verify_project_access(
+        project_id,
+        user_id,
+        guild_id=guild_id,
+        is_guild_admin=is_guild_admin,
+    )
     currency = str(proj.get("currency") or "THB")
     budget = float(proj.get("budget") or 0.0)
 
@@ -753,6 +772,7 @@ async def build_invoice_data(
             ON pm.project_id = t.project_id AND pm.user_id = ttl.user_id
          WHERE t.project_id = $1
            AND COALESCE(t.is_deleted, FALSE) = FALSE
+           AND COALESCE(t.is_private, FALSE) = FALSE
            AND ttl.logged_at >= $2
          ORDER BY ttl.logged_at DESC, ttl.log_id DESC
          LIMIT 500
