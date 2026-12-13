@@ -435,6 +435,7 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
             return
 
         clean_id = node_id.strip()[:40]
+        retry_max = max(0, min(5, retry_max))
         wf.nodes = [n for n in wf.nodes if n.id != clean_id]
         wf.nodes.append(
             NodeDef(
@@ -442,6 +443,13 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
                 retry_max=retry_max, continue_on_fail=continue_on_fail,
             )
         )
+        report = nf_validator.validate_workflow(wf)
+        if not report.valid:
+            await interaction.followup.send(
+                "❌ Blocked by DAG Pre-Flight Validator:\n• " + "\n• ".join(report.errors),
+                ephemeral=True,
+            )
+            return
         saved = await nf_store.save_workflow_dag(wf, actor_id=uid, change_summary=f"Add node {clean_id} ({kind})")
         await interaction.followup.send(
             f"✅ Added node `{clean_id}` (`{kind}`) to Workflow **#{saved.workflow_id}** (now `v{saved.version}`).",
@@ -629,8 +637,8 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
         raw_p = entry.get("payload_json")
         payload = json.loads(raw_p) if isinstance(raw_p, str) else list(raw_p or [{}])
         res = await nf_engine.execute_workflow(wf, items=payload, bot=self.bot, trigger_type="dlq_replay")
-        if res.status == "completed":
-            await nf_store.mark_dlq_replayed(dlq_id)
+        if res.status in ("completed", "suspended"):
+            await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
         await interaction.followup.send(f"♻️ Replayed DLQ `#{dlq_id}` on WF `#{wf.workflow_id}` → `{res.status}` (`{res.total_ms:.1f}ms`).", ephemeral=True)
 
     @flow_group.command(name="versions", description="🕒 ดูเวอร์ชัน Snapshot, Diff และ Rollback / List versions or rollback")

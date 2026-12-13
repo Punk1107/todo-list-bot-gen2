@@ -331,7 +331,7 @@ class MonitoringCog(commands.Cog, name="Monitoring"):
     async def monitoring_profiler(self, interaction: discord.Interaction) -> None:
         """Gen 6.0 Feature 67: Live Query Profiler, Per-Table Cache Telemetry & AIMD Backpressure."""
         lang = await get_user_lang(interaction.user.id)
-        if not (self._has_admin_permission(interaction) or self._is_bot_owner(interaction)):
+        if not self._is_bot_owner(interaction):
             await interaction.response.send_message(t("permission_denied", lang), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)

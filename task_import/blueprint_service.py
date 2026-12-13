@@ -120,13 +120,21 @@ async def export_project_blueprint(
            WHERE project_id = $1""",
         (project_id,),
     )
+    project_guild_id = str(getattr(project, "guild_id", None) or guild_id)
+    allow_unscoped_rules = bool(is_guild_admin and project_guild_id == str(guild_id))
+    rule_scope_clause = (
+        "((condition_json->>'project_id') = $2 OR (condition_json->>'project_id') IS NULL)"
+        if allow_unscoped_rules
+        else "(condition_json->>'project_id') = $2"
+    )
     rule_rows = await db.afetchall(
-        """SELECT name, trigger_event, condition_json, action_json, cron_expr, cron_tz
+        f"""SELECT name, trigger_event, condition_json, action_json, cron_expr, cron_tz
            FROM automation_rules
            WHERE guild_id = $1 AND is_active = TRUE
+             AND {rule_scope_clause}
            ORDER BY rule_id ASC
            LIMIT 30""",
-        (guild_id,),
+        (project_guild_id, str(project_id)),
     )
 
     now = datetime.now(timezone.utc)

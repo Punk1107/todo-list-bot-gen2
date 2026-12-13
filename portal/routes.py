@@ -392,6 +392,18 @@ async def _portal_flow(request: web.Request) -> web.Response:
             wf = await nf_store.get_workflow(wf_id)
             if not wf:
                 return _html_response(render_error_html("Workflow Not Found", f"Workflow #{wf_id} was not found.", 404), status=404)
+            is_adm = bool(payload.opts.get("adm"))
+            if wf.guild_id is not None:
+                if payload.gid != wf.guild_id or (wf.owner_id != payload.uid and not is_adm):
+                    return _html_response(
+                        render_error_html("Access Denied", "You do not have permission to view this workflow.", 403),
+                        status=403,
+                    )
+            elif wf.owner_id != payload.uid:
+                return _html_response(
+                    render_error_html("Access Denied", "You do not have permission to view this workflow.", 403),
+                    status=403,
+                )
             runs = await nf_store.list_recent_runs(wf.workflow_id, limit=1)
             latest = runs[0] if runs else None
             tel = math_nodes.flow_telemetry.snapshot(wf.workflow_id)

@@ -915,6 +915,49 @@ async def remove_trophy_role_mapping(guild_id: str, mapping_id: int) -> bool:
     return not str(res).endswith(" 0")
 
 
+_DANGEROUS_TROPHY_ROLE_PERMS = (
+    "administrator",
+    "manage_guild",
+    "manage_roles",
+    "ban_members",
+    "kick_members",
+    "manage_channels",
+    "manage_webhooks",
+    "mention_everyone",
+)
+
+
+def _is_safe_trophy_role(role: Optional[discord.Role]) -> bool:
+    """Return False for @everyone, managed roles, or roles with privileged permissions."""
+    if role is None:
+        return False
+    is_default = getattr(role, "is_default", None)
+    if callable(is_default) and is_default():
+        return False
+    if getattr(role, "managed", False) is True:
+        return False
+    perms = getattr(role, "permissions", None)
+    if perms is not None:
+        for perm_name in _DANGEROUS_TROPHY_ROLE_PERMS:
+            if getattr(perms, perm_name, False) is True:
+                return False
+    return True
+
+
+def _role_at_or_above(role: Any, other_role: Any) -> bool:
+    """Safely check whether `role` is positioned at or above `other_role`."""
+    if role is None or other_role is None:
+        return False
+    try:
+        return bool(role >= other_role)
+    except TypeError:
+        r_pos = getattr(role, "position", None)
+        o_pos = getattr(other_role, "position", None)
+        if isinstance(r_pos, int) and isinstance(o_pos, int):
+            return r_pos >= o_pos
+        return False
+
+
 async def sync_member_trophy_roles(guild: discord.Guild, member: discord.Member) -> list[str]:
     """Automatically assign mapped Discord trophy roles earned by `member`. Returns granted role names."""
     mappings = await list_trophy_role_mappings(str(guild.id))
@@ -936,6 +979,8 @@ async def sync_member_trophy_roles(guild: discord.Guild, member: discord.Member)
         if isinstance(raw_b, list):
             badges.update(str(x).lower() for x in raw_b)
 
+    bot_member = getattr(guild, "me", None)
+    bot_top_role = getattr(bot_member, "top_role", None) if bot_member is not None else None
     granted: list[str] = []
     for m in mappings:
         tt = str(m["trigger_type"])
@@ -947,6 +992,9 @@ async def sync_member_trophy_roles(guild: discord.Guild, member: discord.Member)
             continue
         role = guild.get_role(int(m["role_id"]))
         if role is None or role in member.roles:
+            continue
+        if not _is_safe_trophy_role(role) or _role_at_or_above(role, bot_top_role):
+            log.warning("Skipping unsafe or unassignable trophy role %s in guild %s", role.id, guild.id)
             continue
         try:
             await member.add_roles(role, reason=f"Trophy Role Auto-Sync ({tt}={tv})")

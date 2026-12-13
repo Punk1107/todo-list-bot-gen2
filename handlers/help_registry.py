@@ -3814,7 +3814,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     # ── Gen 6.0 Pillar 13: Native DAG Workflow Automation Studio (/flow + /portal flow) ──
     HelpCommandMeta(
         path="portal flow",
-        category="analytics",
+        category="search",
         emoji="⚡",
         desc_en="Open a 15-minute HMAC-signed Interactive HTML5 + SVG NativeFlow DAG Studio canvas in your browser (0% CDN).",
         desc_th="เปิดหน้าเว็บ Interactive SVG DAG Studio บน Browser (ลิงก์ HMAC 15 นาที, 0% CDN) ดูสถานะรันสดและ Node Inspector",
@@ -4086,7 +4086,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     # ── Gen 6.0 Pillar 14: Applied Math, Statistics, Graph & OR Engine (/optimize) ──
     HelpCommandMeta(
         path="optimize score",
-        category="analytics",
+        category="search",
         emoji="📊",
         desc_en="Rank active tasks by Exponential-Decay WSJF using Bayesian-calibrated hours & blocker weights (F99/F103).",
         desc_th="จัดอันดับงานค้างด้วย Exponential-Decay WSJF ร่วมกับชั่วโมงปรับเทียบ Bayesian และน้ำหนัก Blocker (F99/F103)",
@@ -4099,7 +4099,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize schedule",
-        category="analytics",
+        category="search",
         emoji="⏱️",
         desc_en="Compute provably optimal daily schedules with 0-1 Knapsack DP (15m grid) & Moore-Hodgson minimal-tardy O(n log n) (F100).",
         desc_th="จัดตารางวันให้คุ้มค่าสูงสุดด้วย 0-1 Knapsack DP (15 นาที) และ Moore-Hodgson รับประกันงานส่งช้าน้อยที่สุด (F100)",
@@ -4112,7 +4112,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize weekplan",
-        category="analytics",
+        category="search",
         emoji="📅",
         desc_en="Optimize multi-day schedules via Simulated Annealing & 2-Opt minimizing tardiness, context switches & burnout (F125).",
         desc_th="จัดตารางข้ามหลายวันด้วย Simulated Annealing & 2-Opt ลดงานส่งช้า การสลับบริบท และภาวะล้า (F125)",
@@ -4125,7 +4125,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize wip",
-        category="analytics",
+        category="search",
         emoji="🚦",
         desc_en="Calculate optimal Kanban WIP limits & queueing wait probability using Little's Law & Erlang-C (F102).",
         desc_th="คำนวณ WIP Limit ที่เหมาะกับขนาดทีมและความเร็วส่งมอบจริงด้วย Little's Law และ Erlang-C (F102)",
@@ -4138,7 +4138,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize entropy",
-        category="analytics",
+        category="search",
         emoji="🧠",
         desc_en="Measure context-switching fragmentation across projects & categories using Normalized Shannon Entropy (F106).",
         desc_th="วัดความกระจัดกระจายของการสลับบริบทข้ามโปรเจกต์/หมวดหมู่ด้วย Normalized Shannon Entropy (F106)",
@@ -4151,7 +4151,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize balance",
-        category="analytics",
+        category="search",
         emoji="⚖️",
         desc_en="Audit team workload fairness with Jain's Fairness Index & Gini Coefficient to prevent burnout bottlenecks (F107).",
         desc_th="วัดความสมดุลภาระงานทีมด้วย Jain's Fairness Index และ Gini Coefficient กันภาวะคนเดียวแบกทีม (F107)",
@@ -4164,7 +4164,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize assign",
-        category="analytics",
+        category="search",
         emoji="🎯",
         desc_en="Solve exact minimum-cost task-to-member assignment via the Hungarian (Kuhn-Munkres O(n³)) algorithm (F108).",
         desc_th="จับคู่งานค้างเข้ากับสมาชิกในโปรเจกต์ด้วย Hungarian Algorithm O(n³) ลดต้นทุนรวมต่ำที่สุด (F108)",
@@ -4177,7 +4177,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize centrality",
-        category="analytics",
+        category="search",
         emoji="🕸️",
         desc_en="Pinpoint Super-Blocker tasks or Keystone Wiki docs using PageRank, Brandes Betweenness & Louvain Modularity (F109/F128).",
         desc_th="ชี้เป้า Super-Blocker Tasks หรือ Keystone Wiki Pages ด้วย PageRank, Brandes Betweenness และ Louvain (F109/F128)",
@@ -4190,7 +4190,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize markov",
-        category="analytics",
+        category="search",
         emoji="🔮",
         desc_en="Predict task lifecycle steps and Completed vs Cancelled probabilities via Absorbing Markov Chains N=(I-Q)⁻¹ (F119).",
         desc_th="ทำนายจำนวนสเต็ปที่เหลือและโอกาสจบงาน Completed vs Cancelled ด้วย Absorbing Markov Chain (F119)",
@@ -4203,7 +4203,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize pareto",
-        category="analytics",
+        category="search",
         emoji="💎",
         desc_en="Extract the 4D Golden Pareto Frontier (NSGA-II Layer 0) across Impact, -Effort, BlockerRelief & Urgency (F131).",
         desc_th="คัดแยกเซตงานคุ้มค่าที่สุด 4 มิติแบบ Pareto Frontier (NSGA-II Layer 0) เพื่อตัดสินใจทันที (F131)",
@@ -4216,7 +4216,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize risk",
-        category="analytics",
+        category="search",
         emoji="⚠️",
         desc_en="Audit 48h Zombie/SLA risk via Kaplan-Meier Survival & Weibull Hazard, PERT Critical Path (erf) & Wiki Decay (F101/F115/F122).",
         desc_th="ประเมินความเสี่ยง Zombie/SLA ใน 48 ชม. ด้วย Kaplan-Meier & Weibull Hazard, PERT CP และ Wiki Decay (F101/F115/F122)",
@@ -4229,7 +4229,7 @@ HELP_COMMANDS: tuple[HelpCommandMeta, ...] = (
     ),
     HelpCommandMeta(
         path="optimize calibrate",
-        category="analytics",
+        category="search",
         emoji="🎛️",
         desc_en="Run Brier Score self-auditor, KL/JS/KS/Wasserstein drift check, Consistent Hash Ring & 38-engine catalog status (F130/F132).",
         desc_th="ตรวจสอบความแม่นยำพยากรณ์ Brier Score, Distribution Drift (KL/JS/KS/Wasserstein) และสถานะคลัง 38 Math Engines",

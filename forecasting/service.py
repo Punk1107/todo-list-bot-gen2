@@ -290,7 +290,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE sprint_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress', 'In_Review')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params: tuple = (int(sprint_id), uid)
@@ -298,7 +298,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE milestone_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress', 'In_Review')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params = (int(milestone_id), uid)
@@ -306,7 +306,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE project_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress', 'In_Review')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                        AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
                      LIMIT 500"""
         rem_params = (int(resolved_project_id), uid)
@@ -314,7 +314,7 @@ async def simulate_sprint_or_milestone(
         rem_sql = """SELECT status, story_points, estimated_hours
                      FROM tasks
                      WHERE owner_id = $1 AND is_deleted = FALSE
-                       AND status IN ('Pending', 'In_Progress', 'In_Review')
+                       AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                      LIMIT 500"""
         rem_params = (uid,)
 
@@ -917,7 +917,7 @@ async def analyze_workload_contention(
                       ) AS is_federated
                FROM tasks t
                LEFT JOIN projects p ON p.project_id = t.project_id
-               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
+               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                  AND t.is_deleted = FALSE
                  AND t.deadline IS NOT NULL
                  AND (
@@ -940,7 +940,7 @@ async def analyze_workload_contention(
                       ) AS is_federated
                FROM tasks t
                JOIN projects p ON p.project_id = t.project_id
-               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review')
+               WHERE t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                  AND t.is_deleted = FALSE
                  AND COALESCE(t.is_private, FALSE) = FALSE
                  AND t.deadline IS NOT NULL

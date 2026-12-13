@@ -424,6 +424,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         guild_id = str(interaction.guild.id)
 
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        query_guild_id = guild_id
         if project_id is not None:
             from collaboration import service as collab_service
             try:
@@ -431,10 +432,20 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             except collab_service.ProjectNotFound:
                 await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
                 return
+            query_guild_id = str(project.guild_id)
             is_home_admin = is_admin and str(project.guild_id) == str(guild_id)
             if not is_home_admin and project.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
                 if role is None:
+                    await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
+                    return
+            if member is not None:
+                target_is_member = (
+                    is_home_admin
+                    or str(member.id) == project.owner_id
+                    or await collab_service.get_member_role(project_id, str(member.id)) is not None
+                )
+                if not target_is_member:
                     await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                     return
         elif not is_admin:
@@ -469,7 +480,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 target_uids.insert(0, uid)
 
         metrics_list = await service.calculate_members_workload_capacity(
-            guild_id, target_uids, viewer_id=uid
+            query_guild_id, target_uids, viewer_id=uid
         )
 
         scope_title = f"Project #{project_id}" if project_id else (f"Member: {member.display_name}" if member else interaction.guild.name)
@@ -684,6 +695,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
         is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
 
         scope_title = interaction.guild.name
+        query_guild_id = guild_id
         target_uids: list[str] = []
         if project_id is not None:
             from collaboration import service as collab_service
@@ -692,6 +704,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             except collab_service.ProjectNotFound:
                 await interaction.followup.send(t("proj_not_found", lang, project_id=project_id), ephemeral=True)
                 return
+            query_guild_id = str(project.guild_id)
             is_home_admin = is_admin and str(project.guild_id) == guild_id
             if not is_home_admin and project.owner_id != uid:
                 role = await collab_service.get_member_role(project_id, uid)
@@ -722,7 +735,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
             if uid not in target_uids:
                 target_uids.insert(0, uid)
 
-        metrics_list = await service.calculate_members_workload_capacity(guild_id, target_uids)
+        metrics_list = await service.calculate_members_workload_capacity(query_guild_id, target_uids)
         if not metrics_list:
             await interaction.followup.send(t("viz_workload_empty", lang), ephemeral=True)
             return

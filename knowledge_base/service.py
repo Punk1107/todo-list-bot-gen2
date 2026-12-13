@@ -910,6 +910,25 @@ async def build_knowledge_graph_data(
     if project_id is not None:
         task_project_filter = " AND t.project_id = $3"
         link_params.append(project_id)
+    else:
+        uid_param = f"${len(link_params) + 1}"
+        link_params.append(user_id)
+        if is_guild_admin:
+            task_project_filter = (
+                f" AND ("
+                f"t.owner_id = {uid_param}"
+                f" OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND (p.guild_id = $2 OR p.owner_id = {uid_param}))"
+                f" OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {uid_param})"
+                f")"
+            )
+        else:
+            task_project_filter = (
+                f" AND ("
+                f"t.owner_id = {uid_param}"
+                f" OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.owner_id = {uid_param})"
+                f" OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {uid_param})"
+                f")"
+            )
 
     link_rows = await db.afetchall(
         f"""SELECT b.source_doc_id, b.target_type, b.target_doc_id, b.target_task_id, b.raw_target,

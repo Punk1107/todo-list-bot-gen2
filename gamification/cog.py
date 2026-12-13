@@ -421,6 +421,28 @@ class GamificationCog(commands.Cog, name="Gamification"):
                 ephemeral=True,
             )
             return
+        if not economy._is_safe_trophy_role(role):
+            await interaction.followup.send(
+                "❌ Cannot bind `@everyone`, managed/bot roles, or roles with privileged permissions as trophy roles.",
+                ephemeral=True,
+            )
+            return
+        bot_member = getattr(interaction.guild, "me", None)
+        bot_top_role = getattr(bot_member, "top_role", None) if bot_member is not None else None
+        if economy._role_at_or_above(role, bot_top_role):
+            await interaction.followup.send(
+                "❌ Cannot bind a role that is higher than or equal to my highest role.",
+                ephemeral=True,
+            )
+            return
+        if interaction.user.id != interaction.guild.owner_id and economy._role_at_or_above(
+            role, getattr(interaction.user, "top_role", None)
+        ):
+            await interaction.followup.send(
+                "❌ Cannot bind a role that is higher than or equal to your highest role.",
+                ephemeral=True,
+            )
+            return
         try:
             row = await economy.set_trophy_role_mapping(gid, trigger_type, trigger_value, role.id, uid)
         except ValueError as exc:

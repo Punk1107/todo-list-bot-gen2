@@ -287,7 +287,7 @@ async def _execute_single_action_dict(
                 g_id = str(context.get("guild_id") or (guild.id if guild else ""))
                 stats_row = await db.fetchone(
                     """SELECT
-                           COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review')) AS open_cnt,
+                           COUNT(*) FILTER (WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')) AS open_cnt,
                            COUNT(*) FILTER (WHERE status = 'Completed' AND completed_at >= NOW() - INTERVAL '7 days') AS done_7d
                        FROM tasks
                        WHERE is_deleted = FALSE

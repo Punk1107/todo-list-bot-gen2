@@ -322,25 +322,33 @@ def run_utility_op(op: str, items: list[dict[str, Any]], config: dict[str, Any])
             out.append({**it, out_field: compiled.sub(repl, txt)})
         return out
 
+    def _safe_sort_key(val: Any) -> tuple[int, Any]:
+        if isinstance(val, bool):
+            return (0, int(val))
+        if isinstance(val, (int, float)):
+            return (0, float(val))
+        return (1, str(val))
+
     if kind == "sort":
         key_field = str(config.get("by") or "priority")
         reverse = bool(config.get("desc", True))
-        return sorted(
-            items,
-            key=lambda x: (x.get(key_field) is None, x.get(key_field)),
-            reverse=reverse,
-        )
+        present = [x for x in items if x.get(key_field) is not None]
+        missing = [x for x in items if x.get(key_field) is None]
+        present.sort(key=lambda x: _safe_sort_key(x.get(key_field)), reverse=reverse)
+        return present + missing
 
     if kind == "top_k":
         k = max(1, min(200, int(config.get("k") or 5)))
         key_field = config.get("by")
         if key_field:
-            ordered = sorted(
-                items,
-                key=lambda x: (x.get(str(key_field)) is None, x.get(str(key_field))),
+            kf = str(key_field)
+            present = [x for x in items if x.get(kf) is not None]
+            missing = [x for x in items if x.get(kf) is None]
+            present.sort(
+                key=lambda x: _safe_sort_key(x.get(kf)),
                 reverse=bool(config.get("desc", True)),
             )
-            return ordered[:k]
+            return (present + missing)[:k]
         return items[:k]
 
     if kind == "deduplicate":

@@ -307,6 +307,8 @@ async def execute_node(
         join_key = str(cfg.get("join_key") or "task_id")
         sources = list((incoming_by_port or {}).values())
         if len(sources) < 2:
+            if mode in ("inner_join", "keep_matches"):
+                return NodeOutput(ports={"main": []})
             return NodeOutput(ports={"main": list(items)})
         left_items, right_items = sources[0], sources[1]
         if mode in ("append", "wait_all"):
@@ -771,8 +773,29 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
             tid = int(rendered.get("task_id") or it.get("task_id") or 0)
             tpl_name = str(rendered.get("template") or "")
             if tid > 0 and tpl_name:
+                t_row = await db.afetchone(
+                    "SELECT task_id, owner_id, guild_id, project_id, COALESCE(is_private, FALSE) AS is_private FROM tasks WHERE task_id=$1 AND is_deleted=FALSE",
+                    (tid,),
+                )
+                if not t_row:
+                    raise ValueError(f"Task #{tid} not found.")
+                if ctx.workflow.guild_id is not None:
+                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
+                        raise PermissionError(f"Task #{tid} belongs to a different server.")
+                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Personal workflow cannot modify task #{tid} owned by another user.")
+                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
+                    raise PermissionError(f"Cannot modify private task #{tid} owned by another user.")
+                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="task_checklists")
                 from routine_workflows import service as rw_service
-                await rw_service.apply_checklist_template(tid, tpl_name, ctx.workflow.owner_id, guild_id=ctx.workflow.guild_id)
+                await rw_service.apply_checklist_template(
+                    tid,
+                    tpl_name,
+                    ctx.workflow.owner_id,
+                    guild_id=ctx.workflow.guild_id,
+                    is_guild_admin=is_owner_admin,
+                )
             out.append({**it, "task_id": tid, "dod_applied": tpl_name})
 
         else:

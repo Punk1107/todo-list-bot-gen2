@@ -73,7 +73,7 @@ class TaskImportCog(commands.Cog, name="Task Import"):
             quota_row = await db.afetchone(
                 """SELECT COALESCE(u.max_tasks, 500) AS max_tasks,
                           COUNT(t.task_id) FILTER (
-                              WHERE t.is_deleted = FALSE AND t.status IN ('Pending', 'In_Progress', 'In_Review')
+                              WHERE t.is_deleted = FALSE AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                           ) AS active_count
                    FROM users u
                    LEFT JOIN tasks t ON t.owner_id = u.user_id
@@ -84,7 +84,7 @@ class TaskImportCog(commands.Cog, name="Task Import"):
             if quota_row:
                 max_tasks = int(quota_row.get("max_tasks") or 500)
                 active_count = int(quota_row.get("active_count") or 0)
-                incoming_active = sum(1 for item in tasks if item.status in ("Pending", "In_Progress", "In_Review"))
+                incoming_active = sum(1 for item in tasks if item.status in ("Pending", "In_Progress", "In_Review", "Blocked"))
                 if active_count + incoming_active > max_tasks:
                     await interaction.followup.send(
                         t("import_validation_error", lang, error=f"Active task quota exceeded ({active_count} + {incoming_active} > {max_tasks})."),

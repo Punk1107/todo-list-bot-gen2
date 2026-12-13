@@ -324,7 +324,7 @@ async def _count_inbox_gaps(uid: str) -> int:
         row = await db.afetchone(
             """SELECT COUNT(*) AS c FROM tasks
                WHERE owner_id=$1 AND is_deleted=FALSE
-                 AND status IN ('Pending', 'In_Progress', 'In_Review')
+                 AND status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                  AND (
                        NULLIF(TRIM(COALESCE(deadline, '')), '') IS NULL
                        OR COALESCE(priority, 0) = 0
