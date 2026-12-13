@@ -38,6 +38,7 @@ TAG_NAMES = {
     "Pending": "⏳ Pending",
     "In_Progress": "🏃 In Progress",
     "In_Review": "🔎 In Review",
+    "Blocked": "⛔ Blocked",
     "Completed": "✅ Completed",
     "Critical": "🔴 P6/P7",
 }

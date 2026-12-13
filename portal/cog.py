@@ -571,8 +571,11 @@ class PortalCog(commands.Cog, name="Micro-Portal"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
 
+        flow_opts: dict[str, Any] = {"workflow_id": wf.workflow_id}
+        if _is_guild_admin(interaction):
+            flow_opts["adm"] = True
         token, exp = sign_ephemeral_token(
-            "flow", uid, guild_id=gid, opts={"workflow_id": wf.workflow_id}
+            "flow", uid, guild_id=gid, opts=flow_opts
         )
         url = f"{base_url}/portal/flow?token={token}"
         embed = discord.Embed(

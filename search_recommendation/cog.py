@@ -50,6 +50,8 @@ _SORT_CHOICES = [
 _STATUS_CHOICES = [
     app_commands.Choice(name="⏳ Pending", value="Pending"),
     app_commands.Choice(name="🏃 In Progress", value="In_Progress"),
+    app_commands.Choice(name="🔎 In Review", value="In_Review"),
+    app_commands.Choice(name="⛔ Blocked", value="Blocked"),
     app_commands.Choice(name="✅ Completed", value="Completed"),
 ]
 

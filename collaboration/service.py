@@ -1059,21 +1059,35 @@ async def _get_task_assignees(task_id: int) -> list[str]:
 
 
 async def _get_incomplete_task_blockers(
-    task_id: int, project_id: int, guild_id: str,
+    task_id: int,
+    project_id: int,
+    guild_id: str,
+    viewer_id: Optional[str] = None,
+    can_view_all_private: bool = False,
 ) -> list[tuple[int, str]]:
     rows = await db.fetchall(
-        """SELECT blocker.task_id, blocker.task
+        """SELECT blocker.task_id, blocker.task,
+                  COALESCE(blocker.is_private, FALSE) AS is_private,
+                  blocker.owner_id
            FROM project_task_dependencies dependency
            JOIN tasks blocker ON blocker.task_id = dependency.blocked_by_task_id
            WHERE dependency.task_id=$1
              AND dependency.project_id=$2
              AND blocker.project_id=$2
-             AND blocker.status <> 'Completed'
+             AND blocker.status NOT IN ('Completed', 'Cancelled')
              AND blocker.is_deleted = FALSE
            ORDER BY blocker.task_id""",
         (task_id, project_id),
     )
-    return [(int(row["task_id"]), row["task"]) for row in (rows or [])]
+    result: list[tuple[int, str]] = []
+    for row in (rows or []):
+        title = row["task"]
+        if row.get("is_private") and not can_view_all_private and (
+            viewer_id is None or str(row.get("owner_id") or "") != str(viewer_id)
+        ):
+            title = "🔒 Private Task"
+        result.append((int(row["task_id"]), title))
+    return result
 
 
 async def add_task_dependency(
@@ -1226,7 +1240,14 @@ async def assign_task_role(
     if task.status in ("Completed", "Cancelled"):
         raise ValueError("Cannot assign a completed or cancelled task.")
     if task.status == "Pending":
-        blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
+        is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
+        blockers = await _get_incomplete_task_blockers(
+            task_id,
+            project_id,
+            guild_id,
+            viewer_id=actor_id,
+            can_view_all_private=(project.owner_id == actor_id or is_home_admin),
+        )
         if blockers:
             raise TaskBlocked(blockers)
 
@@ -1305,7 +1326,13 @@ async def claim_task(
     if task.assignees and claimer_id not in task.assignees:
         raise AlreadyClaimed(task_id, task.assignees[0])
     if task.status == "Pending":
-        blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
+        blockers = await _get_incomplete_task_blockers(
+            task_id,
+            project_id,
+            guild_id,
+            viewer_id=claimer_id,
+            can_view_all_private=(project.owner_id == claimer_id),
+        )
         if blockers:
             raise TaskBlocked(blockers)
 
@@ -1405,7 +1432,13 @@ async def assign_task(
     if task.status in ("Completed", "Cancelled"):
         raise ValueError("Cannot assign a completed or cancelled task.")
     if task.status == "Pending":
-        blockers = await _get_incomplete_task_blockers(task_id, project_id, guild_id)
+        blockers = await _get_incomplete_task_blockers(
+            task_id,
+            project_id,
+            guild_id,
+            viewer_id=actor_id,
+            can_view_all_private=True,
+        )
         if blockers:
             raise TaskBlocked(blockers)
 
@@ -1549,7 +1582,13 @@ async def update_task_status(
         raise ProjectPermissionError("member")
 
     if new_status in ("In_Progress", "Completed") and task.status != new_status:
-        blockers = await _get_incomplete_task_blockers(task_id, project_id, target_guild)
+        blockers = await _get_incomplete_task_blockers(
+            task_id,
+            project_id,
+            target_guild,
+            viewer_id=actor_id,
+            can_view_all_private=(is_lead or is_home_admin),
+        )
         if blockers:
             raise TaskBlocked(blockers)
 
@@ -1695,6 +1734,7 @@ async def get_project_board(
         (project_id, guild_id, project.guild_id),
     )
 
+    can_view_all_private = False
     if actor_id and rows:
         is_home_admin = is_guild_admin and str(project.guild_id) == str(guild_id)
         can_view_all_private = is_home_admin or (project.owner_id == actor_id)
@@ -1730,7 +1770,9 @@ async def get_project_board(
                 ),
                 db.fetchall(
                     """SELECT dependency.task_id, blocker.task_id AS blocked_id,
-                              blocker.task, blocker.status
+                              blocker.task, blocker.status,
+                              COALESCE(blocker.is_private, FALSE) AS is_private,
+                              blocker.owner_id
                        FROM project_task_dependencies dependency
                        JOIN tasks blocker ON blocker.task_id=dependency.blocked_by_task_id
                        WHERE dependency.task_id = ANY($1::int[])
@@ -1751,8 +1793,13 @@ async def get_project_board(
             roles_map.setdefault(role_row["task_id"], []).append(int(role_row["role_id"]))
         blockers_map: dict[int, list[tuple[int, str, str]]] = {}
         for blocker_row in (blocker_rows or []):
+            blocker_title = blocker_row["task"]
+            if blocker_row.get("is_private") and not can_view_all_private and (
+                not actor_id or str(blocker_row.get("owner_id") or "") != str(actor_id)
+            ):
+                blocker_title = "🔒 Private Task"
             blockers_map.setdefault(blocker_row["task_id"], []).append(
-                (int(blocker_row["blocked_id"]), blocker_row["task"], blocker_row["status"])
+                (int(blocker_row["blocked_id"]), blocker_title, blocker_row["status"])
             )
     else:
         assignees_map = {}

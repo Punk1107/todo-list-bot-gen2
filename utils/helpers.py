@@ -909,9 +909,15 @@ _PRIORITY_KEYS = {
 _STATUS_KEYS = {
     "Pending":     "status_pending",
     "In_Progress": "status_in_progress",
+    "In_Review":   "status_in_review",
+    "Blocked":     "status_blocked",
     "Completed":   "status_completed",
     "Cancelled":   "status_cancelled",
     "Overdue":     "status_overdue",
+}
+_STATUS_FALLBACKS = {
+    "In_Review": "🔎 In Review",
+    "Blocked":   "⛔ Blocked",
 }
 _RECURRING_KEYS = {
     "daily":   "recurring_daily",
@@ -925,7 +931,11 @@ def _prio_label(priority: int, lang: str) -> str:
 
 
 def _status_label(status: str, lang: str) -> str:
-    return t(_STATUS_KEYS.get(status, "status_pending"), lang)
+    key = _STATUS_KEYS.get(status, "status_pending")
+    label = t(key, lang)
+    if label == key and status in _STATUS_FALLBACKS:
+        return _STATUS_FALLBACKS[status]
+    return label
 
 
 def _recurring_label(recurring: Optional[str], lang: str) -> str:
@@ -959,7 +969,7 @@ def build_task_embed(row, lang: str, tz_name: str,
             dt = datetime.fromisoformat(deadline)
         if dt.tzinfo is None:
             dt = pytz.utc.localize(dt)
-        if dt < datetime.now(pytz.utc) and status in ("Pending", "In_Progress", "In_Review"):
+        if dt < datetime.now(pytz.utc) and status in ("Pending", "In_Progress", "In_Review", "Blocked"):
             status = "Overdue"
     except Exception:
         pass
@@ -1231,7 +1241,7 @@ def build_task_list_embed(
     worst_color = 0x5865F2  # default blurple
     if tasks:
         for row in tasks:
-            if row["status"] not in ("Pending", "In_Progress", "In_Review", "Overdue"):
+            if row["status"] not in ("Pending", "In_Progress", "In_Review", "Blocked", "Overdue"):
                 continue
             c = urgency_color(row["deadline"], row["status"])
             # Priority: red > orange > yellow > blurple > green
@@ -1274,7 +1284,7 @@ def build_task_list_embed(
                     dt = datetime.fromisoformat(dl_val)
                 if dt.tzinfo is None:
                     dt = pytz.utc.localize(dt)
-                is_overdue = dt < now and row["status"] in ("Pending", "In_Progress", "In_Review")
+                is_overdue = dt < now and row["status"] in ("Pending", "In_Progress", "In_Review", "Blocked")
             except Exception:
                 is_overdue = False
 

@@ -316,7 +316,10 @@ async def execute_workflow(
             break
 
         # Normal completion -> route outputs to connected downstream ports
-        all_out = [x for lst in node_out.ports.values() for x in lst]
+        if node.kind == "split_in_batches":
+            all_out = list(node_out.ports.get("main", []))
+        else:
+            all_out = [x for lst in node_out.ports.values() for x in lst]
         ctx.node_outputs[nid] = all_out
         if all_out:
             final_items = all_out

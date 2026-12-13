@@ -244,7 +244,7 @@ async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[
             bot=bot,
             trigger_type="dlq_auto_retry",
         )
-        if res.status == "completed":
+        if res.status in ("completed", "suspended"):
             await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
             stats["dlq_auto_replayed"] += 1
         elif retry_cnt + 1 >= 2:

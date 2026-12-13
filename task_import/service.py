@@ -15,7 +15,7 @@ from utils.helpers import parse_deadline
 
 MAX_IMPORT_BYTES = 1_000_000
 MAX_IMPORT_TASKS = 500
-_STATUSES = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
+_STATUSES = {"Pending", "In_Progress", "In_Review", "Blocked", "Completed", "Cancelled"}
 _RECURRING = {"", "daily", "weekly", "monthly"}
 
 

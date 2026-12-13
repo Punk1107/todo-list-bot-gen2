@@ -594,3 +594,85 @@ class TestRound4AuditFixes:
         member = MagicMock(spec=discord.Member, roles=[everyone, qa_role])
         inter = MagicMock(spec=discord.Interaction, user=member)
         assert _actor_role_ids(inter) == [200]
+
+
+# ── 6. Round 5 Audit Fixes (21 bugs — reused existing test file) ───────────────
+
+class TestRound5AuditFixes:
+    def test_trophy_role_rejects_admin_managed_and_default_roles(self):
+        from gamification.economy import _is_safe_trophy_role
+
+        admin_role = MagicMock(
+            managed=False,
+            is_default=MagicMock(return_value=False),
+            permissions=SimpleNamespace(
+                administrator=True, manage_guild=False, manage_roles=False,
+                ban_members=False, kick_members=False, manage_channels=False,
+                manage_webhooks=False, mention_everyone=False,
+            ),
+        )
+        everyone_role = MagicMock(managed=False, is_default=MagicMock(return_value=True))
+        cosmetic_role = MagicMock(
+            managed=False,
+            is_default=MagicMock(return_value=False),
+            permissions=SimpleNamespace(
+                administrator=False, manage_guild=False, manage_roles=False,
+                ban_members=False, kick_members=False, manage_channels=False,
+                manage_webhooks=False, mention_everyone=False,
+            ),
+        )
+        assert _is_safe_trophy_role(admin_role) is False
+        assert _is_safe_trophy_role(everyone_role) is False
+        assert _is_safe_trophy_role(cosmetic_role) is True
+
+    def test_utility_sort_top_k_puts_none_last_when_desc(self):
+        from native_flow.math_nodes import run_utility_op
+
+        items = [{"task": "no_prio"}, {"task": "p7", "priority": 7}, {"task": "p2", "priority": 2}]
+        top = run_utility_op("top_k", items, {"by": "priority", "k": 1, "desc": True})
+        assert top == [{"task": "p7", "priority": 7}]
+        sorted_desc = run_utility_op("sort", items, {"by": "priority", "desc": True})
+        assert [x["task"] for x in sorted_desc] == ["p7", "p2", "no_prio"]
+
+    @pytest.mark.asyncio
+    async def test_merge_inner_join_single_branch_returns_empty(self):
+        from native_flow.models import NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        wf = WorkflowDef(workflow_id=1, guild_id="100", owner_id="42", name="MergeTest")
+        ctx = ExecutionContext(workflow=wf, bot=None, correlation_id="r5-merge", dry_run=True)
+        node = NodeDef(id="m1", kind="merge", name="Join", config={"mode": "inner_join", "key": "id"})
+        out = await execute_node(node, [{"id": 1}], ctx)
+        assert out.ports.get("main") == []
+
+    def test_boolean_parser_supports_in_review_and_blocked(self):
+        from search_recommendation.boolean_parser import compile_boolean_query
+
+        sql_rev, params_rev = compile_boolean_query("status:in_review")
+        assert params_rev == ["In_Review"]
+        sql_blk, params_blk = compile_boolean_query("status:blocked")
+        assert params_blk == ["Blocked"]
+
+    def test_help_registry_has_no_orphan_analytics_category_and_blocked_consistent(self):
+        from collaboration.forum_service import TAG_NAMES
+        from gamification import service as g_svc
+        from handlers.help_registry import CATEGORY_MAP, HELP_COMMANDS
+        from utils.helpers import _status_label
+
+        for meta in HELP_COMMANDS:
+            assert meta.category in CATEGORY_MAP, f"Orphan category {meta.category} on {meta.name}"
+        assert "Blocked" in TAG_NAMES
+        assert "'Blocked'" in inspect.getsource(g_svc)
+        assert "Review" in _status_label("In_Review", "en")
+        assert "Blocked" in _status_label("Blocked", "en")
+
+    def test_cancelled_blockers_do_not_deadlock_and_profiler_is_owner_only(self):
+        from collaboration import service as collab_svc
+        from handlers.monitoring_cog import MonitoringCog
+        from routine_workflows.views import DoDForceConfirmView
+
+        assert "NOT IN ('Completed', 'Cancelled')" in inspect.getsource(collab_svc._get_incomplete_task_blockers)
+        assert "NOT IN ('Completed', 'Cancelled')" in inspect.getsource(DoDForceConfirmView.force_complete)
+        prof_src = inspect.getsource(MonitoringCog.monitoring_profiler.callback)
+        assert "_is_bot_owner" in prof_src
+        assert "_has_admin_permission" not in prof_src
