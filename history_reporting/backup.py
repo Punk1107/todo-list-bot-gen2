@@ -620,7 +620,7 @@ async def restore_backup_bundle(
                     cat_remap[old_cid_int] = new_cid
 
     # 3. Tasks + Checklists
-    valid_statuses = {"Pending", "In_Progress", "In_Review", "Completed", "Cancelled"}
+    valid_statuses = {"Pending", "In_Progress", "In_Review", "Blocked", "Completed", "Cancelled"}
     for t_item in tasks_in:
         title = validator.sanitize(str(t_item.get("task") or ""), 200)
         if not title:

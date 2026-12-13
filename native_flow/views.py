@@ -63,15 +63,19 @@ async def _handle_approval_vote(
         return
 
     srow_gid = srow.get("guild_id")
+    wf = await nf_store.get_workflow(int(srow["workflow_id"]))
     if srow_gid is not None:
         if interaction.guild_id is None or str(interaction.guild_id) != str(srow_gid):
             await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
             return
     else:
-        wf_check = await nf_store.get_workflow(int(srow["workflow_id"]))
-        if not wf_check or str(wf_check.owner_id) != str(interaction.user.id):
+        if not wf or str(wf.owner_id) != str(interaction.user.id):
             await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
             return
+
+    if not wf or wf.status != "active":
+        await interaction.followup.send("ℹ️ This workflow is inactive and cannot be resumed.", ephemeral=True)
+        return
 
     st = _parse_json(srow.get("approval_state_json"), {})
     req_role = str(st.get("role_id") or "")
@@ -112,7 +116,6 @@ async def _handle_approval_vote(
         await interaction.followup.send("ℹ️ Already resolved by another approver.", ephemeral=True)
         return
 
-    wf = await nf_store.get_workflow(int(srow["workflow_id"]))
     if wf:
         ctx_data = _parse_json(srow.get("context_json"), {})
         items = list(ctx_data.get("items") or [{}])

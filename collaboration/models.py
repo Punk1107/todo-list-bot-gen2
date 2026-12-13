@@ -228,6 +228,7 @@ class ProjectTask:
             "Pending":     "📋",
             "In_Progress": "⚡",
             "In_Review":   "🔎",
+            "Blocked":     "🚫",
             "Completed":   "✅",
             "Cancelled":   "❌",
         }.get(self.status, "❓")

@@ -383,6 +383,17 @@ class AssignmentsCog(commands.Cog, name="Assignments"):
         uid = str(interaction.user.id)
         lang = await get_user_lang(uid)
         await ensure_user(uid, lang)
+        if role is not None and (
+            (callable(getattr(role, "is_default", None)) and role.is_default())
+            or getattr(role, "guild", None) is None
+            or interaction.guild is None
+            or role.guild.id != interaction.guild.id
+        ):
+            await interaction.response.send_message(
+                "❌ Invalid reviewer role: cannot use `@everyone` or a role from another server.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             rule = await service.set_review_rule(

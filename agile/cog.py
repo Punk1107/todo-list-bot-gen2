@@ -144,7 +144,9 @@ async def _verify_task_guild_access(
             if not (is_home_admin or project.owner_id == uid or str(row.get("owner_id") or "") == uid or role in ("owner", "lead")):
                 await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                 return None
-        return dict(row)
+        result = dict(row)
+        result["project_guild_id"] = str(project.guild_id)
+        return result
 
     if str(row.get("owner_id") or "") == uid:
         return dict(row)
@@ -342,7 +344,11 @@ class AgileCog(commands.Cog, name="Agile"):
         if tasks:
             task_lines = []
             for t_item in tasks[:10]:
-                status_ico = "✅" if t_item["status"] == "Completed" else ("⚡" if t_item["status"] == "In_Progress" else "📋")
+                status_ico = (
+                    "✅" if t_item["status"] == "Completed"
+                    else ("⚡" if t_item["status"] in ("In_Progress", "In Progress")
+                          else ("🔎" if t_item["status"] == "In_Review" else "📋"))
+                )
                 pts = f"`[{t_item['story_points']} pts]`" if t_item.get("story_points") else ""
                 task_lines.append(f"{status_ico} `#{t_item['task_id']}` {t_item['task'][:40]} {pts}")
             if len(tasks) > 10:
@@ -351,8 +357,8 @@ class AgileCog(commands.Cog, name="Agile"):
 
             # Sparkline focus & progress indicator
             completed_cnt = sum(1 for t in tasks if t["status"] == "Completed")
-            in_prog_cnt = sum(1 for t in tasks if t["status"] in ("In_Progress", "In Progress"))
-            pend_cnt = len(tasks) - completed_cnt - in_prog_cnt
+            in_prog_cnt = sum(1 for t in tasks if t["status"] in ("In_Progress", "In Progress", "In_Review"))
+            pend_cnt = sum(1 for t in tasks if t["status"] not in ("Completed", "In_Progress", "In Progress", "In_Review", "Cancelled"))
             wave = render_braille_wave(count=8)
             spark = render_block_sparkline([pend_cnt, in_prog_cnt, completed_cnt])
             embed.add_field(
@@ -709,7 +715,7 @@ class AgileCog(commands.Cog, name="Agile"):
             lang,
             session=session,
             project_id=row.get("project_id"),
-            project_guild_id=str(row.get("guild_id") or "") or str(interaction.guild.id),
+            project_guild_id=row.get("project_guild_id") or str(row.get("guild_id") or "") or str(interaction.guild.id),
         )
         await interaction.followup.send(embed=embed, view=view)
 

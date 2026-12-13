@@ -625,12 +625,13 @@ async def _verify_reviewer_eligibility(
 ) -> None:
     """Enforce Role-Gated Peer Review permissions (QA Role / Project Lead / Admin)."""
     task_gid = task.get("guild_id")
+    is_private = bool(task.get("is_private"))
     is_home_admin = bool(
         is_guild_admin
         and bool(task_gid)
         and guild_id is not None
         and str(task_gid) == str(guild_id)
-        and (task.get("project_id") is not None or not bool(task.get("is_private")))
+        and (task.get("project_id") is not None or not is_private)
     )
     if is_home_admin:
         return
@@ -640,7 +641,14 @@ async def _verify_reviewer_eligibility(
         raise AssignmentPermissionError("You cannot self-review your own task; a peer reviewer is required.")
 
     role_set = {int(r) for r in (reviewer_role_ids or [])}
-    if rule and rule.required_role_id and int(rule.required_role_id) in role_set:
+    if (
+        rule
+        and rule.required_role_id
+        and not is_private
+        and guild_id is not None
+        and str(guild_id) == str(rule.guild_id)
+        and int(rule.required_role_id) in role_set
+    ):
         return
 
     proj_id = task.get("project_id")
@@ -655,6 +663,9 @@ async def _verify_reviewer_eligibility(
                 return
         except Exception:
             pass
+
+    if is_private:
+        raise AssignmentPermissionError("You do not have permission to review this private task.")
 
     if rule is None:
         # Without an explicit rule, allow project members (other than viewer) to peer-review

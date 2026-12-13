@@ -257,8 +257,8 @@ async def get_adr(
             )
         except DocumentAccessDenied as exc:
             raise ADRAccessDenied(str(exc)) from exc
-        except DocumentValidationError:
-            pass
+        except DocumentValidationError as exc:
+            raise ADRAccessDenied(str(exc)) from exc
     return adr
 
 
@@ -293,9 +293,16 @@ async def list_adrs(
         where.append(f"a.project_id = ${idx}")
         params.append(project_id)
         idx += 1
-    elif not is_guild_admin:
+    elif is_guild_admin:
         where.append(
-            f"(a.project_id IS NULL OR EXISTS ("
+            f"(a.project_id IS NULL OR p.guild_id = $1 OR p.owner_id = ${idx} OR EXISTS ("
+            f"SELECT 1 FROM project_members pm WHERE pm.project_id = a.project_id AND pm.user_id = ${idx}))"
+        )
+        params.append(user_id)
+        idx += 1
+    else:
+        where.append(
+            f"(a.project_id IS NULL OR p.owner_id = ${idx} OR EXISTS ("
             f"SELECT 1 FROM project_members pm WHERE pm.project_id = a.project_id AND pm.user_id = ${idx}))"
         )
         params.append(user_id)
@@ -312,6 +319,7 @@ async def list_adrs(
                    a.context, a.options_text, a.decision, a.consequences, a.superseded_by,
                    a.author_id, a.created_at, a.updated_at
             FROM architecture_decisions a
+            LEFT JOIN projects p ON p.project_id = a.project_id
             WHERE {' AND '.join(where)}
             ORDER BY a.adr_number DESC
             LIMIT ${idx}""",

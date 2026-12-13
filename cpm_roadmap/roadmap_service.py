@@ -68,7 +68,7 @@ async def get_milestone(milestone_id: int) -> Optional[ProjectMilestone]:
                COALESCE(SUM(t.story_points), 0) AS total_points,
                COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM project_milestones m
-        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE m.milestone_id = $1
         GROUP BY m.milestone_id, m.project_id, m.title, m.target_date, m.status
         """,
@@ -89,7 +89,7 @@ async def get_project_milestones(project_id: int) -> List[ProjectMilestone]:
                COALESCE(SUM(t.story_points), 0) AS total_points,
                COALESCE(SUM(t.story_points) FILTER (WHERE t.status = 'Completed'), 0) AS completed_points
         FROM project_milestones m
-        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled'
+        LEFT JOIN tasks t ON t.milestone_id = m.milestone_id AND t.is_deleted = FALSE AND t.status != 'Cancelled' AND COALESCE(t.is_private, FALSE) = FALSE
         WHERE m.project_id = $1
         GROUP BY m.milestone_id, m.project_id, m.title, m.target_date, m.status
         ORDER BY m.target_date ASC
@@ -119,7 +119,7 @@ async def get_milestone_tasks(milestone_id: int) -> List[dict[str, Any]]:
         """
         SELECT task_id, task, status, priority, story_points, deadline
         FROM tasks
-        WHERE milestone_id = $1 AND is_deleted = FALSE
+        WHERE milestone_id = $1 AND is_deleted = FALSE AND COALESCE(is_private, FALSE) = FALSE
         ORDER BY priority DESC, created_at ASC
         LIMIT 200
         """,
@@ -324,7 +324,7 @@ async def _identify_bottlenecks(project_id: int, milestone_id: int) -> List[dict
     Identify critical bottleneck tasks that block multiple other tasks
     or are overdue within the project/milestone.
     """
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_utc = datetime.now(timezone.utc)
     rows = await db.afetchall(
         """
         SELECT t.task_id, t.task, t.status, t.deadline,
@@ -342,10 +342,16 @@ async def _identify_bottlenecks(project_id: int, milestone_id: int) -> List[dict
           AND t.is_deleted = FALSE
         GROUP BY t.task_id, t.task, t.status, t.deadline
         HAVING COUNT(dep.task_id) > 0
-            OR (NULLIF(TRIM(t.deadline), '') IS NOT NULL AND t.deadline < $3)
+            OR (
+                CASE
+                    WHEN TRIM(COALESCE(t.deadline, '')) ~ '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])([T ]([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?([Zz]|[+-]([01]\\d|2[0-3]):?[0-5]\\d)?)?$'
+                    THEN TRIM(t.deadline)::timestamptz < $3
+                    ELSE FALSE
+                END
+            )
         ORDER BY COUNT(dep.task_id) DESC, t.deadline ASC NULLS LAST
         LIMIT 5
         """,
-        (project_id, milestone_id, now_iso),
+        (project_id, milestone_id, now_utc),
     )
     return [dict(r) for r in (rows or [])]

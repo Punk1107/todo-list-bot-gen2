@@ -816,18 +816,26 @@ async def get_doc_backlinks(
         if is_guild_admin:
             access_clause = (
                 "AND (pd.project_id IS NULL OR p.guild_id = $2 OR p.owner_id = $4 OR EXISTS ("
-                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4))"
+                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4)) "
+                "AND (pd.task_id IS NULL OR (t.is_deleted = FALSE "
+                "AND (t.guild_id IS NOT NULL OR t.owner_id = $4) "
+                "AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $4 OR (pd.project_id IS NOT NULL AND p.guild_id = $2))))"
             )
         else:
             access_clause = (
                 "AND (pd.project_id IS NULL OR p.owner_id = $4 OR EXISTS ("
-                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4))"
+                "SELECT 1 FROM project_members pm WHERE pm.project_id = pd.project_id AND pm.user_id = $4)) "
+                "AND (pd.task_id IS NULL OR (t.is_deleted = FALSE "
+                "AND (pd.project_id IS NOT NULL OR t.owner_id = $4) "
+                "AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $4 OR p.owner_id = $4 "
+                "OR EXISTS (SELECT 1 FROM project_members pm2 WHERE pm2.project_id = pd.project_id AND pm2.user_id = $4 AND pm2.role = 'lead'))))"
             )
         rows = await db.afetchall(
             f"""SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
                 FROM doc_backlinks b
                 JOIN project_documents pd ON pd.doc_id = b.source_doc_id
                 LEFT JOIN projects p ON p.project_id = pd.project_id
+                LEFT JOIN tasks t ON t.task_id = pd.task_id
                 WHERE b.target_doc_id = $1
                   AND b.guild_id = $2
                   {access_clause}
@@ -840,8 +848,10 @@ async def get_doc_backlinks(
             """SELECT b.source_doc_id, b.raw_target, pd.title AS source_title, pd.slug AS source_slug
                FROM doc_backlinks b
                JOIN project_documents pd ON pd.doc_id = b.source_doc_id
+               LEFT JOIN tasks t ON t.task_id = pd.task_id
                WHERE b.target_doc_id = $1
                  AND b.guild_id = $2
+                 AND (pd.task_id IS NULL OR (t.is_deleted = FALSE AND COALESCE(t.is_private, FALSE) = FALSE))
                ORDER BY pd.updated_at DESC
                LIMIT $3""",
             (doc_id, guild_id, clamped_limit),
@@ -895,12 +905,34 @@ async def build_knowledge_graph_data(
     ]
     node_set = {n["id"] for n in nodes}
 
+    link_params: list[Any] = [doc_ids, guild_id]
+    task_project_filter = ""
+    if project_id is not None:
+        task_project_filter = " AND t.project_id = $3"
+        link_params.append(project_id)
+
     link_rows = await db.afetchall(
-        """SELECT source_doc_id, target_type, target_doc_id, target_task_id, raw_target
-           FROM doc_backlinks
-           WHERE source_doc_id = ANY($1::INTEGER[])
-             AND guild_id = $2""",
-        (doc_ids, guild_id),
+        f"""SELECT b.source_doc_id, b.target_type, b.target_doc_id, b.target_task_id, b.raw_target,
+                   t.task_id AS resolved_task_id, t.project_id AS task_project_id,
+                   t.is_deleted AS task_is_deleted, COALESCE(t.is_private, FALSE) AS task_is_private
+            FROM doc_backlinks b
+            LEFT JOIN tasks t ON t.task_id = b.target_task_id
+            WHERE b.source_doc_id = ANY($1::INTEGER[])
+              AND b.guild_id = $2
+              AND (
+                  b.target_type <> 'task'
+                  OR (
+                      t.task_id IS NOT NULL
+                      AND t.is_deleted = FALSE
+                      AND COALESCE(t.is_private, FALSE) = FALSE
+                      AND (t.guild_id = $2 OR t.project_id IN (
+                          SELECT project_id FROM projects WHERE guild_id = $2
+                          UNION
+                          SELECT project_id FROM project_federation_guilds WHERE guild_id = $2 AND status = 'active'
+                      )){task_project_filter}
+                  )
+              )""",
+        tuple(link_params),
     )
 
     edges: list[tuple[str, str]] = []
@@ -915,6 +947,11 @@ async def build_knowledge_graph_data(
                 continue
             dst = f"doc:{td}"
         elif r["target_type"] == "task" and r.get("target_task_id") is not None:
+            if "resolved_task_id" in r:
+                if r.get("resolved_task_id") is None or r.get("task_is_deleted") or r.get("task_is_private"):
+                    continue
+                if project_id is not None and r.get("task_project_id") != project_id:
+                    continue
             tt = int(r["target_task_id"])
             dst = f"task:{tt}"
             if dst not in node_set:
@@ -1163,19 +1200,25 @@ async def get_project_onboarding_bundle(
     if not _db_can_query(db.afetchall):
         return {"onboarding_docs": [], "essential_docs": []}
     rows = await db.afetchall(
-        """SELECT doc_id, guild_id, project_id, task_id, title, slug, doc_type,
-                  content_markdown, author_id, created_at, updated_at
-           FROM project_documents
-           WHERE project_id = $1
-             AND (guild_id = $2 OR guild_id IS NULL)
-             AND doc_type IN ('onboarding', 'sop', 'requirement', 'design')
-           ORDER BY CASE doc_type
+        """SELECT pd.doc_id, pd.guild_id, pd.project_id, pd.task_id, pd.title, pd.slug, pd.doc_type,
+                  pd.content_markdown, pd.author_id, pd.created_at, pd.updated_at
+           FROM project_documents pd
+           WHERE pd.project_id = $1
+             AND (pd.guild_id = $2 OR pd.guild_id IS NULL)
+             AND pd.doc_type IN ('onboarding', 'sop', 'requirement', 'design')
+             AND (pd.task_id IS NULL OR EXISTS (
+                 SELECT 1 FROM tasks t
+                 WHERE t.task_id = pd.task_id
+                   AND t.is_deleted = FALSE
+                   AND COALESCE(t.is_private, FALSE) = FALSE
+             ))
+           ORDER BY CASE pd.doc_type
                         WHEN 'onboarding' THEN 0
                         WHEN 'sop' THEN 1
                         WHEN 'requirement' THEN 2
                         ELSE 3
                     END,
-                    updated_at DESC
+                    pd.updated_at DESC
            LIMIT 12""",
         (int(project_id), str(guild_id)),
     )

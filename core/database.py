@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 62   # bump when adding migrations below
+SCHEMA_VERSION = 63   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3134,6 +3134,15 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (62) ON CONFLICT (version) DO UPDATE SET version=62;
     """),
+
+    # ── v63: Round 4 P0 — Allow 'Blocked' status in tasks_status_check ──
+    (63, """
+    ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
+    ALTER TABLE tasks ADD CONSTRAINT tasks_status_check
+        CHECK (status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked', 'Completed', 'Cancelled'));
+
+    INSERT INTO schema_version VALUES (63) ON CONFLICT (version) DO UPDATE SET version=63;
+    """),
 ]
 
 
@@ -3775,9 +3784,9 @@ class DatabaseManager:
             f"""SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
+                SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                          AND CASE WHEN TRIM(COALESCE(deadline, '')) ~ '{iso_re}'
                                   THEN TRIM(deadline)::TIMESTAMPTZ < NOW()
                                   ELSE FALSE END
@@ -3839,9 +3848,9 @@ class DatabaseManager:
                 SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) AS completed,
-                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
-                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
+                    SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                              AND dl_ts IS NOT NULL AND dl_ts < NOW()
                              THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN is_pinned=1 THEN 1 ELSE 0 END) AS pinned,

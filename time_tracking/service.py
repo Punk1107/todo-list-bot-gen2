@@ -509,7 +509,7 @@ async def calculate_member_workload_capacity(
     # Sum estimated_hours for active (Pending / In_Progress) tasks assigned to user
     # Uses EXISTS subqueries instead of LEFT JOIN to avoid multiplying SUM(estimated_hours)
     # when a task has multiple assignees.
-    privacy_clause = ""
+    privacy_clause = " AND COALESCE(t.is_private, FALSE) = FALSE"
     params: tuple = (user_id, guild_id)
     if viewer_id is not None:
         privacy_clause = " AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $3)"
@@ -527,7 +527,7 @@ async def calculate_member_workload_capacity(
               OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.task_id AND ta.user_id = $1)
               OR EXISTS (SELECT 1 FROM task_assignees ta2 WHERE ta2.task_id = t.task_id AND ta2.user_id = $1)
           )
-          AND t.status IN ('Pending', 'In_Progress', 'In_Review')
+          AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
           AND t.is_deleted = FALSE
           AND (p.guild_id = $2 OR (t.project_id IS NULL AND t.guild_id = $2)){privacy_clause}
         """,
@@ -563,7 +563,7 @@ async def calculate_members_workload_capacity(
 
     import asyncio
 
-    privacy_clause = ""
+    privacy_clause = "\n                AND COALESCE(t.is_private, FALSE) = FALSE"
     work_params: tuple = (clean_uids, str(guild_id))
     if viewer_id is not None:
         privacy_clause = "\n                AND (COALESCE(t.is_private, FALSE) = FALSE OR t.owner_id = $3)"
@@ -584,7 +584,7 @@ async def calculate_members_workload_capacity(
                    COALESCE(SUM(t.estimated_hours), 0.0) AS total_est
                FROM targets tg
                LEFT JOIN tasks t
-                 ON t.status IN ('Pending', 'In_Progress', 'In_Review')
+                 ON t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                 AND t.is_deleted = FALSE
                 AND (
                       t.owner_id = tg.uid

@@ -573,6 +573,13 @@ class ConsensusPollView(ui.View):
         if not poll or poll.status != "open":
             await interaction.response.send_message(t("vote_poll_closed", self.lang), ephemeral=True)
             return
+        closes_at = poll.closes_at
+        if closes_at is not None:
+            if closes_at.tzinfo is None:
+                closes_at = closes_at.replace(tzinfo=timezone.utc)
+            if closes_at <= datetime.now(timezone.utc):
+                await interaction.response.send_message(t("vote_poll_closed", self.lang), ephemeral=True)
+                return
         if poll.mode == "impact_effort":
             await interaction.response.send_modal(_ImpactEffortModal(poll, self.lang))
         else:
@@ -594,7 +601,11 @@ class ConsensusPollView(ui.View):
         )
         try:
             poll = await vote_engine.close_poll(
-                self.poll_id, str(interaction.user.id), is_guild_admin=is_admin
+                self.poll_id,
+                str(interaction.user.id),
+                is_guild_admin=is_admin,
+                guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+                enforce_guild_scope=True,
             )
         except PermissionError:
             await interaction.response.send_message(t("permission_denied", self.lang), ephemeral=True)

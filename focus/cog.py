@@ -123,7 +123,7 @@ class FocusCog(commands.Cog, name="Focus"):
                     task = await conn.fetchrow(
                         """SELECT task FROM tasks
                            WHERE task_id=$1 AND owner_id=$2
-                             AND status IN ('Pending', 'In_Progress')
+                             AND status IN ('Pending', 'In_Progress', 'In_Review')
                              AND is_deleted=FALSE""",
                         task_id, uid,
                     )

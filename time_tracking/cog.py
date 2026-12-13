@@ -459,7 +459,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 FROM task_assignments ta
                 JOIN tasks t ON ta.task_id = t.task_id
                 JOIN projects p ON t.project_id = p.project_id
-                WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review') AND t.is_deleted = FALSE
+                WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND t.is_deleted = FALSE
                 LIMIT 15
                 """,
                 (guild_id,),
@@ -704,6 +704,8 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                 (project_id,),
             )
             target_uids = [str(r["user_id"]) for r in (rows or [])]
+        elif not is_admin:
+            target_uids = [uid]
         else:
             rows = await db.fetchall(
                 """
@@ -711,7 +713,7 @@ class TimeTrackingCog(commands.Cog, name="TimeTracking"):
                   FROM task_assignments ta
                   JOIN tasks t ON ta.task_id = t.task_id
                   JOIN projects p ON t.project_id = p.project_id
-                 WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review') AND t.is_deleted = FALSE
+                 WHERE p.guild_id = $1 AND t.status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked') AND t.is_deleted = FALSE
                  LIMIT 20
                 """,
                 (guild_id,),

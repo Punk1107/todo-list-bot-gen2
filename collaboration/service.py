@@ -1772,7 +1772,7 @@ async def get_project_board(
     return BoardData(
         project     = project,
         pending     = [t for t in tasks if t.status == "Pending"],
-        in_progress = [t for t in tasks if t.status in ("In_Progress", "In_Review")],
+        in_progress = [t for t in tasks if t.status in ("In_Progress", "In_Review", "Blocked")],
         completed   = [t for t in tasks if t.status == "Completed"],
         cancelled   = [t for t in tasks if t.status == "Cancelled"],
         wip_limit   = wip_limit,
@@ -1795,10 +1795,10 @@ async def get_project_stats(project_id: int, guild_id: str) -> ProjectStats:
     count_sql = """SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='Pending'     THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN status IN ('In_Progress', 'In_Review') THEN 1 ELSE 0 END) AS in_progress,
+            SUM(CASE WHEN status IN ('In_Progress', 'In_Review', 'Blocked') THEN 1 ELSE 0 END) AS in_progress,
             SUM(CASE WHEN status='Completed'   THEN 1 ELSE 0 END) AS completed,
             SUM(CASE WHEN status='Cancelled'   THEN 1 ELSE 0 END) AS cancelled,
-            SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review')
+            SUM(CASE WHEN status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
                       AND NULLIF(TRIM(deadline), '') IS NOT NULL
                       AND deadline < $1 THEN 1 ELSE 0 END) AS overdue
            FROM tasks
