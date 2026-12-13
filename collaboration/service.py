@@ -1653,6 +1653,11 @@ async def update_task_status(
                     )
             if getattr(task, "assignment_mode", "first_wins") == "all_signoff":
                 from assignments import service as assign_service
+                summary_pre = await assign_service.get_assignment_summary(task_id)
+                if summary_pre.role_ids and str(guild_id) != str(target_guild):
+                    raise ProjectPermissionError(
+                        "Role-based all_signoff tasks must be completed from the project's home server."
+                    )
                 try:
                     signoff = await assign_service.handle_task_completion_attempt(
                         task_id, actor_id, role_member_ids=role_member_ids
