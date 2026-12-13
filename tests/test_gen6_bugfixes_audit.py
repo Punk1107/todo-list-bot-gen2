@@ -676,3 +676,74 @@ class TestRound5AuditFixes:
         prof_src = inspect.getsource(MonitoringCog.monitoring_profiler.callback)
         assert "_is_bot_owner" in prof_src
         assert "_has_admin_permission" not in prof_src
+
+
+# ── 7. Round 6 Audit Fixes (8 bugs — reused existing test file) ────────────────
+
+class TestRound6AuditFixes:
+    @pytest.mark.asyncio
+    async def test_list_pending_dlq_filters_by_guild_and_owner_together(self):
+        from native_flow import store as nf_store
+
+        with patch.object(nf_store.db, "afetchall", new=AsyncMock(return_value=[])) as mock_fetch:
+            await nf_store.list_pending_dlq("100", limit=15, owner_id="42")
+            sql, params = mock_fetch.await_args.args
+            assert "d.guild_id=$1" in sql
+            assert "w.owner_id=$2" in sql
+            assert params == ("100", "42", 15)
+
+    def test_handlers_done_and_reaction_blockers_and_force_review_gate(self):
+        from discord_native import reaction_cog
+        from handlers import task_views, tasks_cog
+
+        tv_src = inspect.getsource(task_views.TaskActionView.mark_done)
+        assert "NOT IN ('Completed', 'Cancelled')" in tv_src
+        assert "🔒 Private Task" in tv_src
+
+        done_src = inspect.getsource(tasks_cog.TasksCog.done.callback)
+        assert "NOT IN ('Completed', 'Cancelled')" in done_src
+        assert "allow_force_review" in done_src
+
+        assert "'Blocked'" in inspect.getsource(reaction_cog)
+
+    @pytest.mark.asyncio
+    async def test_federated_partner_admin_blocked_in_peer_review_and_recovery(self):
+        from assignments import service as assign_svc
+        from recovery import service as rec_svc
+
+        # Task created in Partner Guild B for a federated project owned by Home Guild A
+        fed_task = {
+            "task_id": 91,
+            "owner_id": "owner_1",
+            "guild_id": "200",  # Partner Guild B
+            "project_id": 7,
+            "is_deleted": False,
+            "is_private": True,
+            "status": "In_Progress",
+            "task": "Confidential Federated Task",
+        }
+        home_proj = SimpleNamespace(project_id=7, guild_id="100", owner_id="owner_1")
+
+        # 1. Peer review submit_for_review denies Partner-Guild Admin
+        with (
+            patch("assignments.service._fetch_task_row", new=AsyncMock(return_value=fed_task)),
+            patch("assignments.service.is_user_assigned_to_task", new=AsyncMock(return_value=False)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=home_proj)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+            patch("collaboration.service.check_project_permission", new=AsyncMock(return_value=False)),
+        ):
+            with pytest.raises((PermissionError, assign_svc.AssignmentPermissionError)):
+                await assign_svc.submit_for_review(
+                    task_id=91, actor_id="partner_admin", guild_id="200", is_guild_admin=True
+                )
+
+        # 2. Recovery soft_delete_task denies Partner-Guild Admin on private federated project task
+        with (
+            patch.object(rec_svc.db, "afetchone", new=AsyncMock(return_value=fed_task)),
+            patch("collaboration.service.get_project", new=AsyncMock(return_value=home_proj)),
+            patch("collaboration.service.get_member_role", new=AsyncMock(return_value=None)),
+            patch.object(rec_svc.db, "aexecute", new=AsyncMock()) as mock_exec,
+        ):
+            ok = await rec_svc.soft_delete_task(91, "partner_admin", guild_id="200", is_guild_admin=True)
+            assert ok is False
+            mock_exec.assert_not_awaited()

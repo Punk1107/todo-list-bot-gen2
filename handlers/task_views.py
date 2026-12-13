@@ -1304,17 +1304,23 @@ class TaskActionView(ui.View):
 
         if row.get("project_id") is not None:
             blocker_row = await db.afetchone(
-                """SELECT d.blocked_by_task_id, bt.task
+                """SELECT d.blocked_by_task_id, bt.task, COALESCE(bt.is_private, FALSE) AS is_private, bt.owner_id
                    FROM project_task_dependencies d
                    JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                    WHERE d.task_id=$1
                      AND bt.is_deleted=FALSE
-                     AND bt.status != 'Completed'
+                     AND bt.status NOT IN ('Completed', 'Cancelled')
                    LIMIT 1""",
                 (self.task_id,),
             )
             if blocker_row is not None:
-                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_row['task']}"
+                blocker_title = (
+                    "🔒 Private Task"
+                    if bool(blocker_row.get("is_private"))
+                    and str(blocker_row.get("owner_id") or "") != actor_id
+                    else blocker_row["task"]
+                )
+                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_title}"
                 await interaction.followup.send(
                     t("proj_task_blocked", lang, blockers=blocker_label),
                     ephemeral=True,
@@ -2383,17 +2389,23 @@ class _QuickActionButtons(ui.View):
 
         if r.get("project_id") is not None:
             blocker_row = await db.afetchone(
-                """SELECT d.blocked_by_task_id, bt.task
+                """SELECT d.blocked_by_task_id, bt.task, COALESCE(bt.is_private, FALSE) AS is_private, bt.owner_id
                    FROM project_task_dependencies d
                    JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                    WHERE d.task_id=$1
                      AND bt.is_deleted=FALSE
-                     AND bt.status != 'Completed'
+                     AND bt.status NOT IN ('Completed', 'Cancelled')
                    LIMIT 1""",
                 (self.task_id,),
             )
             if blocker_row is not None:
-                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_row['task']}"
+                blocker_title = (
+                    "🔒 Private Task"
+                    if bool(blocker_row.get("is_private"))
+                    and str(blocker_row.get("owner_id") or "") != actor_id
+                    else blocker_row["task"]
+                )
+                blocker_label = f"#{blocker_row['blocked_by_task_id']} {blocker_title}"
                 await interaction.followup.send(
                     t("proj_task_blocked", self.lang, blockers=blocker_label),
                     ephemeral=True,

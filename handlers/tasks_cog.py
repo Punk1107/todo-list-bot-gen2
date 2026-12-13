@@ -793,7 +793,7 @@ class TasksCog(commands.Cog, name="Tasks"):
                    JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                    WHERE d.task_id=$1
                      AND bt.is_deleted=FALSE
-                     AND bt.status != 'Completed'
+                     AND bt.status NOT IN ('Completed', 'Cancelled')
                    LIMIT 1""",
                 (task_id,),
             )
@@ -839,14 +839,31 @@ class TasksCog(commands.Cog, name="Tasks"):
             await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
             return
         role_members = _resolve_role_member_ids(interaction.guild, summary_pre.role_ids)
-        is_same_guild_admin = bool(
+        is_guild_admin = bool(
             interaction.guild
-            and task_gid is not None
-            and str(interaction.guild_id) == str(task_gid)
             and getattr(getattr(interaction.user, "guild_permissions", None), "administrator", False) is True
         )
+        is_same_guild_admin = bool(
+            is_guild_admin
+            and task_gid is not None
+            and str(interaction.guild_id) == str(task_gid)
+        )
+        is_home_admin = False
+        if force and is_guild_admin:
+            if row.get("project_id") is not None:
+                proj_row = await db.afetchone(
+                    "SELECT guild_id FROM projects WHERE project_id=$1",
+                    (int(row["project_id"]),),
+                )
+                proj_gid = proj_row.get("guild_id") if proj_row else None
+                is_home_admin = bool(
+                    proj_gid is not None and str(proj_gid) == str(interaction.guild_id)
+                )
+            else:
+                is_home_admin = is_same_guild_admin
         allow_force_signoff = bool(force and (is_owner or is_same_guild_admin))
-        if not allow_force_signoff:
+        allow_force_review = bool(force and is_home_admin)
+        if not allow_force_review:
             review_ok, review_state = await assign_service.is_review_gate_satisfied(task_id)
             if not review_ok and review_state is not None:
                 await interaction.followup.send(

@@ -518,7 +518,15 @@ async def list_pending_dlq(
     *,
     owner_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    if guild_id:
+    if guild_id and owner_id:
+        rows = await db.afetchall(
+            """SELECT d.* FROM workflow_dlq d
+               JOIN native_workflows w ON w.workflow_id = d.workflow_id
+               WHERE d.guild_id=$1 AND w.owner_id=$2 AND d.status='pending'
+               ORDER BY d.created_at DESC LIMIT $3""",
+            (str(guild_id), str(owner_id), int(limit)),
+        )
+    elif guild_id:
         rows = await db.afetchall(
             "SELECT * FROM workflow_dlq WHERE guild_id=$1 AND status='pending' ORDER BY created_at DESC LIMIT $2",
             (str(guild_id), int(limit)),
