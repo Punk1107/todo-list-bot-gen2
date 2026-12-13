@@ -159,7 +159,8 @@ async def build_backup_bundle(
         tasks_rows, cats_rows, docs_rows = await asyncio.gather(
             db.afetchall(
                 """SELECT * FROM tasks
-                   WHERE guild_id=$1
+                   WHERE ((project_id IS NULL AND guild_id = $1)
+                          OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = tasks.project_id AND p.guild_id = $1))
                      AND is_deleted=FALSE
                      AND (COALESCE(is_private, FALSE)=FALSE OR owner_id=$2)
                    ORDER BY created_at DESC
@@ -173,7 +174,8 @@ async def build_backup_bundle(
             db.afetchall(
                 """SELECT pd.* FROM project_documents pd
                    LEFT JOIN tasks t ON t.task_id = pd.task_id
-                   WHERE pd.guild_id=$1
+                   WHERE ((pd.project_id IS NULL AND pd.guild_id = $1)
+                          OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id = pd.project_id AND p.guild_id = $1))
                      AND (pd.task_id IS NULL OR (t.is_deleted=FALSE AND (COALESCE(t.is_private, FALSE)=FALSE OR t.owner_id=$2)))
                    ORDER BY pd.updated_at DESC
                    LIMIT 500""",

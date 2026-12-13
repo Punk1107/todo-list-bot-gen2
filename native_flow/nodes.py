@@ -622,6 +622,51 @@ def _is_workflow_owner_guild_admin(ctx: ExecutionContext) -> bool:
     return bool(perms and (perms.administrator or perms.manage_guild))
 
 
+async def _authorize_workflow_task_mutation(
+    t_row: dict[str, Any],
+    tid: int,
+    ctx: ExecutionContext,
+    is_owner_admin: bool,
+    verb: str,
+) -> tuple[Optional[int], bool]:
+    """Validate tenant isolation, privacy, and write membership for a workflow task mutation.
+
+    Returns ``(project_id, effective_is_guild_admin)``.
+    """
+    owner_uid = str(ctx.workflow.owner_id)
+    task_owner_uid = str(t_row.get("owner_id") or "")
+    t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+
+    if ctx.workflow.guild_id is None:
+        if task_owner_uid != owner_uid:
+            raise PermissionError(f"Personal workflow cannot {verb} task #{tid} owned by another user.")
+        if bool(t_row.get("is_private")) and task_owner_uid != owner_uid:
+            raise PermissionError(f"Cannot {verb} private task #{tid} owned by another user.")
+        return t_pid, False
+
+    if bool(t_row.get("is_private")) and task_owner_uid != owner_uid:
+        raise PermissionError(f"Cannot {verb} private task #{tid} owned by another user.")
+
+    if t_pid is not None:
+        from collaboration import service as collab_service
+        try:
+            proj = await collab_service.get_project(t_pid, str(ctx.workflow.guild_id))
+        except collab_service.ProjectNotFound as exc:
+            raise PermissionError(f"Task #{tid} belongs to an inaccessible project.") from exc
+        is_home_admin = bool(is_owner_admin and str(proj.guild_id) == str(ctx.workflow.guild_id))
+        if task_owner_uid != owner_uid:
+            role = await collab_service.get_member_role(t_pid, owner_uid)
+            if not (is_home_admin or str(proj.owner_id) == owner_uid or role in ("owner", "lead", "member")):
+                raise PermissionError(f"Task #{tid} belongs to an inaccessible project or requires write membership.")
+        return t_pid, is_home_admin
+
+    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
+        raise PermissionError(f"Task #{tid} belongs to a different server.")
+    if task_owner_uid != owner_uid and not is_owner_admin:
+        raise PermissionError(f"Only the task owner or a guild admin can {verb} task #{tid}.")
+    return None, is_owner_admin
+
+
 async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: ExecutionContext) -> NodeOutput:
     cfg = node.config or {}
     op = str(cfg.get("op") or "create").strip().lower()
@@ -686,29 +731,9 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                 )
                 if not t_row:
                     raise ValueError(f"Task #{tid} not found.")
-                if ctx.workflow.guild_id is not None:
-                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
-                        raise PermissionError(f"Task #{tid} belongs to a different server.")
-                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Personal workflow cannot update task #{tid} owned by another user.")
-                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Cannot update private task #{tid} owned by another user.")
-                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
-                if ctx.workflow.guild_id is not None and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    if t_pid is None:
-                        if not is_owner_admin:
-                            raise PermissionError(f"Only the task owner or a guild admin can update task #{tid}.")
-                    elif not is_owner_admin:
-                        from portal import service as portal_service
-                        try:
-                            await portal_service.verify_project_access(
-                                t_pid,
-                                str(ctx.workflow.owner_id),
-                                guild_id=str(ctx.workflow.guild_id),
-                                is_guild_admin=False,
-                            )
-                        except ValueError as exc:
-                            raise PermissionError(f"Task #{tid} belongs to an inaccessible project.") from exc
+                t_pid, _ = await _authorize_workflow_task_mutation(
+                    t_row, tid, ctx, is_owner_admin, "update"
+                )
                 check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
 
                 if rendered.get("priority") is not None:
@@ -740,29 +765,9 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                 )
                 if not t_row:
                     raise ValueError(f"Task #{tid} not found.")
-                if ctx.workflow.guild_id is not None:
-                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
-                        raise PermissionError(f"Task #{tid} belongs to a different server.")
-                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Personal workflow cannot complete task #{tid} owned by another user.")
-                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Cannot complete private task #{tid} owned by another user.")
-                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
-                if ctx.workflow.guild_id is not None and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    if t_pid is None:
-                        if not is_owner_admin:
-                            raise PermissionError(f"Only the task owner or a guild admin can complete task #{tid}.")
-                    elif not is_owner_admin:
-                        from portal import service as portal_service
-                        try:
-                            await portal_service.verify_project_access(
-                                t_pid,
-                                str(ctx.workflow.owner_id),
-                                guild_id=str(ctx.workflow.guild_id),
-                                is_guild_admin=False,
-                            )
-                        except ValueError as exc:
-                            raise PermissionError(f"Task #{tid} belongs to an inaccessible project.") from exc
+                t_pid, _ = await _authorize_workflow_task_mutation(
+                    t_row, tid, ctx, is_owner_admin, "complete"
+                )
                 check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="tasks")
 
                 await db.aexecute("UPDATE tasks SET status='Completed', completed_at=NOW(), updated_at=NOW() WHERE task_id=$1", (tid,))
@@ -779,14 +784,9 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                 )
                 if not t_row:
                     raise ValueError(f"Task #{tid} not found.")
-                if ctx.workflow.guild_id is not None:
-                    if str(t_row.get("guild_id") or "") != str(ctx.workflow.guild_id):
-                        raise PermissionError(f"Task #{tid} belongs to a different server.")
-                elif str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Personal workflow cannot modify task #{tid} owned by another user.")
-                if bool(t_row.get("is_private")) and str(t_row.get("owner_id") or "") != str(ctx.workflow.owner_id):
-                    raise PermissionError(f"Cannot modify private task #{tid} owned by another user.")
-                t_pid = int(t_row["project_id"]) if t_row.get("project_id") is not None else None
+                t_pid, effective_admin = await _authorize_workflow_task_mutation(
+                    t_row, tid, ctx, is_owner_admin, "modify"
+                )
                 check_runtime_manifest(ctx.workflow.manifest, project_id=t_pid, table_name="task_checklists")
                 from routine_workflows import service as rw_service
                 await rw_service.apply_checklist_template(
@@ -794,7 +794,7 @@ async def _exec_action_task(node: NodeDef, items: list[dict[str, Any]], ctx: Exe
                     tpl_name,
                     ctx.workflow.owner_id,
                     guild_id=ctx.workflow.guild_id,
-                    is_guild_admin=is_owner_admin,
+                    is_guild_admin=effective_admin,
                 )
             out.append({**it, "task_id": tid, "dod_applied": tpl_name})
 
@@ -887,6 +887,11 @@ async def _exec_action_discord(node: NodeDef, items: list[dict[str, Any]], ctx: 
                 owner_perms = getattr(owner_member, "guild_permissions", None)
                 if not (owner_perms and (owner_perms.manage_roles or owner_perms.administrator)):
                     raise PermissionError("Workflow owner lacks manage_roles/administrator permission.")
+                if role is not None and (
+                    (callable(getattr(role, "is_default", None)) and role.is_default() is True)
+                    or getattr(role, "managed", False) is True
+                ):
+                    raise PermissionError("Cannot assign or remove @everyone or a managed role.")
                 if role is not None and owner_member.id != guild.owner_id and not (role < owner_member.top_role):
                     raise PermissionError("Target role is at or above workflow owner's top role.")
                 # Enforce Role Hierarchy + Bot Top Role guard (Feature 79)

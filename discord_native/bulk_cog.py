@@ -252,7 +252,7 @@ class BulkTaskView(ui.View):
                        JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                        WHERE d.task_id = ANY($1::int[])
                          AND bt.is_deleted=FALSE
-                         AND bt.status != 'Completed'""",
+                         AND bt.status NOT IN ('Completed', 'Cancelled')""",
                     (proj_tids,),
                 ) or []
                 blocked_set = {int(r["task_id"]) for r in blk_rows}
@@ -311,7 +311,7 @@ class BulkTaskView(ui.View):
                                    JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
                                    WHERE d.task_id=$1
                                      AND bt.is_deleted=FALSE
-                                     AND bt.status != 'Completed'
+                                     AND bt.status NOT IN ('Completed', 'Cancelled')
                                    LIMIT 1""",
                                 (task_id,),
                             )

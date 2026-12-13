@@ -343,7 +343,7 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
         """
         SELECT t.task_id, t.task, t.priority, t.status, t.deadline,
                COUNT(d.blocked_by_task_id) FILTER (
-                   WHERE bt.status <> 'Completed' AND COALESCE(bt.is_deleted, FALSE) = FALSE
+                   WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
                ) AS open_blockers
           FROM tasks t
           LEFT JOIN project_task_dependencies d ON d.task_id = t.task_id
@@ -355,7 +355,7 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
          GROUP BY t.task_id, t.task, t.priority, t.status, t.deadline
         HAVING t.status = 'Blocked'
             OR COUNT(d.blocked_by_task_id) FILTER (
-                   WHERE bt.status <> 'Completed' AND COALESCE(bt.is_deleted, FALSE) = FALSE
+                   WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
                ) > 0
          ORDER BY t.priority DESC, t.task_id ASC
          LIMIT 30

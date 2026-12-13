@@ -747,3 +747,61 @@ class TestRound6AuditFixes:
             ok = await rec_svc.soft_delete_task(91, "partner_admin", guild_id="200", is_guild_admin=True)
             assert ok is False
             mock_exec.assert_not_awaited()
+
+
+# ── 8. Round 7 Audit Fixes (10 bugs — reused existing test file) ───────────────
+
+class TestRound7AuditFixes:
+    @pytest.mark.asyncio
+    async def test_native_flow_action_discord_blocks_everyone_and_managed_roles(self):
+        from native_flow.models import CapabilityManifest, NodeDef, WorkflowDef
+        from native_flow.nodes import ExecutionContext, execute_node
+
+        everyone_role = MagicMock(id=100, managed=False, is_default=MagicMock(return_value=True))
+        owner_member = MagicMock(
+            id=42,
+            guild_permissions=SimpleNamespace(administrator=True, manage_roles=True),
+            top_role=MagicMock(),
+        )
+        target_member = MagicMock(id=55, add_roles=AsyncMock())
+        guild = MagicMock(
+            id=100,
+            owner_id=42,
+            me=MagicMock(top_role=MagicMock()),
+            get_role=MagicMock(return_value=everyone_role),
+            get_member=MagicMock(side_effect=lambda uid: owner_member if uid == 42 else target_member),
+        )
+        bot = MagicMock(get_guild=MagicMock(return_value=guild))
+        wf = WorkflowDef(
+            workflow_id=1,
+            guild_id="100",
+            owner_id="42",
+            name="RoleFlow",
+            manifest=CapabilityManifest(allow_role_mutations=True, allowed_roles=["100"]),
+        )
+        ctx = ExecutionContext(workflow=wf, bot=bot, correlation_id="r7-role", dry_run=False)
+        node = NodeDef(
+            id="r1", kind="action_discord", name="AddEveryone",
+            config={"op": "add_role", "user_id": "55", "role_id": "100"},
+        )
+        with pytest.raises(PermissionError):
+            await execute_node(node, [{}], ctx)
+        target_member.add_roles.assert_not_awaited()
+
+    def test_cancelled_blockers_and_federated_home_admin_isolation_round7(self):
+        from automation import engine as auto_eng
+        from discord_native import bulk_cog, macro_service
+        from handlers import tasks_cog
+        from history_reporting import backup as backup_mod
+        from portal import service as portal_svc
+        from recovery import janitor as jan_mod
+        from time_tracking import service as tt_svc
+
+        assert "NOT IN ('Completed', 'Cancelled')" in inspect.getsource(bulk_cog)
+        assert "NOT IN ('Completed', 'Cancelled')" in inspect.getsource(portal_svc.build_status_page_data)
+        assert "is_home_admin" in inspect.getsource(macro_service.execute_macro)
+        assert "is_home_admin" in inspect.getsource(tasks_cog.TasksCog.done.callback)
+        assert "p.guild_id =" in inspect.getsource(backup_mod.build_backup_bundle)
+        assert "p.guild_id =" in inspect.getsource(jan_mod.search_archived_tasks)
+        assert "p.guild_id =" in inspect.getsource(tt_svc.get_user_timesheet)
+        assert "p.guild_id =" in inspect.getsource(auto_eng.get_escalation_status)

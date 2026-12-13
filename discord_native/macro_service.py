@@ -434,7 +434,8 @@ async def execute_macro(
                         from collaboration import service as collab_service
                         proj = await collab_service.get_project(proj_id, str(guild_id))
                         role = await collab_service.get_member_role(proj_id, str(actor_id))
-                        if proj.owner_id != str(actor_id) and role is None and not is_guild_admin:
+                        is_home_admin = bool(is_guild_admin and str(proj.guild_id) == str(guild_id))
+                        if not (is_home_admin or proj.owner_id == str(actor_id) or role in ("owner", "lead", "member")):
                             result.warnings.append(f"No membership in project #{proj_id}; created as personal task.")
                             proj_id = None
                     except Exception:
