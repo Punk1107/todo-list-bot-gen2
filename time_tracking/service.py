@@ -286,8 +286,10 @@ async def get_user_timesheet(
     conditions = ["ttl.user_id = $1", "ttl.logged_at >= $2", "t.is_deleted = FALSE"]
     params: list = [user_id, start_date]
     idx = 3
+    g_ph: Optional[str] = None
     if guild_id is not None:
-        conditions.append(f"t.guild_id = ${idx}")
+        g_ph = f"${idx}"
+        conditions.append(f"t.guild_id = {g_ph}")
         params.append(guild_id)
         idx += 1
     if viewer_id is not None and viewer_id != user_id:
@@ -302,6 +304,22 @@ async def get_user_timesheet(
                 f"SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph}"
                 f")))"
             )
+        elif g_ph is not None:
+            v_ph = f"${idx}"
+            params.append(viewer_id)
+            idx += 1
+            conditions.append(
+                f"((t.project_id IS NULL AND t.guild_id = {g_ph}) OR ("
+                f"t.project_id IS NOT NULL AND ("
+                f"p.guild_id = {g_ph} OR p.owner_id = {v_ph} OR EXISTS ("
+                f"SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph}"
+                f"))))"
+            )
+    elif is_guild_admin and g_ph is not None and viewer_id is None:
+        conditions.append(
+            f"((t.project_id IS NULL AND t.guild_id = {g_ph}) OR ("
+            f"t.project_id IS NOT NULL AND p.guild_id = {g_ph}))"
+        )
 
     where_sql = " AND ".join(conditions)
     rows = await db.fetchall(
@@ -407,9 +425,11 @@ async def calculate_estimation_accuracy(
     if user_id is not None:
         params.append(user_id)
         query += f" AND t.owner_id = ${len(params)}"
+    g_ph: Optional[str] = None
     if guild_id is not None:
         params.append(str(guild_id))
-        query += f" AND t.guild_id = ${len(params)}"
+        g_ph = f"${len(params)}"
+        query += f" AND t.guild_id = {g_ph}"
     if viewer_id is not None:
         params.append(str(viewer_id))
         v_ph = f"${len(params)}"
@@ -422,8 +442,23 @@ async def calculate_estimation_accuracy(
                 f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph})"
                 f")))"
             )
+        elif g_ph is not None and project_id is None:
+            query += (
+                f" AND (t.owner_id = {v_ph} OR (t.project_id IS NULL AND t.guild_id = {g_ph}) OR ("
+                f"t.project_id IS NOT NULL AND ("
+                f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND (p.guild_id = {g_ph} OR p.owner_id = {v_ph})) "
+                f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = {v_ph})"
+                f")))"
+            )
     else:
         query += " AND COALESCE(t.is_private, FALSE) = FALSE"
+        if is_guild_admin and g_ph is not None and project_id is None:
+            query += (
+                f" AND ((t.project_id IS NULL AND t.guild_id = {g_ph}) OR ("
+                f"t.project_id IS NOT NULL AND "
+                f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = t.project_id AND p.guild_id = {g_ph})"
+                f"))"
+            )
 
     query += " GROUP BY t.task_id, t.task, t.estimated_hours ORDER BY t.task_id ASC LIMIT 500"
 

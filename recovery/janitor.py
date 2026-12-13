@@ -483,7 +483,14 @@ async def search_archived_tasks(
     if guild_id:
         if is_guild_admin:
             where.append(
-                f"(a.owner_id = ${idx} OR (a.guild_id = ${idx + 1} AND COALESCE(a.is_private, FALSE) = FALSE))"
+                f"(a.owner_id = ${idx} OR ("
+                f"COALESCE(a.is_private, FALSE) = FALSE AND ("
+                f"(a.project_id IS NULL AND a.guild_id = ${idx + 1}) "
+                f"OR (a.project_id IS NOT NULL AND ("
+                f"EXISTS (SELECT 1 FROM projects p WHERE p.project_id = a.project_id AND (p.guild_id = ${idx + 1} OR p.owner_id = ${idx})) "
+                f"OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = a.project_id AND pm.user_id = ${idx})"
+                f"))"
+                f")))"
             )
             params.extend([uid, str(guild_id)])
             idx += 2
@@ -580,11 +587,25 @@ async def unarchive_task(
     t_priv = bool(row.get("is_private", False))
     same_guild_admin = bool(is_guild_admin and guild_id and t_gid and str(guild_id) == t_gid)
 
-    allowed = (t_owner == uid) or (same_guild_admin and not t_priv)
-    if not allowed and row.get("project_id") is not None and not t_priv and guild_id and t_gid == str(guild_id):
-        from collaboration import service as collab_service
-        role = await collab_service.get_member_role(int(row["project_id"]), uid)
-        allowed = role in ("member", "lead")
+    if row.get("project_id") is not None:
+        if t_owner == uid:
+            allowed = True
+        elif not guild_id:
+            allowed = False
+        else:
+            from collaboration import service as collab_service
+            try:
+                proj = await collab_service.get_project(int(row["project_id"]), str(guild_id))
+            except collab_service.ProjectNotFound:
+                return False, "permission_denied", None
+            is_home_admin = bool(is_guild_admin and str(proj.guild_id) == str(guild_id))
+            if is_home_admin or str(proj.owner_id) == uid:
+                allowed = True
+            else:
+                role = await collab_service.get_member_role(int(row["project_id"]), uid)
+                allowed = (not t_priv and role in ("member", "lead")) or (t_priv and role == "lead")
+    else:
+        allowed = (t_owner == uid) or (same_guild_admin and not t_priv)
     if not allowed:
         return False, "permission_denied", None
 

@@ -861,7 +861,7 @@ class TasksCog(commands.Cog, name="Tasks"):
                 )
             else:
                 is_home_admin = is_same_guild_admin
-        allow_force_signoff = bool(force and (is_owner or is_same_guild_admin))
+        allow_force_signoff = bool(force and (is_owner or is_home_admin))
         allow_force_review = bool(force and is_home_admin)
         if not allow_force_review:
             review_ok, review_state = await assign_service.is_review_gate_satisfied(task_id)

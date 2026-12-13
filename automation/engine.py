@@ -1024,6 +1024,16 @@ async def get_escalation_status(
                 "))))"
             )
             params.append(str(owner_id))
+        elif is_guild_admin:
+            if owner_id:
+                query += (
+                    " AND (t.project_id IS NULL OR p.guild_id = $1 OR p.owner_id = $2 OR EXISTS ("
+                    "SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = $2"
+                    "))"
+                )
+                params.append(str(owner_id))
+            else:
+                query += " AND (t.project_id IS NULL OR p.guild_id = $1)"
     elif owner_id:
         query += " AND t.guild_id IS NULL AND t.owner_id = $1"
         params.append(str(owner_id))
