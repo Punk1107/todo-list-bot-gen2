@@ -11,6 +11,7 @@ Implements data assembly for:
 """
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import logging
@@ -279,36 +280,75 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
     if not proj:
         raise LookupError(f"Project #{project_id} not found.")
 
-    task_stats = await db.fetchone(
-        """
-        SELECT
-            COUNT(*) FILTER (WHERE status <> 'Completed' AND status <> 'Cancelled') AS open_tasks,
-            COUNT(*) FILTER (WHERE status = 'Completed') AS completed_tasks
-          FROM tasks
-         WHERE project_id = $1
-           AND COALESCE(is_deleted, FALSE) = FALSE
-           AND COALESCE(is_private, FALSE) = FALSE
-        """,
-        (int(project_id),),
+    task_stats, sla_row, ms_rows, blocker_rows = await asyncio.gather(
+        db.fetchone(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status <> 'Completed' AND status <> 'Cancelled') AS open_tasks,
+                COUNT(*) FILTER (WHERE status = 'Completed') AS completed_tasks
+              FROM tasks
+             WHERE project_id = $1
+               AND COALESCE(is_deleted, FALSE) = FALSE
+               AND COALESCE(is_private, FALSE) = FALSE
+            """,
+            (int(project_id),),
+        ),
+        db.fetchone(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE breached = TRUE) AS breached,
+                COUNT(*) FILTER (
+                    WHERE breached = FALSE
+                      AND resolved_at IS NULL
+                      AND target_deadline <= NOW() + INTERVAL '4 hours'
+                ) AS at_risk
+              FROM task_sla_tracking
+             WHERE project_id = $1
+            """,
+            (int(project_id),),
+        ),
+        db.fetchall(
+            """
+            SELECT m.milestone_id, m.title, m.target_date, m.status,
+                   COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status <> 'Cancelled') AS total_tasks,
+                   COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status = 'Completed') AS completed_tasks
+              FROM project_milestones m
+              LEFT JOIN tasks t ON t.milestone_id = m.milestone_id
+             WHERE m.project_id = $1
+             GROUP BY m.milestone_id, m.title, m.target_date, m.status
+             ORDER BY m.target_date ASC NULLS LAST, m.milestone_id ASC
+             LIMIT 50
+            """,
+            (int(project_id),),
+        ),
+        db.fetchall(
+            """
+            SELECT t.task_id, t.task, t.priority, t.status, t.deadline,
+                   COUNT(d.blocked_by_task_id) FILTER (
+                       WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
+                   ) AS open_blockers
+              FROM tasks t
+              LEFT JOIN project_task_dependencies d ON d.task_id = t.task_id
+              LEFT JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
+             WHERE t.project_id = $1
+               AND COALESCE(t.is_deleted, FALSE) = FALSE
+               AND COALESCE(t.is_private, FALSE) = FALSE
+               AND t.status NOT IN ('Completed', 'Cancelled')
+             GROUP BY t.task_id, t.task, t.priority, t.status, t.deadline
+            HAVING t.status = 'Blocked'
+                OR COUNT(d.blocked_by_task_id) FILTER (
+                       WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
+                   ) > 0
+             ORDER BY t.priority DESC, t.task_id ASC
+             LIMIT 30
+            """,
+            (int(project_id),),
+        ),
     )
     open_tasks = int((task_stats or {}).get("open_tasks") or 0)
     completed_tasks = int((task_stats or {}).get("completed_tasks") or 0)
 
-    sla_row = await db.fetchone(
-        """
-        SELECT
-            COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE breached = TRUE) AS breached,
-            COUNT(*) FILTER (
-                WHERE breached = FALSE
-                  AND resolved_at IS NULL
-                  AND target_deadline <= NOW() + INTERVAL '4 hours'
-            ) AS at_risk
-          FROM task_sla_tracking
-         WHERE project_id = $1
-        """,
-        (int(project_id),),
-    )
     sla_total = int((sla_row or {}).get("total") or 0)
     sla_breached = int((sla_row or {}).get("breached") or 0)
     sla_at_risk = int((sla_row or {}).get("at_risk") or 0)
@@ -316,20 +356,6 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
     if sla_total > 0:
         sla_pct = round(((sla_total - sla_breached) / sla_total) * 100.0, 1)
 
-    ms_rows = await db.fetchall(
-        """
-        SELECT m.milestone_id, m.title, m.target_date, m.status,
-               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status <> 'Cancelled') AS total_tasks,
-               COUNT(t.task_id) FILTER (WHERE COALESCE(t.is_deleted, FALSE) = FALSE AND COALESCE(t.is_private, FALSE) = FALSE AND t.status = 'Completed') AS completed_tasks
-          FROM project_milestones m
-          LEFT JOIN tasks t ON t.milestone_id = m.milestone_id
-         WHERE m.project_id = $1
-         GROUP BY m.milestone_id, m.title, m.target_date, m.status
-         ORDER BY m.target_date ASC NULLS LAST, m.milestone_id ASC
-         LIMIT 50
-        """,
-        (int(project_id),),
-    )
     milestones = tuple(
         StatusMilestoneItem(
             milestone_id=int(r["milestone_id"]),
@@ -342,29 +368,6 @@ async def build_status_page_data(project_id: int) -> StatusPageData:
         for r in (ms_rows or [])
     )
 
-    blocker_rows = await db.fetchall(
-        """
-        SELECT t.task_id, t.task, t.priority, t.status, t.deadline,
-               COUNT(d.blocked_by_task_id) FILTER (
-                   WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
-               ) AS open_blockers
-          FROM tasks t
-          LEFT JOIN project_task_dependencies d ON d.task_id = t.task_id
-          LEFT JOIN tasks bt ON bt.task_id = d.blocked_by_task_id
-         WHERE t.project_id = $1
-           AND COALESCE(t.is_deleted, FALSE) = FALSE
-           AND COALESCE(t.is_private, FALSE) = FALSE
-           AND t.status NOT IN ('Completed', 'Cancelled')
-         GROUP BY t.task_id, t.task, t.priority, t.status, t.deadline
-        HAVING t.status = 'Blocked'
-            OR COUNT(d.blocked_by_task_id) FILTER (
-                   WHERE bt.status NOT IN ('Completed', 'Cancelled') AND COALESCE(bt.is_deleted, FALSE) = FALSE
-               ) > 0
-         ORDER BY t.priority DESC, t.task_id ASC
-         LIMIT 30
-        """,
-        (int(project_id),),
-    )
     blockers = tuple(
         StatusBlockerItem(
             task_id=int(r["task_id"]),
@@ -428,34 +431,36 @@ async def build_graph_data(
         is_guild_admin=is_guild_admin,
     )
 
-    epics = await db.fetchall(
-        "SELECT epic_id, name, status, color FROM epics WHERE project_id = $1 ORDER BY epic_id ASC LIMIT 40",
-        (int(project_id),),
-    )
-    milestones = await db.fetchall(
-        "SELECT milestone_id, title, status, target_date FROM project_milestones WHERE project_id = $1 ORDER BY milestone_id ASC LIMIT 40",
-        (int(project_id),),
-    )
-    tasks = await db.fetchall(
-        """
-        SELECT task_id, task, status, priority, epic_id, milestone_id, sprint_id, deadline
-          FROM tasks
-         WHERE project_id = $1
-           AND COALESCE(is_deleted, FALSE) = FALSE
-           AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
-           AND status <> 'Cancelled'
-         ORDER BY priority DESC, task_id ASC
-         LIMIT 120
-        """,
-        (int(project_id), str(user_id)),
-    )
-    deps = await db.fetchall(
-        """
-        SELECT task_id, blocked_by_task_id
-          FROM project_task_dependencies
-         WHERE project_id = $1
-        """,
-        (int(project_id),),
+    epics, milestones, tasks, deps = await asyncio.gather(
+        db.fetchall(
+            "SELECT epic_id, name, status, color FROM epics WHERE project_id = $1 ORDER BY epic_id ASC LIMIT 40",
+            (int(project_id),),
+        ),
+        db.fetchall(
+            "SELECT milestone_id, title, status, target_date FROM project_milestones WHERE project_id = $1 ORDER BY milestone_id ASC LIMIT 40",
+            (int(project_id),),
+        ),
+        db.fetchall(
+            """
+            SELECT task_id, task, status, priority, epic_id, milestone_id, sprint_id, deadline
+              FROM tasks
+             WHERE project_id = $1
+               AND COALESCE(is_deleted, FALSE) = FALSE
+               AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+               AND status <> 'Cancelled'
+             ORDER BY priority DESC, task_id ASC
+             LIMIT 120
+            """,
+            (int(project_id), str(user_id)),
+        ),
+        db.fetchall(
+            """
+            SELECT task_id, blocked_by_task_id
+              FROM project_task_dependencies
+             WHERE project_id = $1
+            """,
+            (int(project_id),),
+        ),
     )
 
     node_meta: dict[str, dict[str, Any]] = {}
@@ -549,10 +554,15 @@ async def build_graph_data(
             blocked_by_cnt[dst] += 1
 
     all_ids = list(node_kinds.keys())
-    pr_map = compute_pagerank(all_ids, directed_pairs)
-    bc_map = compute_brandes_betweenness(all_ids, directed_pairs, directed=False, normalized=True)
-    clusters, mod_q = compute_louvain_communities(all_ids, weighted_undirected)
-    coords, canvas_w, canvas_h = compute_layered_layout(node_kinds, task_dep_pairs)
+
+    def _compute_graph_metrics():
+        pr_m = compute_pagerank(all_ids, directed_pairs)
+        bc_m = compute_brandes_betweenness(all_ids, directed_pairs, directed=False, normalized=True)
+        cl, mq = compute_louvain_communities(all_ids, weighted_undirected)
+        co, cw, ch = compute_layered_layout(node_kinds, task_dep_pairs)
+        return pr_m, bc_m, cl, mq, co, cw, ch
+
+    pr_map, bc_map, clusters, mod_q, coords, canvas_w, canvas_h = await asyncio.to_thread(_compute_graph_metrics)
 
     max_pr = max(pr_map.values(), default=0.0) or 1.0
     max_bc = max(bc_map.values(), default=0.0) or 1.0
@@ -633,28 +643,30 @@ async def build_feed_data(
         feed_subtitle = f"Upcoming deadlines & recent activity for Project #{project_id}"
         feed_id = f"urn:todobot:feed:project:{project_id}"
 
-        task_rows = await db.fetchall(
-            """
-            SELECT task_id, task, status, priority, deadline, updated_at
-              FROM tasks
-             WHERE project_id = $1
-               AND COALESCE(is_deleted, FALSE) = FALSE
-               AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
-               AND status NOT IN ('Completed', 'Cancelled')
-             ORDER BY priority DESC, task_id DESC
-             LIMIT 60
-            """,
-            (int(project_id), str(user_id)),
-        )
-        act_rows = await db.fetchall(
-            """
-            SELECT activity_id, user_id, action, detail, created_at
-              FROM project_activity_log
-             WHERE project_id = $1
-             ORDER BY created_at DESC
-             LIMIT 30
-            """,
-            (int(project_id),),
+        task_rows, act_rows = await asyncio.gather(
+            db.fetchall(
+                """
+                SELECT task_id, task, status, priority, deadline, updated_at
+                  FROM tasks
+                 WHERE project_id = $1
+                   AND COALESCE(is_deleted, FALSE) = FALSE
+                   AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)
+                   AND status NOT IN ('Completed', 'Cancelled')
+                 ORDER BY priority DESC, task_id DESC
+                 LIMIT 60
+                """,
+                (int(project_id), str(user_id)),
+            ),
+            db.fetchall(
+                """
+                SELECT activity_id, user_id, action, detail, created_at
+                  FROM project_activity_log
+                 WHERE project_id = $1
+                 ORDER BY created_at DESC
+                 LIMIT 30
+                """,
+                (int(project_id),),
+            ),
         )
         for a in act_rows or []:
             ts = _parse_dt(a.get("created_at")) or now
@@ -672,28 +684,30 @@ async def build_feed_data(
         feed_subtitle = "Upcoming task deadlines and recent personal activity"
         feed_id = f"urn:todobot:feed:user:{user_id}"
 
-        task_rows = await db.fetchall(
-            """
-            SELECT task_id, task, status, priority, deadline, updated_at
-              FROM tasks
-             WHERE owner_id = $1
-               AND project_id IS NULL
-               AND COALESCE(is_deleted, FALSE) = FALSE
-               AND status NOT IN ('Completed', 'Cancelled')
-             ORDER BY priority DESC, task_id DESC
-             LIMIT 60
-            """,
-            (str(user_id),),
-        )
-        audit_rows = await db.fetchall(
-            """
-            SELECT log_id, action, target_id, detail, created_at
-              FROM audit_log
-             WHERE user_id = $1
-             ORDER BY created_at DESC
-             LIMIT 25
-            """,
-            (str(user_id),),
+        task_rows, audit_rows = await asyncio.gather(
+            db.fetchall(
+                """
+                SELECT task_id, task, status, priority, deadline, updated_at
+                  FROM tasks
+                 WHERE owner_id = $1
+                   AND project_id IS NULL
+                   AND COALESCE(is_deleted, FALSE) = FALSE
+                   AND status NOT IN ('Completed', 'Cancelled')
+                 ORDER BY priority DESC, task_id DESC
+                 LIMIT 60
+                """,
+                (str(user_id),),
+            ),
+            db.fetchall(
+                """
+                SELECT log_id, action, target_id, detail, created_at
+                  FROM audit_log
+                 WHERE user_id = $1
+                 ORDER BY created_at DESC
+                 LIMIT 25
+                """,
+                (str(user_id),),
+            ),
         )
         for a in audit_rows or []:
             ts = _parse_dt(a.get("created_at")) or now

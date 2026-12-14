@@ -15,6 +15,7 @@ native_flow/math_nodes.py — Pure-Python Math, Flow-Control & Code-Free Data-Wr
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import csv
 from dataclasses import dataclass
 import difflib
@@ -104,6 +105,8 @@ class TokenBucketLimiter:
             tokens = min(cap, tokens + elapsed * rate)
             if tokens < cost:
                 self._buckets[key] = (tokens, t_now)
+                if len(self._buckets) > 4096:
+                    self._buckets.pop(next(iter(self._buckets)))
                 return False
             self._buckets[key] = (tokens - cost, t_now)
             if len(self._buckets) > 4096:
@@ -249,18 +252,34 @@ class _NodeBucket:
 class WorkflowTelemetryTracker:
     """In-memory Streaming P² latency & success/error telemetry per (workflow_id, node_id)."""
 
-    def __init__(self) -> None:
-        self._data: dict[int, dict[str, _NodeBucket]] = {}
+    def __init__(self, *, max_workflows: int = 1024, max_nodes: int = 64) -> None:
+        self._data: OrderedDict[int, OrderedDict[str, _NodeBucket]] = OrderedDict()
+        self._max_workflows = max(1, int(max_workflows))
+        self._max_nodes = max(1, int(max_nodes))
         self._lock = Lock()
 
     def record(self, workflow_id: int, node_id: str, duration_ms: float, *, is_error: bool = False) -> None:
         ms = max(0.0, float(duration_ms))
+        wf_id = int(workflow_id)
         with self._lock:
-            wf_map = self._data.setdefault(int(workflow_id), {})
+            wf_map = self._data.get(wf_id)
+            if wf_map is None:
+                if len(self._data) >= self._max_workflows:
+                    self._data.popitem(last=False)
+                wf_map = OrderedDict()
+                self._data[wf_id] = wf_map
+            else:
+                self._data.move_to_end(wf_id)
+
             bucket = wf_map.get(node_id)
             if bucket is None:
+                if len(wf_map) >= self._max_nodes:
+                    wf_map.popitem(last=False)
                 bucket = _NodeBucket()
                 wf_map[node_id] = bucket
+            else:
+                wf_map.move_to_end(node_id)
+
             bucket.runs += 1
             if is_error:
                 bucket.errors += 1
@@ -269,9 +288,15 @@ class WorkflowTelemetryTracker:
             bucket.p50.update(ms)
             bucket.p95.update(ms)
 
+    def purge(self, workflow_id: int) -> None:
+        with self._lock:
+            self._data.pop(int(workflow_id), None)
+
     def snapshot(self, workflow_id: int) -> dict[str, NodeLatencySummary]:
         with self._lock:
-            wf_map = self._data.get(int(workflow_id), {})
+            wf_map = self._data.get(int(workflow_id))
+            if not wf_map:
+                return {}
             out: dict[str, NodeLatencySummary] = {}
             for nid, b in wf_map.items():
                 out[nid] = NodeLatencySummary(

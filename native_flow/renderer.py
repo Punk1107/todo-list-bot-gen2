@@ -8,6 +8,7 @@ native_flow/renderer.py — Visual DAG Canvas Renderers:
 from __future__ import annotations
 
 from collections import deque
+import functools
 import html
 import io
 import json
@@ -57,6 +58,7 @@ def compute_dag_layout(wf: WorkflowDef) -> dict[str, tuple[int, int]]:
     return coords
 
 
+@functools.lru_cache(maxsize=16)
 def _load_font(size: int) -> ImageFont.ImageFont:
     for path in (
         "C:/Windows/Fonts/segoeui.ttf",

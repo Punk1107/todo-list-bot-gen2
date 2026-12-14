@@ -475,10 +475,6 @@ async def deliver_weekly_digest_dm(
     except Exception as exc:
         log.warning("Could not resolve Discord user %s for weekly digest: %s", uid, exc)
 
-    display_name = username or getattr(user_obj, "display_name", None) or getattr(user_obj, "name", None) or f"User {uid[-4:]}"
-    png_buf = await asyncio.to_thread(render_weekly_snapshot_card, metrics, display_name)
-    embed = build_weekly_snapshot_embed(metrics, resolved_lang)
-
     if user_obj is None:
         if claimed_atomically:
             try:
@@ -488,11 +484,17 @@ async def deliver_weekly_digest_dm(
                 )
             except Exception:
                 pass
-        return False, metrics, png_buf, "user_not_found"
+        return False, metrics, None, "user_not_found"
 
+    display_name = username or getattr(user_obj, "display_name", None) or getattr(user_obj, "name", None) or f"User {uid[-4:]}"
+    png_buf = await asyncio.to_thread(render_weekly_snapshot_card, metrics, display_name)
+    embed = build_weekly_snapshot_embed(metrics, resolved_lang)
+
+    dm_buf: Optional[io.BytesIO] = None
     try:
         png_bytes = png_buf.getvalue()
-        dm_file = discord.File(io.BytesIO(png_bytes), filename="weekly_snapshot.png")
+        dm_buf = io.BytesIO(png_bytes)
+        dm_file = discord.File(dm_buf, filename="weekly_snapshot.png")
         await user_obj.send(embed=embed, file=dm_file)
     except (discord.Forbidden, discord.NotFound):
         log.info("[analytics] Cannot DM weekly snapshot to user %s (DMs disabled or not found)", uid)
@@ -518,6 +520,9 @@ async def deliver_weekly_digest_dm(
                 pass
         png_buf.seek(0)
         return False, metrics, png_buf, "error"
+    finally:
+        if dm_buf is not None:
+            dm_buf.close()
 
     if not force and not claimed_atomically:
         try:

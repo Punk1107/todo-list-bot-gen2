@@ -283,6 +283,7 @@ def compute_bradley_terry(
     smoothing: float = 0.05,
     max_iter: int = 200,
     tol: float = 1e-7,
+    pairwise_d: Optional[list[list[float]]] = None,
 ) -> BradleyTerryResult:
     """
     Feature 127: Bradley–Terry Maximum-Likelihood Iterative Scaling (Hunter 2004 MM).
@@ -295,7 +296,7 @@ def compute_bradley_terry(
     if n == 1:
         return BradleyTerryResult({0: 1.0}, [0], 0, True, 1.0)
 
-    d = build_pairwise_matrix(n, ballots)
+    d = pairwise_d if pairwise_d is not None else build_pairwise_matrix(n, ballots)
     eps = max(1e-6, float(smoothing))
     w = [[(d[i][j] + eps) if i != j else 0.0 for j in range(n)] for i in range(n)]
     total_wins = [sum(w[i]) for i in range(n)]

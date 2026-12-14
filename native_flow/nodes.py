@@ -349,11 +349,13 @@ async def execute_node(
             candidates = list(items[0]["candidates"])
         if not candidates or not items:
             return NodeOutput(ports={"main": list(items)})
+        items_capped = items[:50]
+        candidates_capped = candidates[:50]
         cost_matrix: list[list[float]] = []
-        for tk in items:
+        for tk in items_capped:
             tk_tags = {t_s.strip().lower() for t_s in str(tk.get("tags") or "").split(",") if t_s.strip()}
             row_costs: list[float] = []
-            for cand in candidates:
+            for cand in candidates_capped:
                 load = float(cand.get("load_hours") or 0.0)
                 cap = max(1.0, float(cand.get("capacity_hours") or 40.0))
                 util_cost = (load / cap) * 10.0
@@ -361,12 +363,12 @@ async def execute_node(
                 skill_bonus = -3.0 if (tk_tags and tk_tags & skills) else 0.0
                 row_costs.append(round(max(0.0, util_cost + skill_bonus), 3))
             cost_matrix.append(row_costs)
-        pairs, total_cost = hungarian_assign(cost_matrix)
+        pairs, total_cost = await asyncio.to_thread(hungarian_assign, cost_matrix)
         assigned: list[dict[str, Any]] = []
         for r_i, c_i in pairs:
-            cand = candidates[c_i]
+            cand = candidates_capped[c_i]
             assigned.append({
-                **items[r_i],
+                **items_capped[r_i],
                 "assignee_id": str(cand.get("user_id") or cand.get("id") or ""),
                 "assignee_name": str(cand.get("name") or ""),
                 "assignment_cost": cost_matrix[r_i][c_i],

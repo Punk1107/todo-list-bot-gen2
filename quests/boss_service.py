@@ -347,22 +347,62 @@ async def strike_active_boss(
         contrib = {str(r["user_id"]): float(r["total_dmg"]) for r in (raider_rows or [])}
         coin_shares = compute_shapley_shares(contrib, float(boss.reward_coins))
         exp_shares = compute_shapley_shares(contrib, float(boss.reward_exp))
+        exp_map: dict[str, int] = {}
         for r_uid, c_share in coin_shares.items():
             coins_int = max(1, int(round(c_share)))
             exp_int = max(1, int(round(exp_shares.get(r_uid, 0.0))))
             payouts[r_uid] = coins_int
+            exp_map[r_uid] = exp_int
+
+        if payouts and getattr(db, "_pool", None) is not None:
+            payout_uids = list(payouts.keys())
+            payout_coins = [payouts[u] for u in payout_uids]
+            tx_reason = f"Boss Defeated (Shapley): {boss.name}"
             try:
-                await db.aexecute(
-                    "UPDATE users SET focus_coins = COALESCE(focus_coins, 0) + $1 WHERE user_id = $2",
-                    (coins_int, r_uid),
-                )
-                await db.aexecute(
-                    "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
-                    (r_uid, coins_int, f"Boss Defeated (Shapley): {boss.name}"),
-                )
-                await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
+                async with db.acquire() as conn:
+                    async with conn.transaction():
+                        await conn.execute(
+                            """
+                            UPDATE users
+                               SET focus_coins = COALESCE(focus_coins, 0) + v.coins
+                              FROM UNNEST($1::text[], $2::int[]) AS v(user_id, coins)
+                             WHERE users.user_id = v.user_id
+                            """,
+                            payout_uids,
+                            payout_coins,
+                        )
+                        await conn.execute(
+                            """
+                            INSERT INTO coin_transactions (user_id, amount, reason)
+                            SELECT v.user_id, v.coins, $3
+                              FROM UNNEST($1::text[], $2::int[]) AS v(user_id, coins)
+                            """,
+                            payout_uids,
+                            payout_coins,
+                            tx_reason,
+                        )
             except Exception as exc:
-                log.warning("Could not pay out boss reward to %s: %s", r_uid, exc)
+                log.warning("Could not batch pay out boss coin rewards: %s", exc)
+            for r_uid, exp_int in exp_map.items():
+                try:
+                    await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
+                except Exception as exc:
+                    log.warning("Could not pay out boss EXP to %s: %s", r_uid, exc)
+        else:
+            for r_uid, coins_int in payouts.items():
+                exp_int = exp_map[r_uid]
+                try:
+                    await db.aexecute(
+                        "UPDATE users SET focus_coins = COALESCE(focus_coins, 0) + $1 WHERE user_id = $2",
+                        (coins_int, r_uid),
+                    )
+                    await db.aexecute(
+                        "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
+                        (r_uid, coins_int, f"Boss Defeated (Shapley): {boss.name}"),
+                    )
+                    await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
+                except Exception as exc:
+                    log.warning("Could not pay out boss reward to %s: %s", r_uid, exc)
         db.query_cache.invalidate_tables(["users", "coin_transactions"])
 
     return {

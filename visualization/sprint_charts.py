@@ -4,10 +4,16 @@ Pure Python Pillow (PIL) in-memory PNG renderers.
 """
 from __future__ import annotations
 
+import functools
 import io
 from typing import Sequence
 
 from PIL import Image, ImageDraw, ImageFont
+
+
+@functools.lru_cache(maxsize=16)
+def _load_font():
+    return ImageFont.load_default()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -46,7 +52,7 @@ def render_burndown_chart(
 
     img = Image.new("RGBA", (width, height), bg_color)
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
+    font = _load_font()
 
     # Header Card
     draw.rectangle([(16, 12), (width - 16, 70)], fill=card_bg)
@@ -175,7 +181,7 @@ def render_cfd_chart(
 
     img = Image.new("RGBA", (width, height), bg_color)
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
+    font = _load_font()
 
     # Header Card
     draw.rectangle([(16, 12), (width - 16, 70)], fill=card_bg)
@@ -294,7 +300,7 @@ def render_velocity_chart(
 
     img = Image.new("RGBA", (width, height), bg_color)
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
+    font = _load_font()
 
     # Header Card
     draw.rectangle([(16, 12), (width - 16, 70)], fill=card_bg)

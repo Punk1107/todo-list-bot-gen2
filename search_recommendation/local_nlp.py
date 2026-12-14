@@ -11,12 +11,13 @@ with 100% Pure Python (zero external AI/embedding APIs):
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 import json
 import logging
 import math
 import re
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Coroutine, Mapping, Optional, Sequence
 import zlib
 
 from core.database import db
@@ -31,6 +32,23 @@ from search_recommendation.models import (
 )
 
 log = logging.getLogger(__name__)
+
+_BG_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _spawn_bg(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task[Any]) -> None:
+        _BG_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc is not None:
+                log.debug("[local_nlp] Background task error: %s", exc)
+
+    task.add_done_callback(_on_done)
+    return task
 
 _EN_WORD_RE = re.compile(r"[a-z0-9_+#]{2,}")
 _THAI_RUN_RE = re.compile(r"[\u0E00-\u0E7F]{2,}")
@@ -267,6 +285,14 @@ class LocalTfidfEmbeddingProvider:
 # 4. PostgreSQL JSONB Index Helper & HybridSearchEngine (SearchEngineProtocol)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _compute_tfidf_payload_sync(text: str) -> tuple[dict[str, float], int, Any]:
+    from heuristics.dedup import compute_minhash_signature
+
+    tf_map, doc_len = build_token_tf_map(text)
+    sig = compute_minhash_signature(text)
+    return tf_map, doc_len, sig
+
+
 async def upsert_task_tfidf_index(
     task_id: int,
     owner_id: str,
@@ -275,10 +301,7 @@ async def upsert_task_tfidf_index(
     guild_id: Optional[str] = None,
 ) -> None:
     """Persist a task's BM25+ token weights and MinHash signature into task_embeddings_tfidf."""
-    from heuristics.dedup import compute_minhash_signature
-
-    tf_map, doc_len = build_token_tf_map(text)
-    sig = compute_minhash_signature(text)
+    tf_map, doc_len, sig = await asyncio.to_thread(_compute_tfidf_payload_sync, text)
     try:
         await db.aexecute(
             """INSERT INTO task_embeddings_tfidf
@@ -293,6 +316,35 @@ async def upsert_task_tfidf_index(
         )
     except Exception as exc:
         log.debug("[local_nlp] Non-fatal TF-IDF index upsert skipped for task %s: %s", task_id, exc)
+
+
+async def _backfill_tfidf_rows(items: list[tuple[int, str, str, Optional[str]]]) -> None:
+    for tid, oid, txt, gid in items:
+        await upsert_task_tfidf_index(tid, oid, txt, guild_id=gid)
+
+
+def _rank_bm25_rows_sync(
+    query_text: str,
+    rows: list[dict[str, Any]],
+) -> tuple[list[tuple[int, float]], dict[int, dict[str, Any]], list[tuple[int, str, str, Optional[str]]]]:
+    row_map: dict[int, dict[str, Any]] = {}
+    docs: list[tuple[int, Mapping[str, float], int]] = []
+    to_backfill: list[tuple[int, str, str, Optional[str]]] = []
+
+    for r in rows:
+        tid = int(r["task_id"])
+        row_map[tid] = r
+        tf_map = _parse_jsonb_map(r.get("token_weights"))
+        doc_len = int(r.get("doc_length") or 0)
+        if not tf_map or doc_len <= 0:
+            full_txt = _row_to_text(r)
+            tf_map, doc_len = build_token_tf_map(full_txt)
+            if len(to_backfill) < 25:
+                to_backfill.append((tid, str(r.get("owner_id") or ""), full_txt, r.get("guild_id")))
+        docs.append((tid, tf_map, doc_len))
+
+    ranked = bm25_plus_rank(query_text, docs)
+    return ranked, row_map, to_backfill
 
 
 def _row_to_text(row: Mapping[str, Any]) -> str:
@@ -354,28 +406,14 @@ class HybridSearchEngine:
         if not rows:
             return [], {}
 
-        row_map: dict[int, dict[str, Any]] = {}
-        docs: list[tuple[int, Mapping[str, float], int]] = []
-        to_backfill: list[tuple[int, str, str, Optional[str]]] = []
+        ranked, row_map, to_backfill = await asyncio.to_thread(
+            _rank_bm25_rows_sync, query.text, rows
+        )
 
-        for r in rows:
-            tid = int(r["task_id"])
-            row_map[tid] = r
-            tf_map = _parse_jsonb_map(r.get("token_weights"))
-            doc_len = int(r.get("doc_length") or 0)
-            if not tf_map or doc_len <= 0:
-                full_txt = _row_to_text(r)
-                tf_map, doc_len = build_token_tf_map(full_txt)
-                if len(to_backfill) < 25:
-                    to_backfill.append((tid, str(r.get("owner_id") or ""), full_txt, r.get("guild_id")))
-            docs.append((tid, tf_map, doc_len))
-
-        # Lazily persist up to 25 unindexed rows when live DB pool is active
+        # Lazily persist up to 10 unindexed rows in background when live DB pool is active
         if to_backfill and getattr(db, "_pool", None) is not None and not hasattr(db.aexecute, "assert_called"):
-            for tid, oid, txt, gid in to_backfill[:10]:
-                await upsert_task_tfidf_index(tid, oid, txt, guild_id=gid)
+            _spawn_bg(_backfill_tfidf_rows(to_backfill[:10]))
 
-        ranked = bm25_plus_rank(query.text, docs)
         return ranked, row_map
 
     @staticmethod

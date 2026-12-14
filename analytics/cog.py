@@ -154,8 +154,9 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
 
             async def _dispatch_one(uid: str, week_key: str) -> None:
                 async with sem:
+                    png_buf = None
                     try:
-                        await analytics_service.deliver_weekly_digest_dm(
+                        _, _, png_buf, _ = await analytics_service.deliver_weekly_digest_dm(
                             self.bot,
                             uid,
                             force=False,
@@ -164,6 +165,9 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
                         )
                     except Exception as exc:
                         log.error("[analytics] weekly_digest_loop error uid=%s: %s", uid, exc)
+                    finally:
+                        if png_buf is not None:
+                            png_buf.close()
 
             await asyncio.gather(*(_dispatch_one(uid, wk) for uid, wk in due_pairs), return_exceptions=True)
         except Exception as exc:
@@ -255,9 +259,15 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
                 f"{t('analytics_snapshot_dm_disabled', lang)}\n\n{warn_embed.description}"
             )
             if png_buf is not None:
-                png_buf.seek(0)
-                file = discord.File(io.BytesIO(png_buf.getvalue()), filename="weekly_snapshot.png")
-                await interaction.followup.send(embed=warn_embed, file=file, ephemeral=True)
+                inline_buf = None
+                try:
+                    png_buf.seek(0)
+                    inline_buf = io.BytesIO(png_buf.getvalue())
+                    file = discord.File(inline_buf, filename="weekly_snapshot.png")
+                    await interaction.followup.send(embed=warn_embed, file=file, ephemeral=True)
+                finally:
+                    if inline_buf is not None:
+                        inline_buf.close()
             else:
                 await interaction.followup.send(embed=warn_embed, ephemeral=True)
 

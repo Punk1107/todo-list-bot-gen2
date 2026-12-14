@@ -1773,3 +1773,95 @@ class TestPerfStabilityPhase7:
 
 
 
+
+
+# ── Gen 6.0 Performance & 24/7 Stability Overhaul (Schema v64 + 24 Optimizations) ──
+
+class TestGen6PerfStabilityOverhaul:
+    def test_schema_v64_indexes_and_audit_lock(self) -> None:
+        from core.database import DatabaseManager, MIGRATIONS, SCHEMA_VERSION, _split_sql_statements
+
+        assert SCHEMA_VERSION >= 64
+        v64_sql = next(sql for v, sql in MIGRATIONS if v == 64)
+        joined = "\n".join(_split_sql_statements(v64_sql))
+        for idx_name in (
+            "idx_tasks_recurring_due",
+            "idx_tasks_deadline_dm_pending",
+            "idx_tasks_pending_reminders",
+            "idx_users_daily_digest",
+            "idx_users_weekly_retrospective",
+            "idx_tasks_owner_created_active",
+            "idx_focus_sessions_user_updated",
+            "idx_bounty_claims_user_period",
+            "idx_league_entries_season_rank",
+            "idx_goal_objectives_guild_active",
+            "idx_forecast_pred_proj_scope",
+            "idx_native_workflows_active_status",
+            "idx_workflow_dlq_global_pending",
+        ):
+            assert idx_name in joined, f"Missing index {idx_name} in Migration v64"
+        assert "DROP INDEX IF EXISTS idx_tasks_pinned" in joined
+        assert "DROP INDEX IF EXISTS idx_guild_module_flags_guild" in joined
+
+        mgr = DatabaseManager()
+        assert hasattr(mgr, "_audit_lock")
+
+    def test_kaplan_meier_survival_linear_pass_exact(self) -> None:
+        from math_engine.statistics import kaplan_meier_survival
+
+        obs = [(1.0, True), (2.0, True), (2.0, False), (4.0, True), (5.0, False)]
+        res = kaplan_meier_survival(obs)
+        assert len(res.curve) == 3
+        # t=1: 1/5 -> S=0.8; t=2: 1/4 -> S=0.6; t=4: 1/2 -> S=0.3
+        assert abs(res.curve[0].survival_prob - 0.8) < 1e-6
+        assert abs(res.curve[1].survival_prob - 0.6) < 1e-6
+        assert abs(res.curve[2].survival_prob - 0.3) < 1e-6
+
+    def test_workflow_telemetry_and_feature_flags_lru_bounds(self) -> None:
+        from core import feature_flags
+        from native_flow.math_nodes import WorkflowTelemetryTracker
+
+        tracker = WorkflowTelemetryTracker(max_workflows=3, max_nodes=2)
+        for wf_id in range(1, 6):
+            tracker.record(wf_id, "n1", 10.0)
+            tracker.record(wf_id, "n2", 12.0)
+            tracker.record(wf_id, "n3", 15.0)
+        assert len(tracker._data) == 3
+        assert list(tracker._data.keys()) == [3, 4, 5]
+        assert len(tracker._data[5]) == 2
+        tracker.purge(5)
+        assert 5 not in tracker._data
+
+        feature_flags.clear_all_flags_cache()
+        assert feature_flags.purge_expired_flags_cache() == 0
+
+    def test_vote_engine_reuses_pairwise_matrix(self) -> None:
+        from discord_native.vote_engine import WeightedBallot, compute_bradley_terry, compute_schulze
+
+        opts = ["A", "B", "C"]
+        ballots = [
+            WeightedBallot(user_id="u1", ranking=[0, 1, 2], weight=1.0),
+            WeightedBallot(user_id="u2", ranking=[0, 2, 1], weight=1.0),
+            WeightedBallot(user_id="u3", ranking=[1, 0, 2], weight=1.0),
+        ]
+        sch = compute_schulze(opts, ballots)
+        bt1 = compute_bradley_terry(opts, ballots)
+        bt2 = compute_bradley_terry(opts, ballots, pairwise_d=sch.pairwise_d)
+        assert bt1.strengths == bt2.strengths
+
+    def test_font_lru_caches_and_native_flow_trigger_cache(self) -> None:
+        from cpm_roadmap import gantt_renderer
+        from native_flow import renderer as nf_renderer, store as nf_store
+        from visualization import heatmap_renderer, sprint_charts
+
+        for mod in (nf_renderer, gantt_renderer, heatmap_renderer, sprint_charts):
+            assert hasattr(mod._load_font, "cache_info"), f"_load_font not lru_cached in {mod.__name__}"
+        assert hasattr(nf_store, "list_active_workflows_cached")
+
+    @pytest.mark.asyncio
+    async def test_ambient_cleanup_non_blocking_on_event_loop(self) -> None:
+        from focus.audio_synth import AmbientSoundscapeSource
+
+        src = AmbientSoundscapeSource(mode="brown")
+        src.cleanup()  # Must not block the running asyncio loop
+        assert src._stop_event.is_set()

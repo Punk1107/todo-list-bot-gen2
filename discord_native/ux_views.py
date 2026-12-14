@@ -388,7 +388,7 @@ def build_poll_embed(
             embed.add_field(name="🔄 IRV Elimination Trace", value="\n".join(trace)[:1024], inline=False)
     else:
         sch = vote_engine.compute_schulze(poll.options, ballots)
-        bt = vote_engine.compute_bradley_terry(poll.options, ballots)
+        bt = vote_engine.compute_bradley_terry(poll.options, ballots, pairwise_d=sch.pairwise_d)
         lines = []
         for pos, idx in enumerate(sch.ranking):
             medal = "🏆" if pos == 0 else f"`#{pos + 1}`"

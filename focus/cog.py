@@ -1113,6 +1113,13 @@ class FocusCog(commands.Cog, name="Focus"):
         after: discord.VoiceState,
     ) -> None:
         """Auto-start Focus Room on join, auto-reset & stop ambient when empty, trigger Voice AFK Guard."""
+        if self.bot.user and member.id == self.bot.user.id and after.channel is None:
+            try:
+                await voice_service.stop_ambient_stream(member.guild, disconnect=False)
+            except Exception as exc:
+                log.debug("Failed stopping ambient stream after bot voice disconnect: %s", exc)
+            return
+
         if member.bot:
             return
 
@@ -1159,6 +1166,10 @@ class FocusCog(commands.Cog, name="Focus"):
     @tasks.loop(seconds=20)
     async def voice_room_loop(self) -> None:
         """Periodic loop to advance active Focus Room phases and update channel statuses."""
+        try:
+            voice_service.sweep_orphaned_ambient_streams(self.bot)
+        except Exception as exc:
+            log.debug("sweep_orphaned_ambient_streams failed: %s", exc)
         try:
             now = datetime.now(timezone.utc)
             rooms = await voice_service.get_all_active_voice_rooms()

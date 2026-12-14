@@ -583,91 +583,95 @@ async def restore_backup_bundle(
     if not dry_run:
         await ensure_user(uid)
 
-    for c in cats_in:
-        cname = validator.sanitize(str(c.get("name") or ""), 80)
-        if not cname:
-            continue
-        lname = cname.lower()
-        old_cid = c.get("category_id")
-        old_cid_int: Optional[int] = None
-        if old_cid is not None:
-            try:
-                old_cid_int = int(old_cid)
-            except (TypeError, ValueError):
-                old_cid_int = None
-        if lname in existing_cat_map:
-            report.categories_duplicate += 1
-            if old_cid_int is not None:
-                cat_remap[old_cid_int] = existing_cat_map[lname]
-            continue
+    async def _apply_restore(conn: Any) -> None:
+        for c in cats_in:
+            cname = validator.sanitize(str(c.get("name") or ""), 80)
+            if not cname:
+                continue
+            lname = cname.lower()
+            old_cid = c.get("category_id")
+            old_cid_int: Optional[int] = None
+            if old_cid is not None:
+                try:
+                    old_cid_int = int(old_cid)
+                except (TypeError, ValueError):
+                    old_cid_int = None
+            if lname in existing_cat_map:
+                report.categories_duplicate += 1
+                if old_cid_int is not None:
+                    cat_remap[old_cid_int] = existing_cat_map[lname]
+                continue
 
-        report.categories_new += 1
-        if not dry_run:
-            row = await db.afetchone(
-                """INSERT INTO categories (name, color, emoji, owner_id)
+            report.categories_new += 1
+            if not dry_run:
+                cat_sql = """INSERT INTO categories (name, color, emoji, owner_id)
                    VALUES ($1, $2, $3, $4)
                    ON CONFLICT DO NOTHING
-                   RETURNING category_id""",
-                (
+                   RETURNING category_id"""
+                cat_params = (
                     cname,
                     str(c.get("color") or "#5865F2")[:16],
                     str(c.get("emoji") or "📁")[:16],
                     uid,
-                ),
-            )
-            if row and row.get("category_id"):
-                new_cid = int(row["category_id"])
-                existing_cat_map[lname] = new_cid
-                if old_cid_int is not None:
-                    cat_remap[old_cid_int] = new_cid
+                )
+                row = (
+                    await conn.fetchrow(cat_sql, *cat_params)
+                    if conn is not None
+                    else await db.afetchone(cat_sql, cat_params)
+                )
+                cid_val = (row.get("category_id") if hasattr(row, "get") else row["category_id"]) if row else None
+                if cid_val:
+                    new_cid = int(cid_val)
+                    existing_cat_map[lname] = new_cid
+                    if old_cid_int is not None:
+                        cat_remap[old_cid_int] = new_cid
 
-    # 3. Tasks + Checklists
-    valid_statuses = {"Pending", "In_Progress", "In_Review", "Blocked", "Completed", "Cancelled"}
-    for t_item in tasks_in:
-        title = validator.sanitize(str(t_item.get("task") or ""), 200)
-        if not title:
-            continue
-        dl = t_item.get("deadline")
-        sig = _task_signature(title, dl)
-        if sig in existing_task_sigs:
-            report.tasks_duplicate += 1
-            continue
-        existing_task_sigs.add(sig)
-        report.tasks_new += 1
+        # 3. Tasks + Checklists
+        valid_statuses = {"Pending", "In_Progress", "In_Review", "Blocked", "Completed", "Cancelled"}
+        for t_item in tasks_in:
+            title = validator.sanitize(str(t_item.get("task") or ""), 200)
+            if not title:
+                continue
+            dl = t_item.get("deadline")
+            sig = _task_signature(title, dl)
+            if sig in existing_task_sigs:
+                report.tasks_duplicate += 1
+                continue
+            existing_task_sigs.add(sig)
+            report.tasks_new += 1
 
-        checklists = [ck for ck in list(t_item.get("checklists") or [])[:50] if isinstance(ck, dict)]
-        report.checklists_new += len(checklists)
+            checklists = [ck for ck in list(t_item.get("checklists") or [])[:50] if isinstance(ck, dict)]
+            report.checklists_new += len(checklists)
 
-        if not dry_run:
-            st = str(t_item.get("status") or "Pending")
-            if st not in valid_statuses:
-                st = "Pending"
-            try:
-                prio = max(0, min(7, int(t_item.get("priority") or 0)))
-            except (TypeError, ValueError):
-                prio = 0
-            tags = validator.sanitize(str(t_item.get("tags") or ""), 200) or None
-            desc = validator.sanitize(str(t_item.get("description") or ""), 2000) or None
-            rec = str(t_item.get("recurring") or "").strip().lower() or None
-            if rec not in ("daily", "weekly", "monthly"):
-                rec = None
-            old_cat = t_item.get("category_id")
-            try:
-                old_cat_int = int(old_cat) if old_cat is not None else None
-            except (TypeError, ValueError):
-                old_cat_int = None
-            mapped_cat = cat_remap.get(old_cat_int) if old_cat_int is not None else None
-            cf = t_item.get("custom_fields")
-            cf_json = json.dumps(cf) if isinstance(cf, dict) else "{}"
+            if not dry_run:
+                st = str(t_item.get("status") or "Pending")
+                if st not in valid_statuses:
+                    st = "Pending"
+                try:
+                    prio = max(0, min(7, int(t_item.get("priority") or 0)))
+                except (TypeError, ValueError):
+                    prio = 0
+                tags = validator.sanitize(str(t_item.get("tags") or ""), 200) or None
+                desc = validator.sanitize(str(t_item.get("description") or ""), 2000) or None
+                rec = str(t_item.get("recurring") or "").strip().lower() or None
+                if rec not in ("daily", "weekly", "monthly"):
+                    rec = None
+                old_cat = t_item.get("category_id")
+                try:
+                    old_cat_int = int(old_cat) if old_cat is not None else None
+                except (TypeError, ValueError):
+                    old_cat_int = None
+                mapped_cat = cat_remap.get(old_cat_int) if old_cat_int is not None else None
+                cf = t_item.get("custom_fields")
+                cf_json = json.dumps(cf) if isinstance(cf, dict) else "{}"
 
-            ins_row = await db.afetchone(
-                """INSERT INTO tasks
+                task_sql = """INSERT INTO tasks
                        (task, deadline, priority, status, recurring, tags, description,
                         is_pinned, is_private, owner_id, guild_id, category_id, custom_fields, completed_at)
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb,
                            CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END)
-                   RETURNING task_id""",
-                (
+                   RETURNING task_id"""
+                task_params = (
                     title,
                     str(dl) if dl else None,
                     prio,
@@ -681,50 +685,65 @@ async def restore_backup_bundle(
                     eff_gid,
                     mapped_cat,
                     cf_json,
-                ),
-            )
-            if ins_row and ins_row.get("task_id") and checklists:
-                new_tid = int(ins_row["task_id"])
-                ck_params = []
-                for pos, ck in enumerate(checklists, start=1):
-                    ck_title = validator.sanitize(str(ck.get("title") or ck.get("item_text") or ""), 200)
-                    if ck_title:
-                        ck_params.append((new_tid, ck_title, bool(ck.get("is_done", False)), pos))
-                if ck_params:
-                    await db.aexecutemany(
-                        """INSERT INTO task_checklists (task_id, title, is_done, position)
-                           VALUES ($1, $2, $3, $4)""",
-                        ck_params,
-                    )
+                )
+                ins_row = (
+                    await conn.fetchrow(task_sql, *task_params)
+                    if conn is not None
+                    else await db.afetchone(task_sql, task_params)
+                )
+                tid_val = (ins_row.get("task_id") if hasattr(ins_row, "get") else ins_row["task_id"]) if ins_row else None
+                if tid_val and checklists:
+                    new_tid = int(tid_val)
+                    ck_params = []
+                    for pos, ck in enumerate(checklists, start=1):
+                        ck_title = validator.sanitize(str(ck.get("title") or ck.get("item_text") or ""), 200)
+                        if ck_title:
+                            ck_params.append((new_tid, ck_title, bool(ck.get("is_done", False)), pos))
+                    if ck_params:
+                        ck_sql = """INSERT INTO task_checklists (task_id, title, is_done, position)
+                           VALUES ($1, $2, $3, $4)"""
+                        if conn is not None:
+                            await conn.executemany(ck_sql, ck_params)
+                        else:
+                            await db.aexecutemany(ck_sql, ck_params)
 
-    # 4. Wiki Documents (guild-scoped; safe skip on duplicate slug)
-    valid_dtypes = {"requirement", "design", "sop", "onboarding", "general"}
-    if eff_scope == "server" and eff_gid:
-        for d in docs_in:
-            d_title = validator.sanitize(str(d.get("title") or ""), 150)
-            d_body = validator.sanitize(str(d.get("content_markdown") or ""), 12000)
-            if not d_title or not d_body:
-                continue
-            slug = slugify_title(str(d.get("slug") or d_title))
-            if slug.lower() in existing_doc_slugs:
-                report.docs_duplicate += 1
-                continue
-            existing_doc_slugs.add(slug.lower())
-            report.docs_new += 1
+        # 4. Wiki Documents (guild-scoped; safe skip on duplicate slug)
+        valid_dtypes = {"requirement", "design", "sop", "onboarding", "general"}
+        if eff_scope == "server" and eff_gid:
+            for d in docs_in:
+                d_title = validator.sanitize(str(d.get("title") or ""), 150)
+                d_body = validator.sanitize(str(d.get("content_markdown") or ""), 12000)
+                if not d_title or not d_body:
+                    continue
+                slug = slugify_title(str(d.get("slug") or d_title))
+                if slug.lower() in existing_doc_slugs:
+                    report.docs_duplicate += 1
+                    continue
+                existing_doc_slugs.add(slug.lower())
+                report.docs_new += 1
 
-            if not dry_run:
-                dtype = str(d.get("doc_type") or "general").lower()
-                if dtype not in valid_dtypes:
-                    dtype = "general"
-                await db.aexecute(
-                    """INSERT INTO project_documents
+                if not dry_run:
+                    dtype = str(d.get("doc_type") or "general").lower()
+                    if dtype not in valid_dtypes:
+                        dtype = "general"
+                    doc_sql = """INSERT INTO project_documents
                            (guild_id, project_id, task_id, title, slug, doc_type, content_markdown, author_id)
                        VALUES ($1, NULL, NULL, $2, $3, $4, $5, $6)
-                       ON CONFLICT DO NOTHING""",
-                    (eff_gid, d_title, slug, dtype, d_body, uid),
-                )
-    elif docs_in:
-        report.warnings.append(f"Skipped {len(docs_in)} guild wiki docs (server-scoped admin restore required).")
+                       ON CONFLICT DO NOTHING"""
+                    doc_params = (eff_gid, d_title, slug, dtype, d_body, uid)
+                    if conn is not None:
+                        await conn.execute(doc_sql, *doc_params)
+                    else:
+                        await db.aexecute(doc_sql, doc_params)
+        elif docs_in:
+            report.warnings.append(f"Skipped {len(docs_in)} guild wiki docs (server-scoped admin restore required).")
+
+    if not dry_run and getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                await _apply_restore(conn)
+    else:
+        await _apply_restore(None)
 
     if not dry_run:
         db.query_cache.invalidate_tables(["tasks", "task_checklists", "categories", "project_documents"])

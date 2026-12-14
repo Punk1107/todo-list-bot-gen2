@@ -27,6 +27,7 @@ from automation.models import AutomationRunLog, ECARule, SLAPolicy, TaskSLATrack
 
 log = logging.getLogger(__name__)
 MAX_CHAINED_ACTION_STEPS = 10
+_LAST_RUN_LOG_PRUNE_TS: float = 0.0
 
 
 def _db_ready(fn: Any) -> bool:
@@ -654,6 +655,33 @@ async def create_cron_rule(
     return int(row["rule_id"]), next_run
 
 
+async def prune_old_automation_run_logs(days: int = 30) -> int:
+    """Delete automation_run_logs older than `days` days in batches of 5,000 rows."""
+    if not _db_ready(db.fetchall):
+        return 0
+    keep_days = max(1, int(days))
+    total_deleted = 0
+    for _ in range(20):
+        deleted_rows = await db.fetchall(
+            """WITH doomed AS (
+                   SELECT run_id FROM automation_run_logs
+                    WHERE executed_at < NOW() - ($1::int * INTERVAL '1 day')
+                    LIMIT 5000
+               )
+               DELETE FROM automation_run_logs
+                WHERE run_id IN (SELECT run_id FROM doomed)
+               RETURNING run_id""",
+            keep_days,
+        )
+        batch_cnt = len(deleted_rows or [])
+        total_deleted += batch_cnt
+        if batch_cnt < 5000:
+            break
+    if total_deleted > 0:
+        log.info("[automation] Pruned %d old automation_run_logs (>%d days)", total_deleted, keep_days)
+    return total_deleted
+
+
 async def evaluate_due_cron_rules(
     bot: Any,
     *,
@@ -663,9 +691,20 @@ async def evaluate_due_cron_rules(
     Evaluate all active 5-field Cron rules matching the current minute in each rule's timezone.
     Deduplicates via `last_run_at` so a rule executes at most once per matching minute.
     """
+    global _LAST_RUN_LOG_PRUNE_TS
+
     ts_utc = now_utc or datetime.now(timezone.utc)
     if ts_utc.tzinfo is None:
         ts_utc = ts_utc.replace(tzinfo=timezone.utc)
+
+    # Periodic once-per-day retention pruning when live DB pool is active
+    now_mono = _time.monotonic()
+    if getattr(db, "_pool", None) is not None and (now_mono - _LAST_RUN_LOG_PRUNE_TS) >= 86400.0:
+        _LAST_RUN_LOG_PRUNE_TS = now_mono
+        try:
+            await prune_old_automation_run_logs(days=30)
+        except Exception as exc:
+            log.warning("[automation] Periodic run-log prune failed: %s", exc)
 
     rows = await db.fetchall(
         """SELECT * FROM automation_rules
@@ -675,9 +714,11 @@ async def evaluate_due_cron_rules(
            ORDER BY rule_id ASC
            LIMIT 200"""
     )
-    fired: list[dict[str, Any]] = []
-    for row in (rows or []):
-        t0 = _time.monotonic()
+    if not rows:
+        return []
+
+    due_rules: list[ECARule] = []
+    for row in rows:
         rule = ECARule.from_row(row)
         if not rule.cron_expr or same_minute(rule.last_run_at, ts_utc):
             continue
@@ -685,40 +726,10 @@ async def evaluate_due_cron_rules(
             sched = parse_cron(rule.cron_expr)
             tz = pytz.timezone(rule.cron_tz or "UTC")
             local_now = ts_utc.astimezone(tz)
-            if not sched.matches(local_now):
-                continue
-
-            await db.execute(
-                "UPDATE automation_rules SET last_run_at = $1 WHERE rule_id = $2",
-                ts_utc,
-                rule.rule_id,
-            )
-            guild = (
-                bot.get_guild(int(rule.guild_id))
-                if bot and hasattr(bot, "get_guild") and rule.guild_id.isdigit()
-                else None
-            )
-            ctx = {
-                "guild_id": rule.guild_id,
-                "owner_id": rule.created_by,
-                "rule_created_by": rule.created_by,
-                "cron_expr": rule.cron_expr,
-            }
-            res = await execute_actions(bot, rule.action_json, ctx, guild=guild)
-            elapsed_ms = int((_time.monotonic() - t0) * 1000)
-            await record_automation_run(
-                rule_id=rule.rule_id,
-                guild_id=rule.guild_id,
-                trigger_event="cron",
-                status="success" if res else "skipped",
-                actions_count=len(res),
-                summary="; ".join(res)[:500],
-                duration_ms=elapsed_ms,
-            )
-            fired.append({"rule_id": rule.rule_id, "name": rule.name, "results": res})
+            if sched.matches(local_now):
+                due_rules.append(rule)
         except Exception as exc:
-            log.warning("Cron rule #%s failed: %s", rule.rule_id, exc)
-            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            log.warning("Cron rule #%s schedule parse failed: %s", rule.rule_id, exc)
             await record_automation_run(
                 rule_id=rule.rule_id,
                 guild_id=rule.guild_id,
@@ -726,8 +737,67 @@ async def evaluate_due_cron_rules(
                 status="error",
                 actions_count=0,
                 error_message=str(exc)[:400],
-                duration_ms=elapsed_ms,
+                duration_ms=0,
             )
+
+    if not due_rules:
+        return []
+
+    sem = asyncio.Semaphore(5)
+
+    async def _run_one_cron(rule: ECARule) -> Optional[dict[str, Any]]:
+        async with sem:
+            t0 = _time.monotonic()
+            try:
+                await db.execute(
+                    "UPDATE automation_rules SET last_run_at = $1 WHERE rule_id = $2",
+                    ts_utc,
+                    rule.rule_id,
+                )
+                guild = (
+                    bot.get_guild(int(rule.guild_id))
+                    if bot and hasattr(bot, "get_guild") and rule.guild_id.isdigit()
+                    else None
+                )
+                ctx = {
+                    "guild_id": rule.guild_id,
+                    "owner_id": rule.created_by,
+                    "rule_created_by": rule.created_by,
+                    "cron_expr": rule.cron_expr,
+                }
+                res = await asyncio.wait_for(
+                    execute_actions(bot, rule.action_json, ctx, guild=guild),
+                    timeout=30.0,
+                )
+                elapsed_ms = int((_time.monotonic() - t0) * 1000)
+                await record_automation_run(
+                    rule_id=rule.rule_id,
+                    guild_id=rule.guild_id,
+                    trigger_event="cron",
+                    status="success" if res else "skipped",
+                    actions_count=len(res),
+                    summary="; ".join(res)[:500],
+                    duration_ms=elapsed_ms,
+                )
+                return {"rule_id": rule.rule_id, "name": rule.name, "results": res}
+            except Exception as exc:
+                log.warning("Cron rule #%s failed: %s", rule.rule_id, exc)
+                elapsed_ms = int((_time.monotonic() - t0) * 1000)
+                await record_automation_run(
+                    rule_id=rule.rule_id,
+                    guild_id=rule.guild_id,
+                    trigger_event="cron",
+                    status="error",
+                    actions_count=0,
+                    error_message=str(exc)[:400],
+                    duration_ms=elapsed_ms,
+                )
+                return None
+
+    outcomes = await asyncio.gather(*(_run_one_cron(r) for r in due_rules), return_exceptions=True)
+    fired: list[dict[str, Any]] = [
+        item for item in outcomes if isinstance(item, dict)
+    ]
     return fired
 
 
@@ -1641,6 +1711,21 @@ async def dispatch_dependency_handoff(
     if not unlocked_rows:
         return []
 
+    # Batch-fetch assignees for all unblocked tasks in 1 query
+    unlocked_ids = [int(s["task_id"]) for s in unlocked_rows]
+    all_assignee_rows = await db.fetchall(
+        """SELECT task_id, user_id FROM task_assignments WHERE task_id = ANY($1::int[])
+           UNION
+           SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1::int[])""",
+        unlocked_ids,
+    )
+    assignees_by_task: dict[int, set[str]] = {}
+    for ar in all_assignee_rows or []:
+        if ar.get("user_id") is not None:
+            t_key = int(ar["task_id"]) if ar.get("task_id") is not None else unlocked_ids[0]
+            assignees_by_task.setdefault(t_key, set()).add(str(ar["user_id"]))
+
+    dm_sem = asyncio.Semaphore(5)
     handoffs: list[dict[str, Any]] = []
     for succ in unlocked_rows:
         sid = int(succ["task_id"])
@@ -1648,14 +1733,8 @@ async def dispatch_dependency_handoff(
         is_private = bool(succ.get("is_private", False))
         proj_name = str(succ.get("project_name") or f"Project #{succ.get('project_id') or '?'}")
 
-        assignee_rows = await db.fetchall(
-            """SELECT user_id FROM task_assignments WHERE task_id = $1
-               UNION
-               SELECT user_id FROM task_assignees WHERE task_id = $1""",
-            sid,
-        )
         recipients = sorted(
-            {str(r["user_id"]) for r in (assignee_rows or []) if r.get("user_id")}
+            assignees_by_task.get(sid, set())
             | ({str(succ["owner_id"])} if succ.get("owner_id") else set())
         )
         if actor_id and len(recipients) > 1:
@@ -1681,26 +1760,34 @@ async def dispatch_dependency_handoff(
 
         dm_count = 0
         if bot is not None:
-            for uid in recipients[:10]:
-                try:
-                    user_obj = bot.get_user(int(uid))
-                    if user_obj is None and hasattr(bot, "fetch_user"):
-                        user_obj = await bot.fetch_user(int(uid))
-                    if user_obj is not None:
-                        dm_stitle = (
-                            "🔒 [Confidential Task]"
-                            if is_private and uid != succ_owner_id
-                            else stitle
-                        )
-                        dm_pred_title = (
-                            "🔒 [Confidential Task]"
-                            if pred_is_private and uid != pred_owner_id
-                            else raw_pred_title
-                        )
-                        await user_obj.send(embed=_build_handoff_embed(dm_stitle, dm_pred_title))
-                        dm_count += 1
-                except Exception:
-                    log.debug("Auto-handoff DM skipped for user %s (task #%s)", uid, sid)
+            async def _send_handoff_dm(uid: str) -> bool:
+                async with dm_sem:
+                    try:
+                        user_obj = bot.get_user(int(uid))
+                        if user_obj is None and hasattr(bot, "fetch_user"):
+                            user_obj = await bot.fetch_user(int(uid))
+                        if user_obj is not None:
+                            dm_stitle = (
+                                "🔒 [Confidential Task]"
+                                if is_private and uid != succ_owner_id
+                                else stitle
+                            )
+                            dm_pred_title = (
+                                "🔒 [Confidential Task]"
+                                if pred_is_private and uid != pred_owner_id
+                                else raw_pred_title
+                            )
+                            await user_obj.send(embed=_build_handoff_embed(dm_stitle, dm_pred_title))
+                            return True
+                    except Exception:
+                        log.debug("Auto-handoff DM skipped for user %s (task #%s)", uid, sid)
+                    return False
+
+            dm_results = await asyncio.gather(
+                *(_send_handoff_dm(uid) for uid in recipients[:10]),
+                return_exceptions=True,
+            )
+            dm_count = sum(1 for r in dm_results if r is True)
 
             ch_id = succ.get("channel_id")
             if not is_private and ch_id and str(ch_id).strip().isdigit():

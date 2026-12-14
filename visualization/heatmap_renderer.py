@@ -5,11 +5,17 @@ Outputs directly to in-memory io.BytesIO PNG buffer.
 """
 from __future__ import annotations
 
+import functools
 import io
 from datetime import date, datetime, timedelta, timezone
 from typing import Mapping, Optional
 
 from PIL import Image, ImageDraw, ImageFont
+
+
+@functools.lru_cache(maxsize=16)
+def _load_font():
+    return ImageFont.load_default()
 
 
 def _get_intensity_color(count: int) -> tuple[int, int, int]:
@@ -75,7 +81,7 @@ def render_streak_heatmap(
 
     img = Image.new("RGBA", (canvas_width, canvas_height), bg_color)
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
+    font = _load_font()
 
     # 1. Header Card
     draw.rectangle([(16, 12), (canvas_width - 16, 68)], fill=card_bg)

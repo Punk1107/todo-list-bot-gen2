@@ -704,16 +704,23 @@ async def refresh_guild_league_standings(
         (str(guild_id), starts_naive),
     )
 
+    league_rows: list[tuple[str, float, int, int, float]] = []
     for r in rows or []:
         uid = str(r["user_id"])
         done = int(r.get("done_cnt") or 0)
         tot = max(done, int(r.get("total_cnt") or 0))
         w_score = wilson_lower_bound(done, tot)
         pts = round(w_score * 100.0 + done * 4.0, 2)
+        league_rows.append((uid, pts, done, tot, w_score))
+
+    if league_rows and getattr(db, "_pool", None) is not None:
         await db.aexecute(
             """
-            INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score, updated_at)
-            VALUES ($1, $2, 'Bronze', $3, $4, $5, $6, NOW())
+            INSERT INTO guild_league_entries
+                (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score, updated_at)
+            SELECT $1, u.user_id, 'Bronze', u.points, u.wins_or_hits, u.total_trials, u.wilson_score, NOW()
+              FROM UNNEST($2::text[], $3::double precision[], $4::int[], $5::int[], $6::double precision[])
+                   AS u(user_id, points, wins_or_hits, total_trials, wilson_score)
             ON CONFLICT (season_id, user_id) DO UPDATE SET
                 points = GREATEST(guild_league_entries.points, EXCLUDED.points),
                 wins_or_hits = EXCLUDED.wins_or_hits,
@@ -721,8 +728,30 @@ async def refresh_guild_league_standings(
                 wilson_score = EXCLUDED.wilson_score,
                 updated_at = NOW()
             """,
-            (sid, uid, pts, done, tot, w_score),
+            (
+                sid,
+                [x[0] for x in league_rows],
+                [x[1] for x in league_rows],
+                [x[2] for x in league_rows],
+                [x[3] for x in league_rows],
+                [x[4] for x in league_rows],
+            ),
         )
+    else:
+        for uid, pts, done, tot, w_score in league_rows:
+            await db.aexecute(
+                """
+                INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score, updated_at)
+                VALUES ($1, $2, 'Bronze', $3, $4, $5, $6, NOW())
+                ON CONFLICT (season_id, user_id) DO UPDATE SET
+                    points = GREATEST(guild_league_entries.points, EXCLUDED.points),
+                    wins_or_hits = EXCLUDED.wins_or_hits,
+                    total_trials = EXCLUDED.total_trials,
+                    wilson_score = EXCLUDED.wilson_score,
+                    updated_at = NOW()
+                """,
+                (sid, uid, pts, done, tot, w_score),
+            )
 
     db.query_cache.invalidate_table("guild_league_entries")
     if limit is None:
@@ -811,16 +840,19 @@ async def advance_league_season_soft_reset(guild_id: str) -> dict[str, Any]:
                     now + timedelta(days=28),
                 )
                 new_sid = int(new_season["season_id"])
-                for uid_str, new_div, soft_pts in next_entries:
+                if next_entries:
                     await conn.execute(
                         """
-                        INSERT INTO guild_league_entries (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score)
-                        VALUES ($1, $2, $3, $4, 0, 0, 0.0)
+                        INSERT INTO guild_league_entries
+                            (season_id, user_id, division, points, wins_or_hits, total_trials, wilson_score)
+                        SELECT $1, u.user_id, u.division, u.points, 0, 0, 0.0
+                          FROM UNNEST($2::text[], $3::text[], $4::double precision[])
+                               AS u(user_id, division, points)
                         """,
                         new_sid,
-                        uid_str,
-                        new_div,
-                        soft_pts,
+                        [x[0] for x in next_entries],
+                        [x[1] for x in next_entries],
+                        [x[2] for x in next_entries],
                     )
     else:
         closed = await db.fetchone(

@@ -8,6 +8,7 @@ Changes over v3:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -1221,7 +1222,7 @@ class SettingsCog(commands.Cog, name="Settings"):
 
         try:
             raw_bytes = await file.read()
-            bundle_data = parse_backup_bundle_zip(raw_bytes)
+            bundle_data = await asyncio.to_thread(parse_backup_bundle_zip, raw_bytes)
         except BundleRestoreError as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return

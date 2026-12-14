@@ -34,9 +34,10 @@ def _parse_json(val: Any, default: Any) -> Any:
 # ── Feature 78 & 94: Persistent Approval Gate & Quorum N-of-M View ────────────
 
 class _RejectReasonModal(ui.Modal):
-    def __init__(self, suspend_id: int) -> None:
+    def __init__(self, suspend_id: int, parent_view: Optional["PersistentApprovalView"] = None) -> None:
         super().__init__(title=f"Reject Approval #{suspend_id}"[:45])
         self.suspend_id = suspend_id
+        self._parent_view = parent_view
         self.reason = ui.TextInput(
             label="Rejection Reason",
             placeholder="Briefly explain why this workflow step was rejected...",
@@ -47,7 +48,11 @@ class _RejectReasonModal(ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        await _handle_approval_vote(interaction, self.suspend_id, approved=False, reason=self.reason.value)
+        resolved = await _handle_approval_vote(
+            interaction, self.suspend_id, approved=False, reason=self.reason.value
+        )
+        if resolved and self._parent_view is not None:
+            self._parent_view.stop()
 
 
 async def _handle_approval_vote(
@@ -56,37 +61,37 @@ async def _handle_approval_vote(
     *,
     approved: bool,
     reason: str = "",
-) -> None:
+) -> bool:
     srow = await nf_store.get_suspended_run(suspend_id)
     if not srow or srow.get("status") != "waiting":
         await interaction.followup.send("ℹ️ This approval gate has already been resolved.", ephemeral=True)
-        return
+        return True
 
     srow_gid = srow.get("guild_id")
     wf = await nf_store.get_workflow(int(srow["workflow_id"]))
     if srow_gid is not None:
         if interaction.guild_id is None or str(interaction.guild_id) != str(srow_gid):
             await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
-            return
+            return False
     else:
         if not wf or str(wf.owner_id) != str(interaction.user.id):
             await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
-            return
+            return False
 
     if not wf or wf.status != "active":
         await interaction.followup.send("ℹ️ This workflow is inactive and cannot be resumed.", ephemeral=True)
-        return
+        return True
 
     st = _parse_json(srow.get("approval_state_json"), {})
     req_role = str(st.get("role_id") or "")
     if req_role.isdigit():
         if not isinstance(interaction.user, discord.Member):
             await interaction.followup.send(t("permission_denied", "en"), ephemeral=True)
-            return
+            return False
         user_roles = {str(r.id) for r in interaction.user.roles}
         if req_role not in user_roles and not interaction.user.guild_permissions.administrator:
             await interaction.followup.send("❌ You do not hold the required approver role.", ephemeral=True)
-            return
+            return False
 
     uid = str(interaction.user.id)
     approvals: list[str] = list(st.get("approvals") or [])
@@ -103,7 +108,7 @@ async def _handle_approval_vote(
                 f"✅ Recorded approval (`{len(approvals)}/{quorum_n}`). Waiting for remaining quorum.",
                 ephemeral=True,
             )
-            return
+            return False
         port = "approved"
     else:
         rejections.append({"user_id": uid, "reason": reason})
@@ -114,7 +119,7 @@ async def _handle_approval_vote(
     claimed = await nf_store.mark_suspended_resolved(suspend_id, "resumed")
     if not claimed:
         await interaction.followup.send("ℹ️ Already resolved by another approver.", ephemeral=True)
-        return
+        return True
 
     if wf:
         ctx_data = _parse_json(srow.get("context_json"), {})
@@ -137,6 +142,7 @@ async def _handle_approval_vote(
         f"{'✅ Approved' if approved else '❌ Rejected'} gate `#{suspend_id}` — workflow resumed along `{port}` branch!",
         ephemeral=True,
     )
+    return True
 
 
 class PersistentApprovalView(ui.View):
@@ -165,10 +171,12 @@ class PersistentApprovalView(ui.View):
 
     async def _on_approve(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        await _handle_approval_vote(interaction, self.suspend_id, approved=True)
+        resolved = await _handle_approval_vote(interaction, self.suspend_id, approved=True)
+        if resolved:
+            self.stop()
 
     async def _on_reject(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(_RejectReasonModal(self.suspend_id))
+        await interaction.response.send_modal(_RejectReasonModal(self.suspend_id, parent_view=self))
 
 
 def _interaction_matches_workflow_scope(interaction: discord.Interaction, wf: Any) -> bool:

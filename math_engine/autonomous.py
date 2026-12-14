@@ -12,6 +12,7 @@ Runs automatically inside the deployed 24/7 bot:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
@@ -121,8 +122,8 @@ async def run_zombie_hazard_scan(
             obs.append((age_h, False))
             open_list.append({**dict(r), "age_hours": age_h})
 
-    surv = kaplan_meier_survival(obs)
-    emitted = 0
+    surv = await asyncio.to_thread(kaplan_meier_survival, obs)
+    candidates: list[tuple[dict[str, Any], int, Optional[str], float, float]] = []
     for item in open_list:
         _, risk_48h = weibull_hazard_risk(
             item["age_hours"],
@@ -134,34 +135,64 @@ async def run_zombie_hazard_scan(
             continue
         tid = int(item["task_id"])
         gid = str(item["guild_id"]) if item.get("guild_id") else None
-        inserted = await db.afetchone(
+        candidates.append((item, tid, gid, risk_48h, round(1.0 - risk_48h, 4)))
+
+    if not candidates:
+        return 0
+
+    to_emit: list[tuple[dict[str, Any], int, Optional[str], float, float]] = []
+    if getattr(db, "_pool", None) is not None:
+        inserted_rows = await db.afetchall(
             """INSERT INTO math_hazard_alerts (task_id, guild_id, hazard_48h, survival_prob, emitted_date)
-               VALUES ($1, $2, $3, $4, CURRENT_DATE)
+               SELECT u.task_id, u.guild_id, u.hazard_48h, u.survival_prob, CURRENT_DATE
+               FROM UNNEST($1::int[], $2::text[], $3::double precision[], $4::double precision[])
+                    AS u(task_id, guild_id, hazard_48h, survival_prob)
                ON CONFLICT (task_id, emitted_date) DO NOTHING
-               RETURNING alert_id""",
-            (tid, gid, risk_48h, round(1.0 - risk_48h, 4)),
+               RETURNING task_id""",
+            (
+                [c[1] for c in candidates],
+                [c[2] for c in candidates],
+                [c[3] for c in candidates],
+                [c[4] for c in candidates],
+            ),
         )
-        if inserted:
-            emitted += 1
-            try:
-                from native_flow.event_bus import emit_internal_event
-                await emit_internal_event(
-                    bot,
-                    "math.zombie_risk",
-                    {
-                        "task_id": tid,
-                        "task": str(item.get("task") or ""),
-                        "owner_id": str(item.get("owner_id") or ""),
-                        "priority": int(item.get("priority") or 0),
-                        "hazard_48h": risk_48h,
-                        "age_hours": round(item["age_hours"], 1),
-                    },
-                    guild_id=gid,
-                    owner_id=str(item.get("owner_id") or "") or None,
-                    dedup_key=f"zombie:{tid}:{now.strftime('%Y-%m-%d')}",
-                )
-            except Exception as exc:
-                log.debug("math.zombie_risk emit skipped: %s", exc)
+        inserted_tids = {int(r["task_id"]) for r in (inserted_rows or [])}
+        to_emit = [c for c in candidates if c[1] in inserted_tids]
+    else:
+        for cand in candidates:
+            _, tid, gid, risk_48h, surv_p = cand
+            inserted = await db.afetchone(
+                """INSERT INTO math_hazard_alerts (task_id, guild_id, hazard_48h, survival_prob, emitted_date)
+                   VALUES ($1, $2, $3, $4, CURRENT_DATE)
+                   ON CONFLICT (task_id, emitted_date) DO NOTHING
+                   RETURNING alert_id""",
+                (tid, gid, risk_48h, surv_p),
+            )
+            if inserted:
+                to_emit.append(cand)
+
+    emitted = 0
+    for item, tid, gid, risk_48h, _ in to_emit:
+        emitted += 1
+        try:
+            from native_flow.event_bus import emit_internal_event
+            await emit_internal_event(
+                bot,
+                "math.zombie_risk",
+                {
+                    "task_id": tid,
+                    "task": str(item.get("task") or ""),
+                    "owner_id": str(item.get("owner_id") or ""),
+                    "priority": int(item.get("priority") or 0),
+                    "hazard_48h": risk_48h,
+                    "age_hours": round(item["age_hours"], 1),
+                },
+                guild_id=gid,
+                owner_id=str(item.get("owner_id") or "") or None,
+                dedup_key=f"zombie:{tid}:{now.strftime('%Y-%m-%d')}",
+            )
+        except Exception as exc:
+            log.debug("math.zombie_risk emit skipped: %s", exc)
     return emitted
 
 

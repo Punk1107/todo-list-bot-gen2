@@ -703,36 +703,39 @@ async def ask_documents(
     if not docs:
         return []
 
-    passage_meta: dict[int, dict] = {}
-    bm25_inputs: list[tuple[int, dict[str, float], int]] = []
-    idx = 0
-    for doc in docs:
-        chunks = chunk_markdown_passages(doc.content_markdown, doc_title=doc.title)
-        for heading, text in chunks:
-            combined = f"{doc.title} {heading} {text}"
-            tf_map, dl = build_token_tf_map(combined)
-            if not tf_map:
-                continue
-            passage_meta[idx] = {
-                "doc_id": doc.doc_id,
-                "title": doc.title,
-                "slug": doc.slug or str(doc.doc_id),
-                "doc_type": doc.doc_type,
-                "project_id": doc.project_id,
-                "heading": heading,
-                "passage": text,
-            }
-            bm25_inputs.append((idx, tf_map, dl))
-            idx += 1
+    def _rank_wiki_passages_sync() -> list[dict]:
+        passage_meta: dict[int, dict] = {}
+        bm25_inputs: list[tuple[int, dict[str, float], int]] = []
+        idx = 0
+        for doc in docs:
+            chunks = chunk_markdown_passages(doc.content_markdown, doc_title=doc.title)
+            for heading, text in chunks:
+                combined = f"{doc.title} {heading} {text}"
+                tf_map, dl = build_token_tf_map(combined)
+                if not tf_map:
+                    continue
+                passage_meta[idx] = {
+                    "doc_id": doc.doc_id,
+                    "title": doc.title,
+                    "slug": doc.slug or str(doc.doc_id),
+                    "doc_type": doc.doc_type,
+                    "project_id": doc.project_id,
+                    "heading": heading,
+                    "passage": text,
+                }
+                bm25_inputs.append((idx, tf_map, dl))
+                idx += 1
 
-    ranked = bm25_plus_rank(clean_q, bm25_inputs)
-    results: list[dict] = []
-    for p_idx, score in ranked[: max(1, min(5, int(top_k)))]:
-        meta = dict(passage_meta[p_idx])
-        meta["score"] = score
-        meta["highlighted"] = highlight_passage_terms(meta["passage"], clean_q)
-        results.append(meta)
-    return results
+        ranked = bm25_plus_rank(clean_q, bm25_inputs)
+        out: list[dict] = []
+        for p_idx, score in ranked[: max(1, min(5, int(top_k)))]:
+            meta = dict(passage_meta[p_idx])
+            meta["score"] = score
+            meta["highlighted"] = highlight_passage_terms(meta["passage"], clean_q)
+            out.append(meta)
+        return out
+
+    return await asyncio.to_thread(_rank_wiki_passages_sync)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -761,19 +764,25 @@ async def sync_doc_backlinks(
             (guild_id, slugs),
         )
         slug_to_id = {str(r["slug"]): int(r["doc_id"]) for r in (slug_rows or [])}
+        slug_targets: list[Optional[int]] = []
+        slug_raws: list[str] = []
         for slug in slugs[:40]:
             target_id = slug_to_id.get(slug)
             if target_id == doc_id:
                 continue
+            slug_targets.append(target_id)
+            slug_raws.append(slug)
+        if slug_raws:
             await db.aexecute(
                 """INSERT INTO doc_backlinks
                        (source_doc_id, target_type, target_doc_id, target_task_id, raw_target, guild_id)
-                   VALUES ($1, 'doc', $2, NULL, $3, $4)
+                   SELECT $1, 'doc', u.target_doc_id, NULL, u.raw_target, $4
+                   FROM UNNEST($2::INTEGER[], $3::TEXT[]) AS u(target_doc_id, raw_target)
                    ON CONFLICT (source_doc_id, target_type, raw_target) DO UPDATE
                      SET target_doc_id = EXCLUDED.target_doc_id""",
-                (doc_id, target_id, slug, guild_id),
+                (doc_id, slug_targets, slug_raws, guild_id),
             )
-            inserted += 1
+            inserted += len(slug_raws)
 
     if task_ids:
         t_rows = await db.afetchall(
@@ -785,16 +794,22 @@ async def sync_doc_backlinks(
             (task_ids, guild_id, project_id or -1),
         )
         valid_tids = {int(r["task_id"]) for r in (t_rows or [])}
+        task_targets: list[Optional[int]] = []
+        task_raws: list[str] = []
         for tid in task_ids[:40]:
+            task_targets.append(tid if tid in valid_tids else None)
+            task_raws.append(f"#{tid}")
+        if task_raws:
             await db.aexecute(
                 """INSERT INTO doc_backlinks
                        (source_doc_id, target_type, target_doc_id, target_task_id, raw_target, guild_id)
-                   VALUES ($1, 'task', NULL, $2, $3, $4)
+                   SELECT $1, 'task', NULL, u.target_task_id, u.raw_target, $4
+                   FROM UNNEST($2::INTEGER[], $3::TEXT[]) AS u(target_task_id, raw_target)
                    ON CONFLICT (source_doc_id, target_type, raw_target) DO UPDATE
                      SET target_task_id = EXCLUDED.target_task_id""",
-                (doc_id, tid if tid in valid_tids else None, f"#{tid}", guild_id),
+                (doc_id, task_targets, task_raws, guild_id),
             )
-            inserted += 1
+            inserted += len(task_raws)
 
     db.query_cache.invalidate_table("doc_backlinks")
     return inserted
@@ -950,7 +965,8 @@ async def build_knowledge_graph_data(
                           SELECT project_id FROM project_federation_guilds WHERE guild_id = $2 AND status = 'active'
                       )){task_project_filter}
                   )
-              )""",
+              )
+            LIMIT 500""",
         tuple(link_params),
     )
 

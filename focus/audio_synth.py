@@ -14,6 +14,7 @@ with ZERO external dependencies, ZERO MP3/WAV files, and ZERO FFmpeg processes:
 """
 from __future__ import annotations
 
+import asyncio
 from array import array
 from collections import deque
 from dataclasses import dataclass
@@ -457,7 +458,13 @@ class AmbientSoundscapeSource(discord.AudioSource):
             ring.clear()
 
     def cleanup(self) -> None:
+        # Signal the daemon producer thread to exit and clear ring buffer.
+        # Avoid blocking the asyncio event loop with producer.join(); only join
+        # synchronously when invoked outside a running event loop.
         self.stop()
         producer = getattr(self, "_producer", None)
         if producer is not None and producer.is_alive() and threading.current_thread() is not producer:
-            producer.join(timeout=0.5)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                producer.join(timeout=0.5)

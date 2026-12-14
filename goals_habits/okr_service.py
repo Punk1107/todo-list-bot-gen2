@@ -458,7 +458,11 @@ async def evaluate_telemetry_value(
     return 0.0
 
 
-async def sync_single_key_result(kr_row: dict[str, Any]) -> KeyResultItem:
+async def sync_single_key_result(
+    kr_row: dict[str, Any],
+    *,
+    invalidate_cache: bool = True,
+) -> KeyResultItem:
     lt = kr_row.get("link_type")
     cfg = _parse_json_dict(kr_row.get("link_config"))
     kt = str(kr_row.get("kr_type") or "numeric")
@@ -492,7 +496,8 @@ async def sync_single_key_result(kr_row: dict[str, Any]) -> KeyResultItem:
                 (int(kr_row["kr_id"]), new_val, pct),
             )
         cur_val = new_val
-        db.query_cache.invalidate_tables(["goal_key_results", "goal_kr_history"])
+        if invalidate_cache:
+            db.query_cache.invalidate_tables(["goal_key_results", "goal_kr_history"])
     else:
         pct = compute_kr_progress_pct(kt, float(kr_row["start_value"]), float(kr_row["target_value"]), cur_val)
 
@@ -674,26 +679,59 @@ async def get_objectives_dashboard(
     if not obj_rows:
         return []
 
-    today = datetime.now(timezone.utc).date()
+    now_utc = datetime.now(timezone.utc)
+    today = now_utc.date()
     habit_impacts = await compute_user_habit_impacts(uid, window_days=30)
-    results: list[GoalObjectiveItem] = []
+
+    obj_ids = [int(o["objective_id"]) for o in obj_rows]
+    all_kr_rows = await db.fetchall(
+        """
+        SELECT * FROM goal_key_results
+         WHERE objective_id = ANY($1::int[])
+         ORDER BY objective_id ASC, kr_id ASC
+        """,
+        (obj_ids,),
+    )
+    krs_by_obj: dict[int, list[dict[str, Any]]] = {oid: [] for oid in obj_ids}
+    for kr in all_kr_rows or []:
+        krs_by_obj.setdefault(int(kr["objective_id"]), []).append(dict(kr))
+
+    def _is_recently_synced(last_synced_val: Any) -> bool:
+        if last_synced_val is None:
+            return False
+        if isinstance(last_synced_val, datetime):
+            dt = last_synced_val if last_synced_val.tzinfo else last_synced_val.replace(tzinfo=timezone.utc)
+        else:
+            try:
+                parsed = datetime.fromisoformat(str(last_synced_val).replace("Z", "+00:00"))
+                dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return False
+        return (now_utc - dt).total_seconds() < 60.0
+
+    # Sync / hydrate KRs per objective, skipping recently synced (<60s) linked KRs
+    obj_krs_map: dict[int, list[KeyResultItem]] = {}
+    all_kr_ids: list[int] = []
+    kr_to_obj: dict[int, int] = {}
+    any_synced = False
 
     for o in obj_rows:
         oid = int(o["objective_id"])
         start_d = _parse_date(o.get("start_date"), today)
         end_d = _parse_date(o.get("end_date"), today + timedelta(days=90))
-        kr_rows = await db.fetchall(
-            "SELECT * FROM goal_key_results WHERE objective_id = $1 ORDER BY kr_id ASC",
-            (oid,),
-        )
         krs: list[KeyResultItem] = []
-        for kr in kr_rows or []:
+        for kr in krs_by_obj.get(oid, []):
             enriched = dict(kr)
             enriched["owner_id"] = o["owner_id"]
             enriched["start_date"] = start_d
             enriched["end_date"] = end_d
-            if sync_telemetry and enriched.get("link_type"):
-                krs.append(await sync_single_key_result(enriched))
+            if (
+                sync_telemetry
+                and enriched.get("link_type")
+                and not _is_recently_synced(enriched.get("last_synced_at"))
+            ):
+                item = await sync_single_key_result(enriched, invalidate_cache=False)
+                any_synced = True
             else:
                 pct = compute_kr_progress_pct(
                     enriched["kr_type"],
@@ -701,43 +739,71 @@ async def get_objectives_dashboard(
                     float(enriched["target_value"]),
                     float(enriched["current_value"]),
                 )
-                krs.append(
-                    KeyResultItem(
-                        kr_id=int(enriched["kr_id"]),
-                        objective_id=oid,
-                        title=str(enriched["title"]),
-                        kr_type=str(enriched["kr_type"]),
-                        start_value=float(enriched["start_value"]),
-                        target_value=float(enriched["target_value"]),
-                        current_value=float(enriched["current_value"]),
-                        unit=str(enriched.get("unit") or ""),
-                        weight=float(enriched.get("weight") or 1.0),
-                        progress_pct=pct,
-                        link_type=enriched.get("link_type"),
-                        link_config=_parse_json_dict(enriched.get("link_config")),
-                        last_synced_at=enriched.get("last_synced_at"),
-                    )
+                item = KeyResultItem(
+                    kr_id=int(enriched["kr_id"]),
+                    objective_id=oid,
+                    title=str(enriched["title"]),
+                    kr_type=str(enriched["kr_type"]),
+                    start_value=float(enriched["start_value"]),
+                    target_value=float(enriched["target_value"]),
+                    current_value=float(enriched["current_value"]),
+                    unit=str(enriched.get("unit") or ""),
+                    weight=float(enriched.get("weight") or 1.0),
+                    progress_pct=pct,
+                    link_type=enriched.get("link_type"),
+                    link_config=_parse_json_dict(enriched.get("link_config")),
+                    last_synced_at=enriched.get("last_synced_at"),
                 )
+            krs.append(item)
+            all_kr_ids.append(item.kr_id)
+            kr_to_obj[item.kr_id] = oid
+        obj_krs_map[oid] = krs
 
+    if any_synced:
+        db.query_cache.invalidate_tables(["goal_key_results", "goal_kr_history"])
+
+    # Batch-fetch KR history across all objectives in 1 query
+    hist_by_obj_day: dict[int, dict[date, list[tuple[float, int]]]] = {}
+    if all_kr_ids:
+        hist_rows = await db.fetchall(
+            """
+            SELECT kr_id, recorded_at::date AS rec_day,
+                   AVG(progress_pct) AS avg_pct,
+                   COUNT(*) AS cnt
+              FROM goal_kr_history
+             WHERE kr_id = ANY($1::int[])
+             GROUP BY kr_id, recorded_at::date
+             ORDER BY rec_day ASC
+            """,
+            (all_kr_ids,),
+        )
+        for hr in hist_rows or []:
+            hid_kr = int(hr["kr_id"])
+            h_oid = kr_to_obj.get(hid_kr)
+            if h_oid is None:
+                continue
+            rd = _parse_date(hr["rec_day"], today)
+            hist_by_obj_day.setdefault(h_oid, {}).setdefault(rd, []).append(
+                (float(hr["avg_pct"]), int(hr.get("cnt") or 1))
+            )
+
+    results: list[GoalObjectiveItem] = []
+    for o in obj_rows:
+        oid = int(o["objective_id"])
+        start_d = _parse_date(o.get("start_date"), today)
+        end_d = _parse_date(o.get("end_date"), today + timedelta(days=90))
+        krs = obj_krs_map.get(oid, [])
         overall = compute_weighted_objective_progress(krs)
 
         # Build OLS trajectory points across KR history snapshots (bucketed by day offset)
-        kr_ids = [k.kr_id for k in krs]
         ols_pts: list[tuple[float, float]] = []
-        if kr_ids:
-            hist_rows = await db.fetchall(
-                """
-                SELECT recorded_at::date AS rec_day, AVG(progress_pct) AS avg_pct
-                  FROM goal_kr_history
-                 WHERE kr_id = ANY($1::int[])
-                 GROUP BY recorded_at::date
-                 ORDER BY rec_day ASC
-                """,
-                (kr_ids,),
-            )
-            for hr in hist_rows or []:
-                rd = _parse_date(hr["rec_day"], today)
-                ols_pts.append((float((rd - start_d).days), float(hr["avg_pct"])))
+        day_buckets = hist_by_obj_day.get(oid)
+        if day_buckets:
+            for rd in sorted(day_buckets.keys()):
+                entries = day_buckets[rd]
+                tot_cnt = sum(c for _, c in entries)
+                avg_pct = sum(p * c for p, c in entries) / tot_cnt if tot_cnt > 0 else 0.0
+                ols_pts.append((float((rd - start_d).days), avg_pct))
 
         traj = compute_ols_trajectory(
             ols_pts,
