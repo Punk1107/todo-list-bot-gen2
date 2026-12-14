@@ -9,6 +9,7 @@ Features:
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -381,16 +382,11 @@ async def strike_active_boss(
                             payout_coins,
                             tx_reason,
                         )
+                db.query_cache.invalidate_tables(["users", "coin_transactions"])
             except Exception as exc:
                 log.warning("Could not batch pay out boss coin rewards: %s", exc)
-            for r_uid, exp_int in exp_map.items():
-                try:
-                    await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
-                except Exception as exc:
-                    log.warning("Could not pay out boss EXP to %s: %s", r_uid, exc)
         else:
             for r_uid, coins_int in payouts.items():
-                exp_int = exp_map[r_uid]
                 try:
                     await db.aexecute(
                         "UPDATE users SET focus_coins = COALESCE(focus_coins, 0) + $1 WHERE user_id = $2",
@@ -400,10 +396,25 @@ async def strike_active_boss(
                         "INSERT INTO coin_transactions (user_id, amount, reason) VALUES ($1, $2, $3)",
                         (r_uid, coins_int, f"Boss Defeated (Shapley): {boss.name}"),
                     )
-                    await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
                 except Exception as exc:
-                    log.warning("Could not pay out boss reward to %s: %s", r_uid, exc)
-        db.query_cache.invalidate_tables(["users", "coin_transactions"])
+                    log.warning("Could not pay out boss coin reward to %s: %s", r_uid, exc)
+            if payouts:
+                db.query_cache.invalidate_tables(["users", "coin_transactions"])
+
+        if exp_map:
+            exp_sem = asyncio.Semaphore(5)
+
+            async def _grant_raider_exp(r_uid: str, exp_int: int) -> None:
+                async with exp_sem:
+                    try:
+                        await rpg.award_exp(r_uid, exp_int, reason=f"Guild Boss Defeated: {boss.name}")
+                    except Exception as exc:
+                        log.warning("Could not pay out boss EXP to %s: %s", r_uid, exc)
+
+            await asyncio.gather(
+                *(_grant_raider_exp(r_uid, exp_int) for r_uid, exp_int in exp_map.items()),
+                return_exceptions=True,
+            )
 
     return {
         "boss_id": boss.boss_id,

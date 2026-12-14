@@ -340,6 +340,7 @@ async def deploy_project_blueprint(
             pass
 
     now = datetime.now(timezone.utc)
+    milestone_rows: list[tuple[Any, ...]] = []
     for m in list(blueprint.get("milestones") or [])[:50]:
         if not isinstance(m, dict) or not m.get("title"):
             continue
@@ -350,14 +351,10 @@ async def deploy_project_blueprint(
             raise BlueprintError("Invalid milestone 'relative_offset_days' value.") from exc
         offset_days = max(1, min(730, raw_offset))
         if title:
-            await db.aexecute(
-                """INSERT INTO project_milestones (project_id, title, target_date, status)
-                   VALUES ($1, $2, $3, 'active')""",
-                (pid, title, now + timedelta(days=offset_days)),
-            )
-            counts["milestones"] += 1
+            milestone_rows.append((pid, title, now + timedelta(days=offset_days)))
 
     valid_ftypes = {"select", "text", "number", "date"}
+    cf_rows: list[tuple[Any, ...]] = []
     for cf in list(blueprint.get("custom_fields") or [])[:50]:
         if not isinstance(cf, dict):
             continue
@@ -367,15 +364,9 @@ async def deploy_project_blueprint(
         if not fkey or ftype not in valid_ftypes:
             continue
         opts = cf.get("options") if isinstance(cf.get("options"), list) else []
-        await db.aexecute(
-            """INSERT INTO project_custom_fields
-                   (project_id, guild_id, field_key, field_label, field_type, options_json, is_required, created_by)
-               VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-               ON CONFLICT (project_id, field_key) DO NOTHING""",
-            (pid, guild_id, fkey, flabel, ftype, json.dumps(opts[:30]), bool(cf.get("is_required", False)), owner_id),
-        )
-        counts["custom_fields"] += 1
+        cf_rows.append((pid, guild_id, fkey, flabel, ftype, json.dumps(opts[:30]), bool(cf.get("is_required", False)), owner_id))
 
+    rp_rows: list[tuple[Any, ...]] = []
     for rp in list(blueprint.get("role_permissions") or [])[:60]:
         if not isinstance(rp, dict):
             continue
@@ -383,14 +374,9 @@ async def deploy_project_blueprint(
         perm = str(rp.get("permission") or "")
         if role not in ("lead", "member", "viewer") or not perm:
             continue
-        await db.aexecute(
-            """INSERT INTO project_role_permissions (project_id, role, permission, is_allowed)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (project_id, role, permission) DO UPDATE SET is_allowed = EXCLUDED.is_allowed""",
-            (pid, role, perm[:64], bool(rp.get("is_allowed", False))),
-        )
-        counts["role_permissions"] += 1
+        rp_rows.append((pid, role, perm[:64], bool(rp.get("is_allowed", False))))
 
+    dod_rows: list[tuple[Any, ...]] = []
     for tpl in list(blueprint.get("dod_templates") or [])[:30]:
         if not isinstance(tpl, dict) or not tpl.get("name"):
             continue
@@ -398,13 +384,80 @@ async def deploy_project_blueprint(
         tdesc = validator.sanitize(str(tpl.get("description") or ""), 300)
         items = [validator.sanitize(str(x), 200) for x in list(tpl.get("items") or [])[:30] if str(x).strip()]
         if tname and items:
-            await db.aexecute(
-                """INSERT INTO checklist_templates (name, owner_id, guild_id, description, items, is_shared)
-                   VALUES ($1, $2, $3, $4, $5::jsonb, TRUE)
-                   ON CONFLICT DO NOTHING""",
-                (tname, owner_id, guild_id, tdesc, json.dumps(items)),
-            )
-            counts["dod_templates"] += 1
+            dod_rows.append((tname, owner_id, guild_id, tdesc, json.dumps(items)))
+
+    rule_rows: list[tuple[Any, ...]] = []
+    for rr in list(blueprint.get("automation_rules") or [])[:20]:
+        if not isinstance(rr, dict) or not rr.get("name") or not rr.get("trigger_event"):
+            continue
+        rname = validator.sanitize(str(rr["name"]), 120)
+        trig = str(rr["trigger_event"])
+        if trig not in ("task_created", "task_completed", "checklist_completed", "task_overdue", "cron"):
+            continue
+        cond = rr.get("condition_json") if isinstance(rr.get("condition_json"), dict) else {}
+        cond = {**cond, "project_id": pid}
+        act = sanitize_automation_actions(rr.get("action_json"))
+        if not act:
+            continue
+        rule_rows.append((
+            guild_id,
+            rname,
+            trig,
+            json.dumps(cond),
+            json.dumps(act),
+            owner_id,
+            rr.get("cron_expr"),
+            str(rr.get("cron_tz") or "UTC"),
+        ))
+
+    milestone_sql = """INSERT INTO project_milestones (project_id, title, target_date, status)
+               VALUES ($1, $2, $3, 'active')"""
+    cf_sql = """INSERT INTO project_custom_fields
+                   (project_id, guild_id, field_key, field_label, field_type, options_json, is_required, created_by)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+               ON CONFLICT (project_id, field_key) DO NOTHING"""
+    rp_sql = """INSERT INTO project_role_permissions (project_id, role, permission, is_allowed)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (project_id, role, permission) DO UPDATE SET is_allowed = EXCLUDED.is_allowed"""
+    dod_sql = """INSERT INTO checklist_templates (name, owner_id, guild_id, description, items, is_shared)
+               VALUES ($1, $2, $3, $4, $5::jsonb, TRUE)
+               ON CONFLICT DO NOTHING"""
+    # Deployed rules start paused (is_active=FALSE) so target server admin can bind channels safely
+    rule_sql = """INSERT INTO automation_rules
+                   (guild_id, name, trigger_event, condition_json, action_json,
+                    is_active, created_by, cron_expr, cron_tz, created_at)
+               VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, FALSE, $6, $7, $8, NOW())"""
+
+    if getattr(db, "_pool", None) is not None:
+        async with db.acquire() as conn:
+            async with conn.transaction():
+                if milestone_rows:
+                    await conn.executemany(milestone_sql, milestone_rows)
+                if cf_rows:
+                    await conn.executemany(cf_sql, cf_rows)
+                if rp_rows:
+                    await conn.executemany(rp_sql, rp_rows)
+                if dod_rows:
+                    await conn.executemany(dod_sql, dod_rows)
+                if rule_rows:
+                    await conn.executemany(rule_sql, rule_rows)
+    else:
+        for params in milestone_rows:
+            await db.aexecute(milestone_sql, params)
+        for params in cf_rows:
+            await db.aexecute(cf_sql, params)
+        for params in rp_rows:
+            await db.aexecute(rp_sql, params)
+        for params in dod_rows:
+            await db.aexecute(dod_sql, params)
+        for params in rule_rows:
+            await db.aexecute(rule_sql, params)
+
+    counts["milestones"] = len(milestone_rows)
+    counts["custom_fields"] = len(cf_rows)
+    counts["role_permissions"] = len(rp_rows)
+    counts["dod_templates"] = len(dod_rows)
+    counts["automation_rules"] = len(rule_rows)
 
     sla = blueprint.get("sla_policy")
     if isinstance(sla, dict):
@@ -422,37 +475,6 @@ async def deploy_project_blueprint(
             counts["sla_configured"] = True
         except Exception:
             pass
-
-    for rr in list(blueprint.get("automation_rules") or [])[:20]:
-        if not isinstance(rr, dict) or not rr.get("name") or not rr.get("trigger_event"):
-            continue
-        rname = validator.sanitize(str(rr["name"]), 120)
-        trig = str(rr["trigger_event"])
-        if trig not in ("task_created", "task_completed", "checklist_completed", "task_overdue", "cron"):
-            continue
-        cond = rr.get("condition_json") if isinstance(rr.get("condition_json"), dict) else {}
-        cond = {**cond, "project_id": pid}
-        act = sanitize_automation_actions(rr.get("action_json"))
-        if not act:
-            continue
-        # Deployed rules start paused (is_active=FALSE) so target server admin can bind channels safely
-        await db.aexecute(
-            """INSERT INTO automation_rules
-                   (guild_id, name, trigger_event, condition_json, action_json,
-                    is_active, created_by, cron_expr, cron_tz, created_at)
-               VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, FALSE, $6, $7, $8, NOW())""",
-            (
-                guild_id,
-                rname,
-                trig,
-                json.dumps(cond),
-                json.dumps(act),
-                owner_id,
-                rr.get("cron_expr"),
-                str(rr.get("cron_tz") or "UTC"),
-            ),
-        )
-        counts["automation_rules"] += 1
 
     db.query_cache.invalidate_tables(
         [

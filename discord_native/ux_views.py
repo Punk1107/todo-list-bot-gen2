@@ -6,6 +6,7 @@ discord_native/ux_views.py — Interactive Discord UI Views & Modals for Pillar 
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 import re
@@ -421,6 +422,19 @@ def build_poll_embed(
     return embed
 
 
+async def build_poll_embed_async(
+    poll: vote_engine.ConsensusPoll,
+    ballots: list[vote_engine.WeightedBallot],
+    lang: str = "th",
+    *,
+    detailed: bool = False,
+) -> discord.Embed:
+    """Async wrapper that offloads heavy vote tallies (>= 50 ballots) to a worker thread."""
+    if len(ballots) >= 50:
+        return await asyncio.to_thread(build_poll_embed, poll, ballots, lang=lang, detailed=detailed)
+    return build_poll_embed(poll, ballots, lang=lang, detailed=detailed)
+
+
 class _RankedBallotModal(ui.Modal):
     def __init__(self, poll: vote_engine.ConsensusPoll, lang: str) -> None:
         super().__init__(title=f"Rank Options (Poll #{poll.poll_id})"[:45])
@@ -471,7 +485,7 @@ class _RankedBallotModal(ui.Modal):
         )
         poll = await vote_engine.get_poll(fresh_poll.poll_id) or fresh_poll
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
-        embed = build_poll_embed(poll, ballots, lang=self.lang)
+        embed = await build_poll_embed_async(poll, ballots, lang=self.lang)
         if interaction.message:
             try:
                 await interaction.message.edit(embed=embed)
@@ -536,7 +550,7 @@ class _ImpactEffortModal(ui.Modal):
         )
         poll = await vote_engine.get_poll(fresh_poll.poll_id) or fresh_poll
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
-        embed = build_poll_embed(poll, ballots, lang=self.lang)
+        embed = await build_poll_embed_async(poll, ballots, lang=self.lang)
         if interaction.message:
             try:
                 await interaction.message.edit(embed=embed)
@@ -591,7 +605,7 @@ class ConsensusPollView(ui.View):
             await interaction.response.send_message(t("vote_poll_not_found", self.lang, poll_id=self.poll_id), ephemeral=True)
             return
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
-        embed = build_poll_embed(poll, ballots, lang=self.lang, detailed=True)
+        embed = await build_poll_embed_async(poll, ballots, lang=self.lang, detailed=True)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def _on_close(self, interaction: discord.Interaction) -> None:
@@ -615,7 +629,7 @@ class ConsensusPollView(ui.View):
             return
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
         self._build_buttons(is_open=False)
-        embed = build_poll_embed(poll, ballots, lang=self.lang, detailed=True)
+        embed = await build_poll_embed_async(poll, ballots, lang=self.lang, detailed=True)
         await interaction.response.edit_message(embed=embed, view=self)
 
 

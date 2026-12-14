@@ -393,7 +393,7 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
             role_weights=weights_map,
             duration_hours=duration_hours,
         )
-        embed = ux_views.build_poll_embed(poll, [], lang=lang)
+        embed = await ux_views.build_poll_embed_async(poll, [], lang=lang)
         view = ux_views.ConsensusPollView(poll, lang=lang)
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         try:
@@ -427,7 +427,7 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
             if poll.creator_id != uid and not is_participant:
                 await interaction.followup.send(t("permission_denied", lang), ephemeral=True)
                 return
-        embed = ux_views.build_poll_embed(poll, ballots, lang=lang, detailed=True)
+        embed = await ux_views.build_poll_embed_async(poll, ballots, lang=lang, detailed=True)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @vote_group.command(
@@ -458,7 +458,7 @@ class UXPolishCog(commands.Cog, name="UX & Macros"):
             return
 
         ballots = await vote_engine.fetch_poll_ballots(poll.poll_id)
-        embed = ux_views.build_poll_embed(poll, ballots, lang=lang, detailed=True)
+        embed = await ux_views.build_poll_embed_async(poll, ballots, lang=lang, detailed=True)
         await interaction.followup.send(embed=embed)
 
     @vote_group.command(

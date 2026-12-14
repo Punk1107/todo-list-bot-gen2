@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from core.database import db
 from core.security import validator
@@ -212,6 +212,22 @@ async def get_workflow(workflow_id: int) -> Optional[WorkflowDef]:
         (int(workflow_id),),
     )
     return row_to_workflow(row) if row else None
+
+
+async def get_workflows_by_ids(workflow_ids: Sequence[int]) -> dict[int, WorkflowDef]:
+    """Batch-fetch workflows by ID in a single query, returning ``{workflow_id: WorkflowDef}``."""
+    ids = sorted({int(wid) for wid in workflow_ids if int(wid) > 0})
+    if not ids:
+        return {}
+    rows = await db.afetchall(
+        "SELECT * FROM native_workflows WHERE workflow_id = ANY($1::int[])",
+        (ids,),
+    )
+    out: dict[int, WorkflowDef] = {}
+    for row in rows or []:
+        wf = row_to_workflow(row)
+        out[wf.workflow_id] = wf
+    return out
 
 
 async def list_workflows(

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import asyncpg
 import discord
@@ -894,6 +894,10 @@ class FocusCog(commands.Cog, name="Focus"):
     async def lobby_loop(self) -> None:
         try:
             due_lobbies = await focus_service.get_due_active_lobbies()
+            reward_sem = asyncio.Semaphore(5)
+            edit_sem = asyncio.Semaphore(5)
+            pending_edits: list[tuple[discord.abc.Messageable, Any]] = []
+
             for lobby in due_lobbies:
                 if not lobby.members:
                     await focus_service.close_lobby(lobby.lobby_id)
@@ -908,16 +912,23 @@ class FocusCog(commands.Cog, name="Focus"):
                     exp_each = focus_service.coop_exp_for_round(len(updated.members))
                     work_sec = updated.work_minutes * 60
                     from gamification.rpg import award_exp
-                    for uid in updated.members:
-                        try:
-                            await award_exp(uid, exp_each, reason="Co-Working Pomodoro Lobby round completed")
-                        except Exception as exc:
-                            log.debug("Could not award co-op lobby EXP to %s: %s", uid, exc)
-                        try:
-                            tz_name = await get_user_timezone(uid)
-                            await focus_service.record_focus_completion(uid, work_sec, tz_name=tz_name)
-                        except Exception as exc:
-                            log.debug("Could not record lobby milestone for %s: %s", uid, exc)
+
+                    async def _reward_member(uid: str, _exp: int = exp_each, _sec: int = work_sec) -> None:
+                        async with reward_sem:
+                            try:
+                                await award_exp(uid, _exp, reason="Co-Working Pomodoro Lobby round completed")
+                            except Exception as exc:
+                                log.debug("Could not award co-op lobby EXP to %s: %s", uid, exc)
+                            try:
+                                tz_name = await get_user_timezone(uid)
+                                await focus_service.record_focus_completion(uid, _sec, tz_name=tz_name)
+                            except Exception as exc:
+                                log.debug("Could not record lobby milestone for %s: %s", uid, exc)
+
+                    await asyncio.gather(
+                        *(_reward_member(uid) for uid in updated.members),
+                        return_exceptions=True,
+                    )
 
                     if isinstance(channel, discord.abc.Messageable):
                         mentions = " ".join(f"<@{u}>" for u in updated.members)
@@ -940,16 +951,26 @@ class FocusCog(commands.Cog, name="Focus"):
                     except Exception:
                         pass
 
-                # Refresh the pinned lobby embed if we have message_id
+                # Collect pinned lobby embed refreshes to run concurrently
                 if isinstance(channel, discord.abc.Messageable) and updated.message_id and updated.message_id.isdigit():
-                    try:
-                        msg = await channel.fetch_message(int(updated.message_id))
-                        await msg.edit(
-                            embed=focus_views.build_lobby_embed(updated),
-                            view=focus_views.CoWorkingLobbyView(updated.lobby_id),
-                        )
-                    except Exception:
-                        pass
+                    pending_edits.append((channel, updated))
+
+            if pending_edits:
+                async def _edit_lobby_message(ch: discord.abc.Messageable, upd: Any) -> None:
+                    async with edit_sem:
+                        try:
+                            msg = await ch.fetch_message(int(upd.message_id))
+                            await msg.edit(
+                                embed=focus_views.build_lobby_embed(upd),
+                                view=focus_views.CoWorkingLobbyView(upd.lobby_id),
+                            )
+                        except Exception:
+                            pass
+
+                await asyncio.gather(
+                    *(_edit_lobby_message(ch, upd) for ch, upd in pending_edits),
+                    return_exceptions=True,
+                )
         except Exception as exc:
             log.error("Unexpected error in focus lobby_loop: %s", exc, exc_info=True)
 
@@ -1178,6 +1199,9 @@ class FocusCog(commands.Cog, name="Focus"):
                 for r in (rooms or [])
                 if str(r.get("channel_id") or "").strip()
             }
+            for stale_cid in list(self._last_room_status.keys()):
+                if stale_cid not in self._bound_voice_channels:
+                    self._last_room_status.pop(stale_cid, None)
         except Exception as exc:
             log.error("Unexpected error fetching active voice rooms: %s", exc, exc_info=True)
             return

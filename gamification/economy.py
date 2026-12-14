@@ -11,6 +11,7 @@ Implements:
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -1094,21 +1095,24 @@ async def decline_duel(duel_id: int, opponent_id: str) -> bool:
 
 async def compute_weighted_duel_score(user_id: str, since: datetime, until: datetime) -> float:
     """Weighted Productivity Score = sum(10 + 5*priority) + 0.5 * focus_minutes."""
-    t_row = await db.fetchone(
-        """
-        SELECT COALESCE(SUM(10 + 5 * COALESCE(priority, 0)), 0) AS task_pts
-          FROM task_completion_events
-         WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3
-        """,
-        (str(user_id), since, until),
-    )
-    f_row = await db.fetchone(
-        """
-        SELECT COALESCE(SUM(total_work_seconds), 0) AS secs
-          FROM focus_sessions
-         WHERE user_id = $1 AND updated_at >= $2 AND updated_at <= $3
-        """,
-        (str(user_id), since, until),
+    uid = str(user_id)
+    t_row, f_row = await asyncio.gather(
+        db.fetchone(
+            """
+            SELECT COALESCE(SUM(10 + 5 * COALESCE(priority, 0)), 0) AS task_pts
+              FROM task_completion_events
+             WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3
+            """,
+            (uid, since, until),
+        ),
+        db.fetchone(
+            """
+            SELECT COALESCE(SUM(total_work_seconds), 0) AS secs
+              FROM focus_sessions
+             WHERE user_id = $1 AND updated_at >= $2 AND updated_at <= $3
+            """,
+            (uid, since, until),
+        ),
     )
     task_pts = float((t_row or {}).get("task_pts") or 0.0)
     focus_mins = float((f_row or {}).get("secs") or 0.0) / 60.0
@@ -1133,73 +1137,93 @@ async def settle_due_duels() -> list[dict[str, Any]]:
         "SELECT * FROM productivity_duels WHERE status = 'active' AND ends_at <= $1 LIMIT 20",
         (now,),
     )
-    settled: list[dict[str, Any]] = []
-    for d in due or []:
-        did = int(d["duel_id"])
-        c_uid = str(d["challenger_id"])
-        o_uid = str(d["opponent_id"])
-        s_at = d["started_at"] or now - timedelta(hours=int(d["duration_hours"]))
-        e_at = d["ends_at"] or now
+    if not due:
+        return []
 
-        c_score = await compute_weighted_duel_score(c_uid, s_at, e_at)
-        o_score = await compute_weighted_duel_score(o_uid, s_at, e_at)
-
-        if c_score > o_score:
-            winner_id = c_uid
-            c_res, o_res = 1.0, 0.0
-        elif o_score > c_score:
-            winner_id = o_uid
-            c_res, o_res = 0.0, 1.0
-        else:
-            winner_id = None
-            c_res, o_res = 0.5, 0.5
-
-        claimed = await db.fetchone(
-            """
-            UPDATE productivity_duels
-               SET status = 'completed',
-                   challenger_score = $2,
-                   opponent_score = $3,
-                   winner_id = $4
-             WHERE duel_id = $1 AND status = 'active'
-             RETURNING duel_id
-            """,
-            (did, c_score, o_score, winner_id),
+    all_uids = list({str(d["challenger_id"]) for d in due} | {str(d["opponent_id"]) for d in due})
+    rating_rows = await db.fetchall(
+        "SELECT user_id, rating, rd, volatility FROM duel_ratings WHERE user_id = ANY($1::text[])",
+        (all_uids,),
+    )
+    ratings_by_uid: dict[str, Glicko2Rating] = {
+        str(r["user_id"]): Glicko2Rating(
+            rating=float(r["rating"]),
+            rd=float(r["rd"]),
+            volatility=float(r["volatility"]),
         )
-        if not claimed:
-            continue
+        for r in (rating_rows or [])
+    }
 
-        rc_old = await get_duel_rating(c_uid)
-        ro_old = await get_duel_rating(o_uid)
-        rc_new = update_glicko2_single_match(rc_old, ro_old, c_res)
-        ro_new = update_glicko2_single_match(ro_old, rc_old, o_res)
+    duel_sem = asyncio.Semaphore(5)
 
-        for uid, r_new, outcome in ((c_uid, rc_new, c_res), (o_uid, ro_new, o_res)):
-            w_inc = 1 if outcome == 1.0 else 0
-            l_inc = 1 if outcome == 0.0 else 0
-            dr_inc = 1 if outcome == 0.5 else 0
-            await db.aexecute(
-                """
-                INSERT INTO duel_ratings (user_id, rating, rd, volatility, wins, losses, draws, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-                ON CONFLICT (user_id) DO UPDATE SET
-                    rating = EXCLUDED.rating,
-                    rd = EXCLUDED.rd,
-                    volatility = EXCLUDED.volatility,
-                    wins = duel_ratings.wins + $5,
-                    losses = duel_ratings.losses + $6,
-                    draws = duel_ratings.draws + $7,
-                    updated_at = NOW()
-                """,
-                (uid, r_new.rating, r_new.rd, r_new.volatility, w_inc, l_inc, dr_inc),
+    async def _settle_one(d: Any) -> Optional[dict[str, Any]]:
+        async with duel_sem:
+            did = int(d["duel_id"])
+            c_uid = str(d["challenger_id"])
+            o_uid = str(d["opponent_id"])
+            s_at = d["started_at"] or now - timedelta(hours=int(d["duration_hours"]))
+            e_at = d["ends_at"] or now
+
+            c_score, o_score = await asyncio.gather(
+                compute_weighted_duel_score(c_uid, s_at, e_at),
+                compute_weighted_duel_score(o_uid, s_at, e_at),
             )
 
-        if winner_id:
-            await award_focus_coins(winner_id, 80, f"Productivity Duel #{did} Victory")
-            await rpg.award_exp(winner_id, 60, reason=f"Productivity Duel #{did} Victory")
+            if c_score > o_score:
+                winner_id = c_uid
+                c_res, o_res = 1.0, 0.0
+            elif o_score > c_score:
+                winner_id = o_uid
+                c_res, o_res = 0.0, 1.0
+            else:
+                winner_id = None
+                c_res, o_res = 0.5, 0.5
 
-        settled.append(
-            {
+            claimed = await db.fetchone(
+                """
+                UPDATE productivity_duels
+                   SET status = 'completed',
+                       challenger_score = $2,
+                       opponent_score = $3,
+                       winner_id = $4
+                 WHERE duel_id = $1 AND status = 'active'
+                 RETURNING duel_id
+                """,
+                (did, c_score, o_score, winner_id),
+            )
+            if not claimed:
+                return None
+
+            rc_old = ratings_by_uid.get(c_uid, Glicko2Rating())
+            ro_old = ratings_by_uid.get(o_uid, Glicko2Rating())
+            rc_new = update_glicko2_single_match(rc_old, ro_old, c_res)
+            ro_new = update_glicko2_single_match(ro_old, rc_old, o_res)
+
+            for uid, r_new, outcome in ((c_uid, rc_new, c_res), (o_uid, ro_new, o_res)):
+                w_inc = 1 if outcome == 1.0 else 0
+                l_inc = 1 if outcome == 0.0 else 0
+                dr_inc = 1 if outcome == 0.5 else 0
+                await db.aexecute(
+                    """
+                    INSERT INTO duel_ratings (user_id, rating, rd, volatility, wins, losses, draws, updated_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        rating = EXCLUDED.rating,
+                        rd = EXCLUDED.rd,
+                        volatility = EXCLUDED.volatility,
+                        wins = duel_ratings.wins + $5,
+                        losses = duel_ratings.losses + $6,
+                        draws = duel_ratings.draws + $7,
+                        updated_at = NOW()
+                    """,
+                    (uid, r_new.rating, r_new.rd, r_new.volatility, w_inc, l_inc, dr_inc),
+                )
+
+            if winner_id:
+                await award_focus_coins(winner_id, 80, f"Productivity Duel #{did} Victory")
+                await rpg.award_exp(winner_id, 60, reason=f"Productivity Duel #{did} Victory")
+
+            return {
                 "duel_id": did,
                 "channel_id": str(d["channel_id"]),
                 "challenger_id": c_uid,
@@ -1210,7 +1234,15 @@ async def settle_due_duels() -> list[dict[str, Any]]:
                 "c_rating": rc_new.rating,
                 "o_rating": ro_new.rating,
             }
-        )
+
+    results = await asyncio.gather(*(_settle_one(d) for d in due), return_exceptions=True)
+    settled: list[dict[str, Any]] = []
+    for res in results:
+        if isinstance(res, Exception):
+            log.warning("Error settling due duel: %s", res)
+        elif res is not None:
+            settled.append(res)
+
     if settled:
         db.query_cache.invalidate_tables(["productivity_duels", "duel_ratings"])
     return settled

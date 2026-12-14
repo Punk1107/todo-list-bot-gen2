@@ -578,7 +578,7 @@ async def cast_vote(
 
 async def fetch_poll_ballots(poll_id: int) -> list[WeightedBallot]:
     rows = await db.afetchall(
-        "SELECT user_id, weight, ballot_json FROM consensus_votes WHERE poll_id=$1",
+        "SELECT user_id, weight, ballot_json FROM consensus_votes WHERE poll_id=$1 ORDER BY updated_at ASC LIMIT 5000",
         (int(poll_id),),
     )
     ballots: list[WeightedBallot] = []

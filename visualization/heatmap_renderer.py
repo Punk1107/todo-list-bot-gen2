@@ -79,69 +79,69 @@ def render_streak_heatmap(
     text_primary = (242, 243, 245)   # #F2F3F5
     text_secondary = (148, 155, 164) # #949BA4
 
-    img = Image.new("RGBA", (canvas_width, canvas_height), bg_color)
-    draw = ImageDraw.Draw(img)
-    font = _load_font()
+    with Image.new("RGBA", (canvas_width, canvas_height), bg_color) as img:
+        draw = ImageDraw.Draw(img)
+        font = _load_font()
 
-    # 1. Header Card
-    draw.rectangle([(16, 12), (canvas_width - 16, 68)], fill=card_bg)
-    draw.text((30, 22), f"🔥 {title.upper()} — {username}", fill=text_primary, font=font)
+        # 1. Header Card
+        draw.rectangle([(16, 12), (canvas_width - 16, 68)], fill=card_bg)
+        draw.text((30, 22), f"🔥 {title.upper()} — {username}", fill=text_primary, font=font)
 
-    total_tasks = sum(completion_counts.values()) if completion_counts else 0
-    stats_str = (
-        f"Total Completed: {total_tasks:,} tasks · "
-        f"Current Streak: {streak_days} days · "
-        f"Longest Streak: {longest_streak} days"
-    )
-    draw.text((30, 44), stats_str, fill=text_secondary, font=font)
+        total_tasks = sum(completion_counts.values()) if completion_counts else 0
+        stats_str = (
+            f"Total Completed: {total_tasks:,} tasks · "
+            f"Current Streak: {streak_days} days · "
+            f"Longest Streak: {longest_streak} days"
+        )
+        draw.text((30, 44), stats_str, fill=text_secondary, font=font)
 
-    # 2. Day Labels (Mon, Wed, Fri)
-    day_labels = {0: "Mon", 2: "Wed", 4: "Fri"}
-    for day_idx, label in day_labels.items():
-        y = top_margin + (day_idx * step) + 2
-        draw.text((12, y), label, fill=text_secondary, font=font)
+        # 2. Day Labels (Mon, Wed, Fri)
+        day_labels = {0: "Mon", 2: "Wed", 4: "Fri"}
+        for day_idx, label in day_labels.items():
+            y = top_margin + (day_idx * step) + 2
+            draw.text((12, y), label, fill=text_secondary, font=font)
 
-    # 3. Draw 52-week x 7-day Grid & Month Labels
-    curr = grid_start
-    last_month = None
+        # 3. Draw 52-week x 7-day Grid & Month Labels
+        curr = grid_start
+        last_month = None
 
-    for week in range(52):
-        col_x = left_margin + (week * step)
+        for week in range(52):
+            col_x = left_margin + (week * step)
 
-        # Draw month label if month changes
-        if curr.month != last_month and curr.day <= 7:
-            month_name = curr.strftime("%b")
-            draw.text((col_x, top_margin - 16), month_name, fill=text_secondary, font=font)
-            last_month = curr.month
+            # Draw month label if month changes
+            if curr.month != last_month and curr.day <= 7:
+                month_name = curr.strftime("%b")
+                draw.text((col_x, top_margin - 16), month_name, fill=text_secondary, font=font)
+                last_month = curr.month
 
-        for row in range(7):
-            row_y = top_margin + (row * step)
-            date_str = curr.isoformat()
-            count = completion_counts.get(date_str, 0)
-            cell_color = _get_intensity_color(count)
+            for row in range(7):
+                row_y = top_margin + (row * step)
+                date_str = curr.isoformat()
+                count = completion_counts.get(date_str, 0)
+                cell_color = _get_intensity_color(count)
 
-            # Draw cell box with 1px rounded feel
-            draw.rectangle(
-                [(col_x, row_y), (col_x + box_size - 1, row_y + box_size - 1)],
-                fill=cell_color,
-            )
-            curr += timedelta(days=1)
+                # Draw cell box with 1px rounded feel
+                draw.rectangle(
+                    [(col_x, row_y), (col_x + box_size - 1, row_y + box_size - 1)],
+                    fill=cell_color,
+                )
+                curr += timedelta(days=1)
 
-    # 4. Legend at bottom right
-    legend_y = canvas_height - 30
-    legend_x = canvas_width - 210
-    draw.text((legend_x - 36, legend_y + 1), "Less", fill=text_secondary, font=font)
+        # 4. Legend at bottom right
+        legend_y = canvas_height - 30
+        legend_x = canvas_width - 210
+        draw.text((legend_x - 36, legend_y + 1), "Less", fill=text_secondary, font=font)
 
-    sample_counts = [0, 2, 4, 6, 8]
-    for idx, sc in enumerate(sample_counts):
-        lx = legend_x + (idx * (box_size + box_gap))
-        draw.rectangle([(lx, legend_y), (lx + box_size - 1, legend_y + box_size - 1)], fill=_get_intensity_color(sc))
+        sample_counts = [0, 2, 4, 6, 8]
+        for idx, sc in enumerate(sample_counts):
+            lx = legend_x + (idx * (box_size + box_gap))
+            draw.rectangle([(lx, legend_y), (lx + box_size - 1, legend_y + box_size - 1)], fill=_get_intensity_color(sc))
 
-    draw.text((legend_x + len(sample_counts) * (box_size + box_gap) + 8, legend_y + 1), "More", fill=text_secondary, font=font)
+        draw.text((legend_x + len(sample_counts) * (box_size + box_gap) + 8, legend_y + 1), "More", fill=text_secondary, font=font)
 
-    # Export to BytesIO
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
-    return buf
+        # Export to BytesIO
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+        return buf
 

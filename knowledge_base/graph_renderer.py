@@ -157,110 +157,110 @@ def render_knowledge_graph_png(
     Each node dict: {"id": str, "label": str, "kind": "doc"|"task"}.
     """
     W, H = 1040, 620
-    img = Image.new("RGB", (W, H), _BG)
-    draw = ImageDraw.Draw(img)
+    with Image.new("RGB", (W, H), _BG) as img:
+        draw = ImageDraw.Draw(img)
 
-    # Header bar
-    draw.rounded_rectangle((18, 14, W - 18, 86), radius=14, fill=_CARD, outline=_BORDER, width=2)
-    draw.text(
-        (34, 24),
-        f"WIKI KNOWLEDGE GRAPH  |  {_safe_ascii(scope_name, 36, 'Workspace')}",
-        fill=_TEXT,
-        font=_font(19),
-    )
-    num_comms = len(set(communities.values())) if communities else 0
-    draw.text(
-        (34, 52),
-        f"Nodes: {len(nodes)}  |  Links: {len(edges)}  |  Louvain Clusters (F128): {num_comms} (Q={modularity:.2f})  |  Keystone Rank: PageRank (F109)",
-        fill=_SUBTEXT,
-        font=_font(13),
-    )
-
-    # Main canvas
-    canvas_box = (18, 98, W - 18, H - 52)
-    draw.rounded_rectangle(canvas_box, radius=14, fill=(26, 29, 38), outline=_BORDER, width=1)
-
-    if not nodes:
+        # Header bar
+        draw.rounded_rectangle((18, 14, W - 18, 86), radius=14, fill=_CARD, outline=_BORDER, width=2)
         draw.text(
-            (W // 2 - 180, H // 2 - 10),
-            "No wiki documents or [[slug]] links found in this scope yet.",
-            fill=_SUBTEXT,
-            font=_font(15),
+            (34, 24),
+            f"WIKI KNOWLEDGE GRAPH  |  {_safe_ascii(scope_name, 36, 'Workspace')}",
+            fill=_TEXT,
+            font=_font(19),
         )
-    else:
-        # Cap visual nodes to keep graph crisp
-        ranked_nodes = sorted(
-            nodes,
-            key=lambda n: (-float(pagerank.get(n["id"], 0.0)), str(n["id"])),
-        )[:32]
-        visible_ids = [str(n["id"]) for n in ranked_nodes]
-        visible_set = set(visible_ids)
-        node_map = {str(n["id"]): n for n in ranked_nodes}
+        num_comms = len(set(communities.values())) if communities else 0
+        draw.text(
+            (34, 52),
+            f"Nodes: {len(nodes)}  |  Links: {len(edges)}  |  Louvain Clusters (F128): {num_comms} (Q={modularity:.2f})  |  Keystone Rank: PageRank (F109)",
+            fill=_SUBTEXT,
+            font=_font(13),
+        )
 
-        pos = _layout_clustered_nodes(visible_ids, communities, (42.0, 118.0, W - 42.0, H - 72.0))
+        # Main canvas
+        canvas_box = (18, 98, W - 18, H - 52)
+        draw.rounded_rectangle(canvas_box, radius=14, fill=(26, 29, 38), outline=_BORDER, width=1)
 
-        # Determine top-3 Keystone Docs
-        doc_ids_ranked = [nid for nid in visible_ids if node_map[nid].get("kind") == "doc"]
-        keystone_ids = set(doc_ids_ranked[:3]) if len(doc_ids_ranked) >= 2 else set(doc_ids_ranked[:1])
+        if not nodes:
+            draw.text(
+                (W // 2 - 180, H // 2 - 10),
+                "No wiki documents or [[slug]] links found in this scope yet.",
+                fill=_SUBTEXT,
+                font=_font(15),
+            )
+        else:
+            # Cap visual nodes to keep graph crisp
+            ranked_nodes = sorted(
+                nodes,
+                key=lambda n: (-float(pagerank.get(n["id"], 0.0)), str(n["id"])),
+            )[:32]
+            visible_ids = [str(n["id"]) for n in ranked_nodes]
+            visible_set = set(visible_ids)
+            node_map = {str(n["id"]): n for n in ranked_nodes}
 
-        # Draw edges underneath nodes
-        for src, dst in edges:
-            if src in visible_set and dst in visible_set and src != dst:
-                x0, y0 = pos[src]
-                x1, y1 = pos[dst]
-                is_hot = (dst in keystone_ids)
-                _draw_arrow(
-                    draw,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    color=_GOLD if is_hot else _EDGE_COLOR,
-                )
+            pos = _layout_clustered_nodes(visible_ids, communities, (42.0, 118.0, W - 42.0, H - 72.0))
 
-        # Draw nodes on top
-        max_pr = max((float(pagerank.get(nid, 0.0)) for nid in visible_ids), default=1.0) or 1.0
-        for nid in visible_ids:
-            nd = node_map[nid]
-            x, y = pos[nid]
-            kind = nd.get("kind", "doc")
-            pr = float(pagerank.get(nid, 0.0))
-            comm = int(communities.get(nid, 0))
-            accent = _COMMUNITY_PALETTE[comm % len(_COMMUNITY_PALETTE)]
-            label = _safe_ascii(str(nd.get("label") or nid), 18, "Node")
+            # Determine top-3 Keystone Docs
+            doc_ids_ranked = [nid for nid in visible_ids if node_map[nid].get("kind") == "doc"]
+            keystone_ids = set(doc_ids_ranked[:3]) if len(doc_ids_ranked) >= 2 else set(doc_ids_ranked[:1])
 
-            if kind == "task":
-                bw, bh = 54, 16
-                draw.rounded_rectangle(
-                    (x - bw, y - bh, x + bw, y + bh),
-                    radius=8,
-                    fill=_TASK_FILL,
-                    outline=_TASK_OUTLINE,
-                    width=2,
-                )
-                draw.text((x - bw + 8, y - 7), label, fill=_TEXT, font=_font(11))
-            else:
-                r = int(17 + 12 * (pr / max_pr))
-                if nid in keystone_ids:
-                    draw.ellipse((x - r - 4, y - r - 4, x + r + 4, y + r + 4), outline=_GOLD, width=2)
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=_CARD, outline=accent, width=3)
-                pr_txt = f"{pr * 100:.0f}%"
-                draw.text((x - len(pr_txt) * 3.5, y - 6), pr_txt, fill=_GOLD if nid in keystone_ids else _TEXT, font=_font(11))
-                # Label pill underneath node
-                lw = max(46, len(label) * 7 + 12)
-                ly = y + r + 4
-                draw.rounded_rectangle((x - lw / 2, ly, x + lw / 2, ly + 18), radius=6, fill=(20, 22, 28), outline=_BORDER)
-                draw.text((x - lw / 2 + 6, ly + 2), label, fill=_TEXT, font=_font(11))
+            # Draw edges underneath nodes
+            for src, dst in edges:
+                if src in visible_set and dst in visible_set and src != dst:
+                    x0, y0 = pos[src]
+                    x1, y1 = pos[dst]
+                    is_hot = (dst in keystone_ids)
+                    _draw_arrow(
+                        draw,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        color=_GOLD if is_hot else _EDGE_COLOR,
+                    )
 
-    # Footer Legend
-    draw.text(
-        (26, H - 36),
-        "Gold Halo = Keystone Doc (Top PageRank)   |   Circle Color = Louvain Cluster   |   Rounded Box = Linked Task [[#id]]",
-        fill=_SUBTEXT,
-        font=_font(12),
-    )
+            # Draw nodes on top
+            max_pr = max((float(pagerank.get(nid, 0.0)) for nid in visible_ids), default=1.0) or 1.0
+            for nid in visible_ids:
+                nd = node_map[nid]
+                x, y = pos[nid]
+                kind = nd.get("kind", "doc")
+                pr = float(pagerank.get(nid, 0.0))
+                comm = int(communities.get(nid, 0))
+                accent = _COMMUNITY_PALETTE[comm % len(_COMMUNITY_PALETTE)]
+                label = _safe_ascii(str(nd.get("label") or nid), 18, "Node")
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    buf.seek(0)
-    return buf
+                if kind == "task":
+                    bw, bh = 54, 16
+                    draw.rounded_rectangle(
+                        (x - bw, y - bh, x + bw, y + bh),
+                        radius=8,
+                        fill=_TASK_FILL,
+                        outline=_TASK_OUTLINE,
+                        width=2,
+                    )
+                    draw.text((x - bw + 8, y - 7), label, fill=_TEXT, font=_font(11))
+                else:
+                    r = int(17 + 12 * (pr / max_pr))
+                    if nid in keystone_ids:
+                        draw.ellipse((x - r - 4, y - r - 4, x + r + 4, y + r + 4), outline=_GOLD, width=2)
+                    draw.ellipse((x - r, y - r, x + r, y + r), fill=_CARD, outline=accent, width=3)
+                    pr_txt = f"{pr * 100:.0f}%"
+                    draw.text((x - len(pr_txt) * 3.5, y - 6), pr_txt, fill=_GOLD if nid in keystone_ids else _TEXT, font=_font(11))
+                    # Label pill underneath node
+                    lw = max(46, len(label) * 7 + 12)
+                    ly = y + r + 4
+                    draw.rounded_rectangle((x - lw / 2, ly, x + lw / 2, ly + 18), radius=6, fill=(20, 22, 28), outline=_BORDER)
+                    draw.text((x - lw / 2 + 6, ly + 2), label, fill=_TEXT, font=_font(11))
+
+        # Footer Legend
+        draw.text(
+            (26, H - 36),
+            "Gold Halo = Keystone Doc (Top PageRank)   |   Circle Color = Louvain Cluster   |   Rounded Box = Linked Task [[#id]]",
+            fill=_SUBTEXT,
+            font=_font(12),
+        )
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        buf.seek(0)
+        return buf

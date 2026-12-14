@@ -1865,3 +1865,63 @@ class TestGen6PerfStabilityOverhaul:
         src = AmbientSoundscapeSource(mode="brown")
         src.cleanup()  # Must not block the running asyncio loop
         assert src._stop_event.is_set()
+
+
+# ── Gen 6.0 Performance & 24/7 Stability Round 2 (14 Optimizations) ───────────
+
+class TestGen6PerfStabilityRound2:
+    def test_gdpr_unnest_rechain_and_backup_batch_restore_helpers(self) -> None:
+        import inspect
+        from history_reporting import backup as backup_mod
+        from privacy import service as privacy_svc
+        from task_import import blueprint_service
+
+        priv_src = inspect.getsource(privacy_svc.execute_gdpr_deletion)
+        assert "UNNEST" in priv_src
+        assert "to_thread" in priv_src
+
+        bak_src = inspect.getsource(backup_mod.restore_backup_bundle)
+        assert "WITH ORDINALITY" in bak_src
+        assert "executemany" in bak_src
+
+        bp_src = inspect.getsource(blueprint_service.deploy_project_blueprint)
+        assert "executemany" in bp_src
+
+    def test_native_flow_batch_fetch_and_prefetched_static_data(self) -> None:
+        import inspect
+        from native_flow import daemon as nf_daemon, engine as nf_engine, store as nf_store
+
+        assert hasattr(nf_store, "get_workflows_by_ids")
+        assert "prefetched_static_data" in inspect.signature(nf_engine.execute_workflow).parameters
+        assert "_batch_fetch_workflows" in inspect.getsource(nf_daemon)
+
+    def test_vote_engine_limit_5000_and_async_embed_and_math_retention(self) -> None:
+        import inspect
+        from discord_native import ux_views, vote_engine
+        from math_engine import autonomous as math_auto
+
+        assert "LIMIT 5000" in inspect.getsource(vote_engine.fetch_poll_ballots)
+        assert hasattr(ux_views, "build_poll_embed_async")
+        assert "to_thread" in inspect.getsource(ux_views.build_poll_embed_async)
+        auto_src = inspect.getsource(math_auto)
+        assert "INTERVAL '90 days'" in auto_src
+        assert "ORDER BY d.updated_at ASC" in auto_src
+
+    def test_boss_cache_invalidation_tracked_bg_tasks_and_pillow_context_managers(self) -> None:
+        import inspect
+        from analytics import renderer as an_r
+        from cpm_roadmap import cog as cpm_cog, gantt_renderer as gt_r
+        from forecasting import renderer as fc_r
+        from gamification import card_renderer as cr_r
+        from goals_habits import renderer as gh_r
+        from knowledge_base import graph_renderer as kb_r
+        from native_flow import renderer as nf_r
+        from quests import boss_renderer as br_r, boss_service
+        from task_features import views as tf_views
+        from visualization import heatmap_renderer as hm_r, sprint_charts as sc_r, studio_renderers as st_r
+
+        assert 'invalidate_tables(["users", "coin_transactions"])' in inspect.getsource(boss_service.strike_active_boss)
+        assert hasattr(tf_views, "_BG_TASKS")
+        assert "to_thread" in inspect.getsource(cpm_cog.RoadmapCog.roadmap_graph.callback)
+        for mod in (an_r, fc_r, gt_r, gh_r, cr_r, hm_r, sc_r, st_r, kb_r, br_r, nf_r):
+            assert "with Image.new(" in inspect.getsource(mod), f"Missing Image.new context manager in {mod.__name__}"

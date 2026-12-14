@@ -522,58 +522,143 @@ class TasksCog(commands.Cog, name="Tasks"):
         default_dl = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         created_lines: list[str] = []
 
+        validated_items = []
         for item in parsed_items:
             ok, clean_name = validator.validate_task_name(item.title)
-            if not ok:
-                continue
+            if ok:
+                validated_items.append((item, clean_name))
+
+        # Pre-fetch referenced sprints and epics in at most 2 queries when project_id is set
+        sprint_map: dict[str, int] = {}
+        epic_map: dict[str, int] = {}
+        if resolved_pid is not None and validated_items:
+            sprint_refs = list({str(item.sprint_ref) for item, _ in validated_items if item.sprint_ref})
+            if sprint_refs:
+                sprint_refs_lower = [r.lower() for r in sprint_refs]
+                s_rows = await db.afetchall(
+                    """SELECT sprint_id, name FROM sprints
+                       WHERE project_id=$1
+                         AND (CAST(sprint_id AS TEXT) = ANY($2::text[]) OR LOWER(name) = ANY($3::text[]))""",
+                    (resolved_pid, sprint_refs, sprint_refs_lower),
+                )
+                for sr in (s_rows or []):
+                    sid = int(sr["sprint_id"])
+                    sprint_map[str(sid)] = sid
+                    if sr["name"]:
+                        sprint_map[str(sr["name"]).lower()] = sid
+
+            epic_refs = list({str(item.epic_ref) for item, _ in validated_items if item.epic_ref})
+            if epic_refs:
+                epic_refs_lower = [r.lower() for r in epic_refs]
+                e_rows = await db.afetchall(
+                    """SELECT epic_id, name FROM epics
+                       WHERE project_id=$1
+                         AND (CAST(epic_id AS TEXT) = ANY($2::text[]) OR LOWER(name) = ANY($3::text[]))""",
+                    (resolved_pid, epic_refs, epic_refs_lower),
+                )
+                for er in (e_rows or []):
+                    eid = int(er["epic_id"])
+                    epic_map[str(eid)] = eid
+                    if er["name"]:
+                        epic_map[str(er["name"]).lower()] = eid
+
+        prepared = []
+        for item, clean_name in validated_items:
             dl_iso = item.deadline.isoformat() if item.deadline else default_dl
             tags_str = ", ".join(item.tags) if item.tags else None
+            sprint_id_val: Optional[int] = (
+                sprint_map.get(str(item.sprint_ref)) or sprint_map.get(str(item.sprint_ref).lower())
+                if (resolved_pid is not None and item.sprint_ref)
+                else None
+            )
+            epic_id_val: Optional[int] = (
+                epic_map.get(str(item.epic_ref)) or epic_map.get(str(item.epic_ref).lower())
+                if (resolved_pid is not None and item.epic_ref)
+                else None
+            )
+            prepared.append((item, clean_name, dl_iso, tags_str, sprint_id_val, epic_id_val))
 
-            # Optional +sprint / +epic lookup when project_id is set
-            sprint_id_val: Optional[int] = None
-            epic_id_val: Optional[int] = None
-            if resolved_pid is not None and item.sprint_ref:
-                s_row = await db.afetchone(
-                    """SELECT sprint_id FROM sprints
-                       WHERE project_id=$1 AND (CAST(sprint_id AS TEXT)=$2 OR LOWER(name)=LOWER($2))
-                       LIMIT 1""",
-                    (resolved_pid, item.sprint_ref),
-                )
-                if s_row:
-                    sprint_id_val = int(s_row["sprint_id"])
-            if resolved_pid is not None and item.epic_ref:
-                e_row = await db.afetchone(
-                    """SELECT epic_id FROM epics
-                       WHERE project_id=$1 AND (CAST(epic_id AS TEXT)=$2 OR LOWER(name)=LOWER($2))
-                       LIMIT 1""",
-                    (resolved_pid, item.epic_ref),
-                )
-                if e_row:
-                    epic_id_val = int(e_row["epic_id"])
-
-            row = await db.afetchone(
-                """INSERT INTO tasks
+        created_pairs = []
+        eff_task_guild = guild_id if resolved_pid is not None else None
+        if getattr(db, "_pool", None) is not None and len(prepared) > 1:
+            ins_rows = await db.afetchall(
+                """WITH inp AS (
+                       SELECT *
+                       FROM UNNEST(
+                           $1::text[], $2::text[], $3::int[], $4::text[],
+                           $5::double precision[], $6::int[], $7::int[]
+                       ) WITH ORDINALITY AS t(
+                           task, deadline, priority, tags, estimated_hours, sprint_id, epic_id, ord
+                       )
+                   )
+                   INSERT INTO tasks
                        (task, deadline, priority, tags, estimated_hours, owner_id,
                         project_id, guild_id, sprint_id, epic_id)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                   SELECT
+                       inp.task, inp.deadline, inp.priority, inp.tags, inp.estimated_hours,
+                       $8, $9, $10, inp.sprint_id, inp.epic_id
+                   FROM inp
+                   ORDER BY inp.ord
                    RETURNING task_id""",
                 (
-                    clean_name, dl_iso, item.priority, tags_str, item.estimated_hours,
-                    uid, resolved_pid, guild_id if resolved_pid is not None else None,
-                    sprint_id_val, epic_id_val,
+                    [p[1] for p in prepared],
+                    [p[2] for p in prepared],
+                    [p[0].priority for p in prepared],
+                    [p[3] for p in prepared],
+                    [p[0].estimated_hours for p in prepared],
+                    [p[4] for p in prepared],
+                    [p[5] for p in prepared],
+                    uid,
+                    resolved_pid,
+                    eff_task_guild,
                 ),
             )
-            if row:
-                tid = int(row["task_id"])
-                await db.alog_action(uid, "task_created", str(tid), clean_name)
+            for row, p in zip(ins_rows or [], prepared):
+                if row:
+                    created_pairs.append((int(row["task_id"]), p))
+        else:
+            for p in prepared:
+                item, clean_name, dl_iso, tags_str, sprint_id_val, epic_id_val = p
+                row = await db.afetchone(
+                    """INSERT INTO tasks
+                           (task, deadline, priority, tags, estimated_hours, owner_id,
+                            project_id, guild_id, sprint_id, epic_id)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                       RETURNING task_id""",
+                    (
+                        clean_name, dl_iso, item.priority, tags_str, item.estimated_hours,
+                        uid, resolved_pid, eff_task_guild,
+                        sprint_id_val, epic_id_val,
+                    ),
+                )
+                if row:
+                    created_pairs.append((int(row["task_id"]), p))
+
+        if created_pairs:
+            created_ids = [tid for tid, _ in created_pairs]
+            await db.alog_action(uid, "task_created_batch", str(created_ids[0]), f"count={len(created_ids)}")
+
+            async def _index_quick_tasks(entries: list[tuple[int, str, Optional[str]]]) -> None:
                 try:
                     from heuristics.tag_suggester import record_task_taxonomy
                     from search_recommendation.local_nlp import upsert_task_tfidf_index
-                    if tags_str:
-                        await record_task_taxonomy(uid, clean_name, tags=tags_str, guild_id=guild_id)
-                    await upsert_task_tfidf_index(tid, uid, f"{clean_name} {tags_str or ''}", guild_id=guild_id if resolved_pid else None)
+                    for _tid, _name, _tags in entries:
+                        if _tags:
+                            await record_task_taxonomy(uid, _name, tags=_tags, guild_id=guild_id)
+                        await upsert_task_tfidf_index(
+                            _tid, uid, f"{_name} {_tags or ''}",
+                            guild_id=eff_task_guild,
+                        )
                 except Exception:
                     pass
+
+            _spawn_bg_task(
+                _index_quick_tasks([(tid, p[1], p[3]) for tid, p in created_pairs]),
+                name=f"quick_index_{uid}",
+            )
+
+            for tid, p in created_pairs:
+                item, clean_name = p[0], p[1]
                 meta_parts = [f"`P{item.priority}`"]
                 if item.deadline_raw:
                     meta_parts.append(f"📅 `{item.deadline_raw}`")
