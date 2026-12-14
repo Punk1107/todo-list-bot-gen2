@@ -9,10 +9,12 @@ DM once Quiet Hours end.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 import re
+import time
 from typing import Optional
 
 import discord
@@ -24,6 +26,8 @@ from locales.i18n import t
 log = logging.getLogger(__name__)
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_LAST_DND_PRUNE_MONO: float = 0.0
+_DND_PRUNE_INTERVAL_SEC: float = 86400.0
 
 
 @dataclass(frozen=True)
@@ -305,6 +309,25 @@ def build_quiet_summary_embed(
     return embed
 
 
+async def _maybe_prune_old_delivered_dnd() -> None:
+    """Daily 30-day retention prune for delivered dnd_notification_queue rows."""
+    if getattr(db, "_pool", None) is None:
+        return
+    global _LAST_DND_PRUNE_MONO
+    now_mono = time.monotonic()
+    if _LAST_DND_PRUNE_MONO == 0.0 or (now_mono - _LAST_DND_PRUNE_MONO) >= _DND_PRUNE_INTERVAL_SEC:
+        _LAST_DND_PRUNE_MONO = now_mono
+        try:
+            await db.aexecute(
+                """DELETE FROM dnd_notification_queue
+                   WHERE delivered_at IS NOT NULL
+                     AND delivered_at < NOW() - INTERVAL '30 days'""",
+                (),
+            )
+        except Exception as exc:
+            log.debug("dnd_notification_queue daily prune skipped: %s", exc)
+
+
 async def flush_due_dnd_summaries(
     bot: discord.Client,
     *,
@@ -330,11 +353,11 @@ async def flush_due_dnd_summaries(
         (int(limit_users),),
     )
     if not user_rows:
+        await _maybe_prune_old_delivered_dnd()
         return 0
 
-    delivered_users = 0
+    ready_users: list[dict] = []
     for urow in user_rows:
-        uid = str(urow["user_id"])
         tz_name = str(urow.get("timezone") or "Asia/Bangkok")
         start_s = str(urow.get("dnd_start") or "22:00")
         end_s = str(urow.get("dnd_end") or "07:30")
@@ -349,22 +372,46 @@ async def flush_due_dnd_summaries(
             now_utc=now,
         ):
             continue
+        ready_users.append(dict(urow))
 
-        items = await db.afetchall(
-            """SELECT queue_id, category, title, body, task_id, created_at
-               FROM dnd_notification_queue
-               WHERE user_id=$1 AND delivered_at IS NULL
-               ORDER BY created_at ASC
-               LIMIT 50""",
-            (uid,),
-        )
-        if not items:
+    if not ready_users:
+        await _maybe_prune_old_delivered_dnd()
+        return 0
+
+    ready_ids = [str(u["user_id"]) for u in ready_users]
+    all_items = await db.afetchall(
+        """SELECT queue_id, user_id, category, title, body, task_id, created_at
+           FROM dnd_notification_queue
+           WHERE user_id = ANY($1::text[]) AND delivered_at IS NULL
+           ORDER BY user_id ASC, created_at ASC""",
+        (ready_ids,),
+    )
+
+    items_by_user: dict[str, list[dict]] = {}
+    fallback_uid = ready_ids[0] if len(ready_ids) == 1 else None
+    for raw_it in all_items or []:
+        it = dict(raw_it)
+        it_uid = str(it["user_id"]) if it.get("user_id") is not None else fallback_uid
+        if it_uid is None:
             continue
+        bucket = items_by_user.setdefault(it_uid, [])
+        if len(bucket) < 50:
+            bucket.append(it)
 
+    sem = asyncio.Semaphore(5)
+
+    async def _deliver_one(urow: dict) -> tuple[bool, list[int]]:
+        uid = str(urow["user_id"])
+        items = items_by_user.get(uid)
+        if not items:
+            return False, []
         queue_ids = [int(it["queue_id"]) for it in items]
+        tz_name = str(urow.get("timezone") or "Asia/Bangkok")
+        start_s = str(urow.get("dnd_start") or "22:00")
+        end_s = str(urow.get("dnd_end") or "07:30")
         lang = str(urow.get("lang") or "th")
         embed = build_quiet_summary_embed(
-            [dict(it) for it in items],
+            items,
             lang=lang,
             tz_name=tz_name,
             window_label=f"{start_s}–{end_s}",
@@ -372,37 +419,53 @@ async def flush_due_dnd_summaries(
 
         sent_ok = False
         mark_done = False
-        if uid.isdigit():
-            uid_int = int(uid)
-            user_obj = bot.get_user(uid_int)
-            if user_obj is None:
-                try:
-                    user_obj = await bot.fetch_user(uid_int)
-                except (discord.NotFound, discord.Forbidden):
-                    mark_done = True
-                except Exception as exc:
-                    log.debug("dnd_flush fetch_user failed uid=%s: %s", uid, exc)
-            if user_obj is not None:
-                try:
-                    await user_obj.send(embed=embed)
-                    sent_ok = True
-                    mark_done = True
-                except (discord.Forbidden, discord.NotFound):
-                    mark_done = True
-                except Exception as exc:
-                    log.warning("dnd_flush DM failed uid=%s: %s", uid, exc)
-        else:
-            mark_done = True
+        async with sem:
+            if uid.isdigit():
+                uid_int = int(uid)
+                user_obj = bot.get_user(uid_int)
+                if user_obj is None:
+                    try:
+                        user_obj = await bot.fetch_user(uid_int)
+                    except (discord.NotFound, discord.Forbidden):
+                        mark_done = True
+                    except Exception as exc:
+                        log.debug("dnd_flush fetch_user failed uid=%s: %s", uid, exc)
+                if user_obj is not None:
+                    try:
+                        await user_obj.send(embed=embed)
+                        sent_ok = True
+                        mark_done = True
+                    except (discord.Forbidden, discord.NotFound):
+                        mark_done = True
+                    except Exception as exc:
+                        log.warning("dnd_flush DM failed uid=%s: %s", uid, exc)
+            else:
+                mark_done = True
 
-        if mark_done:
-            await db.aexecute(
-                """UPDATE dnd_notification_queue
-                   SET delivered_at = NOW()
-                   WHERE queue_id = ANY($1::int[])""",
-                (queue_ids,),
-            )
-            db.query_cache.invalidate_table("dnd_notification_queue")
+        return sent_ok, (queue_ids if mark_done else [])
+
+    results = await asyncio.gather(*(_deliver_one(u) for u in ready_users), return_exceptions=True)
+
+    delivered_users = 0
+    all_done_ids: list[int] = []
+    for res in results:
+        if isinstance(res, Exception):
+            log.warning("dnd_flush user delivery error: %s", res)
+            continue
+        sent_ok, done_ids = res
         if sent_ok:
             delivered_users += 1
+        if done_ids:
+            all_done_ids.extend(done_ids)
 
+    if all_done_ids:
+        await db.aexecute(
+            """UPDATE dnd_notification_queue
+               SET delivered_at = NOW()
+               WHERE queue_id = ANY($1::int[])""",
+            (all_done_ids,),
+        )
+        db.query_cache.invalidate_table("dnd_notification_queue")
+
+    await _maybe_prune_old_delivered_dnd()
     return delivered_users

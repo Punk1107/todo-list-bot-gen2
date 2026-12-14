@@ -11,6 +11,7 @@ and payload integrity (recomputed `SHA256` == stored `entry_hash`, catching row 
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -160,4 +161,4 @@ async def verify_audit_ledger_db(*, limit: int = 5000) -> AuditChainReport:
            ORDER BY log_id ASC""",
         (safe_lim,),
     )
-    return verify_hash_chain(rows or [])
+    return await asyncio.to_thread(verify_hash_chain, [dict(r) for r in (rows or [])])

@@ -372,7 +372,9 @@ class RemindersCog(commands.Cog, name="Reminders"):
                 except Exception as exc:
                     log.error("Batch reminder update failed: %s", exc)
 
-            for row in rows:
+            sem = asyncio.Semaphore(5)
+
+            async def _send_one_reminder(row) -> None:
                 tid     = row["task_id"]
                 channel = self.bot.get_channel(row["channel_id"])
                 if not channel:
@@ -385,132 +387,134 @@ class RemindersCog(commands.Cog, name="Reminders"):
                     ))
                     log.debug("Reminder channel missing (cid=%s) for task_id=%d; advancing last_reminder",
                               row["channel_id"], tid)
-                    continue
+                    return
 
                 lang    = row["lang"] or config.bot.default_lang
                 tz_name = row["timezone"] or config.bot.default_timezone
 
-                try:
-                    dt = datetime.fromisoformat(row["deadline"])
-                    if dt.tzinfo is None:
-                        dt = UTC.localize(dt)
-                    is_overdue = dt < now
+                async with sem:
+                    try:
+                        dt = datetime.fromisoformat(row["deadline"])
+                        if dt.tzinfo is None:
+                            dt = UTC.localize(dt)
+                        is_overdue = dt < now
 
-                    if is_overdue:
-                        msg   = t("reminder_overdue", lang,
-                                  task=row["task"], deadline=format_deadline(row["deadline"], tz_name))
-                        icon  = "🚨"
-                    else:
-                        msg   = t("reminder_due_soon", lang,
-                                  task=row["task"], time_left=time_left_str(row["deadline"]))
-                        icon  = "⏰"
+                        if is_overdue:
+                            msg   = t("reminder_overdue", lang,
+                                      task=row["task"], deadline=format_deadline(row["deadline"], tz_name))
+                            icon  = "🚨"
+                        else:
+                            msg   = t("reminder_due_soon", lang,
+                                      task=row["task"], time_left=time_left_str(row["deadline"]))
+                            icon  = "⏰"
 
-                    color = urgency_color(row["deadline"], "Overdue" if is_overdue else "Pending")
-                    pin_note  = " 📌" if row["is_pinned"] else ""
-                    prio_icon = _PRIO_ICONS[min(row["priority"], 7)]
+                        color = urgency_color(row["deadline"], "Overdue" if is_overdue else "Pending")
+                        pin_note  = " 📌" if row["is_pinned"] else ""
+                        prio_icon = _PRIO_ICONS[min(row["priority"], 7)]
 
-                    embed = discord.Embed(
-                        title=f"{icon} {t('reminder_title', lang)}{pin_note}",
-                        description=msg,
-                        color=color,
-                    )
-                    embed.add_field(
-                        name=t("reminder_field_deadline", lang),
-                        value=f"`{format_deadline(row['deadline'], tz_name)}`  ({time_left_str(row['deadline'])})",
-                        inline=True,
-                    )
-                    embed.add_field(
-                        name=t("reminder_field_priority", lang),
-                        value=prio_icon,
-                        inline=True,
-                    )
-                    embed.add_field(
-                        name=t("reminder_field_task_id", lang),
-                        value=f"`#{tid}` — `/task {tid}`",
-                        inline=True,
-                    )
-                    # Action hint — tell user how to stop reminders
-                    hint = t("reminder_action_hint", lang, task_id=tid)
-                    embed.add_field(name="\u200B", value=f"> 💡 {hint}", inline=False)
-                    embed.set_footer(text=t("footer_text", lang))
-
-                    channel_guild = getattr(channel, "guild", None)
-                    is_private_task = bool(row.get("is_private")) if hasattr(row, "get") else False
-                    task_gid = row.get("guild_id") if hasattr(row, "get") else None
-                    must_dm_only = (
-                        channel_guild is not None
-                        and (
-                            is_private_task
-                            or not task_gid
-                            or str(task_gid) != str(channel_guild.id)
+                        embed = discord.Embed(
+                            title=f"{icon} {t('reminder_title', lang)}{pin_note}",
+                            description=msg,
+                            color=color,
                         )
-                    )
-                    if must_dm_only:
-                        uid_str = str(row["user_id"] or "").strip()
-                        if not uid_str.isdigit():
-                            reminder_updates.append((
-                                "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
-                                (tid,),
-                            ))
-                            continue
-                        uid_int = int(uid_str)
-                        if uid_int in fetched_users:
-                            dm_user = fetched_users[uid_int]
-                        else:
-                            dm_user = self.bot.get_user(uid_int)
-                            if dm_user is None:
-                                dm_user = await self.bot.fetch_user(uid_int)
-                            fetched_users[uid_int] = dm_user
-                        if dm_user is None:
-                            continue
-                        from discord_native import dnd_service
-                        if dnd_service.is_in_quiet_hours(
-                            enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
-                            start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
-                            end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
-                            tz_name=tz_name,
-                            now_utc=now,
-                        ):
-                            await dnd_service.queue_dnd_notification(
-                                uid_str,
-                                embed.title or "Task Reminder",
-                                msg,
-                                category="reminder",
-                                task_id=tid,
-                            )
-                        else:
-                            await dm_user.send(embed=embed)
-                    else:
-                        await channel.send(f"<@{row['user_id']}>", embed=embed)
+                        embed.add_field(
+                            name=t("reminder_field_deadline", lang),
+                            value=f"`{format_deadline(row['deadline'], tz_name)}`  ({time_left_str(row['deadline'])})",
+                            inline=True,
+                        )
+                        embed.add_field(
+                            name=t("reminder_field_priority", lang),
+                            value=prio_icon,
+                            inline=True,
+                        )
+                        embed.add_field(
+                            name=t("reminder_field_task_id", lang),
+                            value=f"`#{tid}` — `/task {tid}`",
+                            inline=True,
+                        )
+                        # Action hint — tell user how to stop reminders
+                        hint = t("reminder_action_hint", lang, task_id=tid)
+                        embed.add_field(name="\u200B", value=f"> 💡 {hint}", inline=False)
+                        embed.set_footer(text=t("footer_text", lang))
 
-                    # Queue last_reminder update and flush every 15 sends
-                    reminder_updates.append((
-                        "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
-                        (tid,),
-                    ))
-                    if len(reminder_updates) >= 15:
-                        await _flush_reminder_updates()
-                    log.debug("Reminder sent: task_id=%d user=%s", tid, row["user_id"])
-                    # Throttle: avoid Discord rate-limit when many reminders fire at once
-                    await asyncio.sleep(0.3)
-                except (discord.Forbidden, discord.NotFound) as perm_exc:
-                    log.warning("Cannot send reminder in channel %s (task_id=%d): %s",
-                                row["channel_id"], tid, perm_exc)
-                    reminder_updates.append((
-                        "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
-                        (tid,),
-                    ))
-                except discord.HTTPException as http_exc:
-                    if http_exc.status in (429, 500, 502, 503, 504):
-                        log.warning("Transient Discord HTTP %s sending reminder task_id=%d; will retry", http_exc.status, tid)
-                    else:
-                        log.error("Discord HTTP %s reminder error task_id=%d: %s", http_exc.status, tid, http_exc)
+                        channel_guild = getattr(channel, "guild", None)
+                        is_private_task = bool(row.get("is_private")) if hasattr(row, "get") else False
+                        task_gid = row.get("guild_id") if hasattr(row, "get") else None
+                        must_dm_only = (
+                            channel_guild is not None
+                            and (
+                                is_private_task
+                                or not task_gid
+                                or str(task_gid) != str(channel_guild.id)
+                            )
+                        )
+                        if must_dm_only:
+                            uid_str = str(row["user_id"] or "").strip()
+                            if not uid_str.isdigit():
+                                reminder_updates.append((
+                                    "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
+                                    (tid,),
+                                ))
+                                return
+                            uid_int = int(uid_str)
+                            if uid_int in fetched_users:
+                                dm_user = fetched_users[uid_int]
+                            else:
+                                dm_user = self.bot.get_user(uid_int)
+                                if dm_user is None:
+                                    dm_user = await self.bot.fetch_user(uid_int)
+                                fetched_users[uid_int] = dm_user
+                            if dm_user is None:
+                                return
+                            from discord_native import dnd_service
+                            if dnd_service.is_in_quiet_hours(
+                                enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
+                                start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
+                                end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
+                                tz_name=tz_name,
+                                now_utc=now,
+                            ):
+                                await dnd_service.queue_dnd_notification(
+                                    uid_str,
+                                    embed.title or "Task Reminder",
+                                    msg,
+                                    category="reminder",
+                                    task_id=tid,
+                                )
+                            else:
+                                await dm_user.send(embed=embed)
+                        else:
+                            await channel.send(f"<@{row['user_id']}>", embed=embed)
+
+                        # Queue last_reminder update and flush every 15 sends
                         reminder_updates.append((
                             "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
                             (tid,),
                         ))
-                except Exception as exc:
-                    log.error("Reminder error task_id=%d: %s", tid, exc)
+                        if len(reminder_updates) >= 15:
+                            await _flush_reminder_updates()
+                        log.debug("Reminder sent: task_id=%d user=%s", tid, row["user_id"])
+                    except (discord.Forbidden, discord.NotFound) as perm_exc:
+                        log.warning("Cannot send reminder in channel %s (task_id=%d): %s",
+                                    row["channel_id"], tid, perm_exc)
+                        reminder_updates.append((
+                            "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
+                            (tid,),
+                        ))
+                    except discord.HTTPException as http_exc:
+                        if http_exc.status in (429, 500, 502, 503, 504):
+                            log.warning("Transient Discord HTTP %s sending reminder task_id=%d; will retry", http_exc.status, tid)
+                        else:
+                            log.error("Discord HTTP %s reminder error task_id=%d: %s", http_exc.status, tid, http_exc)
+                            reminder_updates.append((
+                                "UPDATE tasks SET last_reminder=NOW() WHERE task_id=$1",
+                                (tid,),
+                            ))
+                    except Exception as exc:
+                        log.error("Reminder error task_id=%d: %s", tid, exc)
+
+            if rows:
+                await asyncio.gather(*(_send_one_reminder(r) for r in rows), return_exceptions=True)
 
             # Flush remaining last_reminder updates as a batch
             await _flush_reminder_updates()
@@ -937,11 +941,13 @@ class RemindersCog(commands.Cog, name="Reminders"):
     async def cleanup_loop(self) -> None:
         try:
             from core.security import rate_limiter
+            from core.feature_flags import purge_expired_flags_cache
             rate_limiter.cleanup()
             counts = db.purge_all_caches()
-            total_removed = sum(counts.values())
+            flags_purged = purge_expired_flags_cache()
+            total_removed = sum(counts.values()) + flags_purged
             if total_removed:
-                log.debug("Cache cleanup: %s", counts)
+                log.debug("Cache cleanup: %s flags_cache=%d", counts, flags_purged)
 
             # Purge expired soft-deleted tasks older than 30 days
             from recovery import service as recovery_service
@@ -1045,7 +1051,9 @@ class RemindersCog(commands.Cog, name="Reminders"):
                         (bit, task_id_val, dl_val),
                     ))
 
-                for row in rows:
+                sem = asyncio.Semaphore(5)
+
+                async def _send_one_dm(row) -> None:
                     uid     = row["user_id"]
                     lang    = row["lang"] or config.bot.default_lang
                     tz_name = row["timezone"] or config.bot.default_timezone
@@ -1059,101 +1067,103 @@ class RemindersCog(commands.Cog, name="Reminders"):
                             uid, tid,
                         )
                         _queue_dm_bit(tid, dl_raw)
-                        continue
+                        return
 
-                    # Fetch the Discord user object — per-run cache, bot cache, then API
-                    uid_int = int(uid_str)
-                    if uid_int in fetched_users:
-                        user = fetched_users[uid_int]
-                        if user is None:
-                            _queue_dm_bit(tid, dl_raw)
-                            continue
-                    else:
-                        user = self.bot.get_user(uid_int)
-                        if user is None:
-                            try:
-                                user = await self.bot.fetch_user(uid_int)
-                            except (discord.NotFound, discord.HTTPException) as user_exc:
-                                log.debug("deadline_dm_loop: could not fetch user %s: %s; setting bitmask to prevent retry hammer", uid, user_exc)
-                                fetched_users[uid_int] = None
+                    async with sem:
+                        # Fetch the Discord user object — per-run cache, bot cache, then API
+                        uid_int = int(uid_str)
+                        if uid_int in fetched_users:
+                            user = fetched_users[uid_int]
+                            if user is None:
                                 _queue_dm_bit(tid, dl_raw)
-                                continue
-                            except Exception as exc:
-                                log.debug("deadline_dm_loop: unexpected error fetching user %s: %s", uid, exc)
-                                fetched_users[uid_int] = None
-                                _queue_dm_bit(tid, dl_raw)
-                                continue
-                        fetched_users[uid_int] = user
-
-                    try:
-                        tl = time_left_str(dl_raw)
-                        dl_fmt = format_deadline(dl_raw, tz_name)
-
-                        body = t(label_key, lang, task=row["task"][:80], time_left=tl)
-                        footer = t("dm_reminder_footer", lang, task_id=tid)
-
-                        embed = discord.Embed(
-                            title=t("dm_reminder_title", lang),
-                            description=body,
-                            color=color,
-                        )
-                        embed.add_field(
-                            name=t("reminder_field_deadline", lang),
-                            value=f"`{dl_fmt}`",
-                            inline=True,
-                        )
-                        embed.add_field(
-                            name=t("dm_reminder_field_time_left", lang),
-                            value=f"`{tl}`",
-                            inline=True,
-                        )
-                        embed.add_field(
-                            name=t("reminder_field_task_id", lang),
-                            value=f"`#{tid}`",
-                            inline=True,
-                        )
-                        embed.set_footer(text=footer)
-
-                        from discord_native import dnd_service
-                        if dnd_service.is_in_quiet_hours(
-                            enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
-                            start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
-                            end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
-                            tz_name=tz_name,
-                            now_utc=now,
-                        ):
-                            await dnd_service.queue_dnd_notification(
-                                uid_str,
-                                embed.title or "Deadline Reminder",
-                                body,
-                                category="deadline_dm",
-                                task_id=tid,
-                            )
+                                return
                         else:
-                            await user.send(embed=embed)
-                            log.debug(
-                                "DM reminder (%s) sent: task_id=%d user=%s", label_key, tid, uid
+                            user = self.bot.get_user(uid_int)
+                            if user is None:
+                                try:
+                                    user = await self.bot.fetch_user(uid_int)
+                                except (discord.NotFound, discord.HTTPException) as user_exc:
+                                    log.debug("deadline_dm_loop: could not fetch user %s: %s; setting bitmask to prevent retry hammer", uid, user_exc)
+                                    fetched_users[uid_int] = None
+                                    _queue_dm_bit(tid, dl_raw)
+                                    return
+                                except Exception as exc:
+                                    log.debug("deadline_dm_loop: unexpected error fetching user %s: %s", uid, exc)
+                                    fetched_users[uid_int] = None
+                                    _queue_dm_bit(tid, dl_raw)
+                                    return
+                            fetched_users[uid_int] = user
+
+                        try:
+                            tl = time_left_str(dl_raw)
+                            dl_fmt = format_deadline(dl_raw, tz_name)
+
+                            body = t(label_key, lang, task=row["task"][:80], time_left=tl)
+                            footer = t("dm_reminder_footer", lang, task_id=tid)
+
+                            embed = discord.Embed(
+                                title=t("dm_reminder_title", lang),
+                                description=body,
+                                color=color,
                             )
-                            # Rate-limit pacing: avoid hitting Discord HTTP 429 when many DMs fire
-                            await asyncio.sleep(0.2)
+                            embed.add_field(
+                                name=t("reminder_field_deadline", lang),
+                                value=f"`{dl_fmt}`",
+                                inline=True,
+                            )
+                            embed.add_field(
+                                name=t("dm_reminder_field_time_left", lang),
+                                value=f"`{tl}`",
+                                inline=True,
+                            )
+                            embed.add_field(
+                                name=t("reminder_field_task_id", lang),
+                                value=f"`#{tid}`",
+                                inline=True,
+                            )
+                            embed.set_footer(text=footer)
 
-                        # Mark this bit as sent and flush every 15 sends
-                        _queue_dm_bit(tid, dl_raw)
-                        if len(dm_updates) >= 15:
-                            await _flush_dm_updates()
+                            from discord_native import dnd_service
+                            if dnd_service.is_in_quiet_hours(
+                                enabled=bool(row.get("dnd_enabled")) if hasattr(row, "get") else False,
+                                start_hhmm=str(row.get("dnd_start") or "22:00") if hasattr(row, "get") else "22:00",
+                                end_hhmm=str(row.get("dnd_end") or "07:30") if hasattr(row, "get") else "07:30",
+                                tz_name=tz_name,
+                                now_utc=now,
+                            ):
+                                await dnd_service.queue_dnd_notification(
+                                    uid_str,
+                                    embed.title or "Deadline Reminder",
+                                    body,
+                                    category="deadline_dm",
+                                    task_id=tid,
+                                )
+                            else:
+                                await user.send(embed=embed)
+                                log.debug(
+                                    "DM reminder (%s) sent: task_id=%d user=%s", label_key, tid, uid
+                                )
 
-                    except (discord.Forbidden, discord.NotFound):
-                        log.debug("DM blocked/not found for user %s", uid)
-                        # Permanent failure: mark as sent so we don't keep retrying closed DMs
-                        _queue_dm_bit(tid, dl_raw)
-                    except discord.HTTPException as http_exc:
-                        if http_exc.status in (429, 500, 502, 503, 504):
-                            log.warning("Transient Discord HTTP %s in deadline_dm_loop task_id=%d; will retry", http_exc.status, tid)
-                        else:
-                            log.error("deadline_dm_loop HTTP %s task_id=%d: %s", http_exc.status, tid, http_exc)
+                            # Mark this bit as sent and flush every 15 sends
                             _queue_dm_bit(tid, dl_raw)
-                    except Exception as exc:
-                        log.error("deadline_dm_loop error task_id=%d: %s", tid, exc)
+                            if len(dm_updates) >= 15:
+                                await _flush_dm_updates()
+
+                        except (discord.Forbidden, discord.NotFound):
+                            log.debug("DM blocked/not found for user %s", uid)
+                            # Permanent failure: mark as sent so we don't keep retrying closed DMs
+                            _queue_dm_bit(tid, dl_raw)
+                        except discord.HTTPException as http_exc:
+                            if http_exc.status in (429, 500, 502, 503, 504):
+                                log.warning("Transient Discord HTTP %s in deadline_dm_loop task_id=%d; will retry", http_exc.status, tid)
+                            else:
+                                log.error("deadline_dm_loop HTTP %s task_id=%d: %s", http_exc.status, tid, http_exc)
+                                _queue_dm_bit(tid, dl_raw)
+                        except Exception as exc:
+                            log.error("deadline_dm_loop error task_id=%d: %s", tid, exc)
+
+                if rows:
+                    await asyncio.gather(*(_send_one_dm(r) for r in rows), return_exceptions=True)
 
                 await _flush_dm_updates()
 

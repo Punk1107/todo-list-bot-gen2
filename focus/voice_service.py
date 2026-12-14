@@ -325,6 +325,23 @@ def adjust_ambient_volume(guild_id: int, delta: float) -> Optional[float]:
     return state.source.set_volume(state.source.volume + delta)
 
 
+def sweep_orphaned_ambient_streams(bot: Any) -> int:
+    """Evict and cleanup any ambient stream whose guild voice_client is disconnected or gone."""
+    swept = 0
+    for guild_id, state in list(_ACTIVE_AMBIENT_STREAMS.items()):
+        guild = bot.get_guild(guild_id) if bot is not None and hasattr(bot, "get_guild") else None
+        vc = getattr(guild, "voice_client", None) if guild is not None else None
+        if vc is None or not vc.is_connected():
+            if _ACTIVE_AMBIENT_STREAMS.get(guild_id) is state:
+                _ACTIVE_AMBIENT_STREAMS.pop(guild_id, None)
+            try:
+                state.source.cleanup()
+            except Exception:
+                pass
+            swept += 1
+    return swept
+
+
 async def stop_ambient_stream(guild: discord.Guild, *, disconnect: bool = True) -> bool:
     """Stop continuous ambient soundscape and optionally disconnect VoiceClient."""
     lock = _get_guild_voice_lock(guild.id)

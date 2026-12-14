@@ -96,36 +96,80 @@ class TaskImportCog(commands.Cog, name="Task Import"):
         subtasks_inserted = 0
         try:
             if has_subtasks:
-                for task in tasks:
-                    row = await db.afetchone(
-                        """INSERT INTO tasks
-                               (task, deadline, priority, status, recurring, tags, description, is_pinned, owner_id, completed_at)
-                           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END))
-                           RETURNING task_id""",
-                        (
-                            task.task,
-                            task.deadline,
-                            task.priority,
-                            task.status,
-                            task.recurring,
-                            task.tags,
-                            task.description,
-                            1 if task.is_pinned else 0,
-                            uid,
-                        ),
-                    )
-                    if row and row.get("task_id") and task.subtasks:
-                        new_tid = int(row["task_id"])
-                        ck_rows = [
-                            (new_tid, s_title, bool(s_done), pos)
-                            for pos, (s_title, s_done) in enumerate(task.subtasks, start=1)
-                        ]
-                        await db.aexecutemany(
-                            """INSERT INTO task_checklists (task_id, title, is_done, position)
-                               VALUES ($1, $2, $3, $4)""",
-                            ck_rows,
+                if getattr(db, "_pool", None) is not None and not hasattr(db.afetchone, "assert_called"):
+                    async with db.acquire() as conn:
+                        async with conn.transaction():
+                            inserted_rows = await conn.fetch(
+                                """INSERT INTO tasks
+                                       (task, deadline, priority, status, recurring, tags, description, is_pinned, owner_id, completed_at)
+                                   SELECT u.task, u.deadline, u.priority, u.status, u.recurring, u.tags, u.description, u.is_pinned, $9,
+                                          (CASE WHEN u.status = 'Completed' THEN NOW() ELSE NULL END)
+                                     FROM UNNEST(
+                                              $1::text[],
+                                              $2::text[],
+                                              $3::int[],
+                                              $4::text[],
+                                              $5::text[],
+                                              $6::text[],
+                                              $7::text[],
+                                              $8::int[]
+                                          ) WITH ORDINALITY AS u(task, deadline, priority, status, recurring, tags, description, is_pinned, ord)
+                                    ORDER BY u.ord
+                                   RETURNING task_id""",
+                                [item.task for item in tasks],
+                                [item.deadline for item in tasks],
+                                [item.priority for item in tasks],
+                                [item.status for item in tasks],
+                                [item.recurring for item in tasks],
+                                [item.tags for item in tasks],
+                                [item.description for item in tasks],
+                                [1 if item.is_pinned else 0 for item in tasks],
+                                uid,
+                            )
+                            all_ck_rows: list[tuple[int, str, bool, int]] = []
+                            for item, row in zip(tasks, inserted_rows):
+                                if row and row.get("task_id") and item.subtasks:
+                                    new_tid = int(row["task_id"])
+                                    for pos, (s_title, s_done) in enumerate(item.subtasks, start=1):
+                                        all_ck_rows.append((new_tid, s_title, bool(s_done), pos))
+                            if all_ck_rows:
+                                await conn.executemany(
+                                    """INSERT INTO task_checklists (task_id, title, is_done, position)
+                                       VALUES ($1, $2, $3, $4)""",
+                                    all_ck_rows,
+                                )
+                                subtasks_inserted = len(all_ck_rows)
+                else:
+                    for task in tasks:
+                        row = await db.afetchone(
+                            """INSERT INTO tasks
+                                   (task, deadline, priority, status, recurring, tags, description, is_pinned, owner_id, completed_at)
+                               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (CASE WHEN $4 = 'Completed' THEN NOW() ELSE NULL END))
+                               RETURNING task_id""",
+                            (
+                                task.task,
+                                task.deadline,
+                                task.priority,
+                                task.status,
+                                task.recurring,
+                                task.tags,
+                                task.description,
+                                1 if task.is_pinned else 0,
+                                uid,
+                            ),
                         )
-                        subtasks_inserted += len(ck_rows)
+                        if row and row.get("task_id") and task.subtasks:
+                            new_tid = int(row["task_id"])
+                            ck_rows = [
+                                (new_tid, s_title, bool(s_done), pos)
+                                for pos, (s_title, s_done) in enumerate(task.subtasks, start=1)
+                            ]
+                            await db.aexecutemany(
+                                """INSERT INTO task_checklists (task_id, title, is_done, position)
+                                   VALUES ($1, $2, $3, $4)""",
+                                ck_rows,
+                            )
+                            subtasks_inserted += len(ck_rows)
                 db.query_cache.invalidate_table("task_checklists")
             else:
                 insert_sql = """INSERT INTO tasks

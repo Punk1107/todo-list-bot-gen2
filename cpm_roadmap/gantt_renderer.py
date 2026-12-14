@@ -8,6 +8,7 @@ Provides 2 rendering modes:
 """
 from __future__ import annotations
 
+import functools
 import io
 import logging
 from typing import List
@@ -81,6 +82,11 @@ def render_ascii_gantt(cpm_result: CPMGraphResult, max_days: int = 24) -> str:
 _MAX_GANTT_PNG_ROWS = 60
 
 
+@functools.lru_cache(maxsize=16)
+def _load_font():
+    return ImageFont.load_default()
+
+
 def render_png_gantt(
     cpm_result: CPMGraphResult,
     project_name: str = "Project Gantt Chart",
@@ -126,8 +132,8 @@ def render_png_gantt(
     img = Image.new("RGBA", (width, height), bg_color)
     draw = ImageDraw.Draw(img)
 
-    # Load default bitmap font
-    font = ImageFont.load_default()
+    # Load cached default bitmap font
+    font = _load_font()
 
     # Draw Header Card
     draw.rectangle([(20, 20), (width - 20, 90)], fill=card_bg)

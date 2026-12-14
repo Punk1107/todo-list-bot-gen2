@@ -187,7 +187,8 @@ async def _portal_board(request: web.Request) -> web.Response:
             status=500,
         )
 
-    return _html_response(render_board_html(data), status=200)
+    html_body = await asyncio.to_thread(render_board_html, data)
+    return _html_response(html_body, status=200)
 
 
 async def _portal_status(request: web.Request) -> web.Response:
@@ -212,7 +213,8 @@ async def _portal_status(request: web.Request) -> web.Response:
             status=500,
         )
 
-    return _html_response(render_status_html(data), status=200)
+    html_body = await asyncio.to_thread(render_status_html, data)
+    return _html_response(html_body, status=200)
 
 
 async def _portal_graph(request: web.Request) -> web.Response:
@@ -252,7 +254,8 @@ async def _portal_graph(request: web.Request) -> web.Response:
             status=500,
         )
 
-    return _html_response(render_graph_html(data), status=200)
+    html_body = await asyncio.to_thread(render_graph_html, data)
+    return _html_response(html_body, status=200)
 
 
 async def _portal_rss(request: web.Request) -> web.Response:
@@ -335,7 +338,8 @@ async def _portal_invoice(request: web.Request) -> web.Response:
             status=500,
         )
 
-    return _html_response(render_invoice_html(data), status=200)
+    html_body = await asyncio.to_thread(render_invoice_html, data)
+    return _html_response(html_body, status=200)
 
 
 async def _portal_badge(request: web.Request) -> web.Response:
@@ -407,7 +411,9 @@ async def _portal_flow(request: web.Request) -> web.Response:
             runs = await nf_store.list_recent_runs(wf.workflow_id, limit=1)
             latest = runs[0] if runs else None
             tel = math_nodes.flow_telemetry.snapshot(wf.workflow_id)
-            html_body = nf_renderer.render_portal_flow_html(wf, latest_run=latest, telemetry=tel)
+            html_body = await asyncio.to_thread(
+                nf_renderer.render_portal_flow_html, wf, latest_run=latest, telemetry=tel
+            )
     except Exception:
         log.exception("Portal flow canvas render failed")
         return _html_response(render_error_html("Render Error", "Could not render workflow canvas.", 500), status=500)

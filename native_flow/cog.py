@@ -164,7 +164,7 @@ class NativeFlowCog(commands.Cog, name="NativeFlow"):
                 "user_id": str(message.author.id),
                 "content": message.content or "",
             },
-            dedup_key=f"msg:{message.id}",
+            dedup_key=None,
         )
 
     @commands.Cog.listener()

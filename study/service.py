@@ -331,9 +331,24 @@ async def get_study_stats(owner_id: str, deck_id: Optional[int] = None) -> dict[
     """Compute overall or per-deck SM-2+ memory statistics (due cards, avg EF, stability, retention)."""
     if deck_id is not None:
         await get_owned_deck(deck_id, owner_id)
-        card_rows = await db.afetchall(
-            """SELECT card_id, deck_id, front, back, repetitions, interval_days,
-                      ease_factor, stability, lapses, last_reviewed_at, next_review_at
+        card_agg = await db.afetchone(
+            """SELECT COUNT(*) AS total_cards,
+                      COUNT(*) FILTER (WHERE next_review_at <= NOW()) AS due_cards,
+                      COUNT(*) FILTER (WHERE COALESCE(interval_days, 0.0) >= 21.0) AS mastered_cards,
+                      COALESCE(AVG(COALESCE(ease_factor, 2.5)), 2.5) AS avg_ef,
+                      COALESCE(AVG(COALESCE(stability, 1.0)), 0.0) AS avg_stab,
+                      COALESCE(
+                          AVG(
+                              CASE
+                                  WHEN last_reviewed_at IS NULL THEN 1.0
+                                  ELSE EXP(
+                                      -GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - last_reviewed_at)) / 86400.0)
+                                      / GREATEST(0.25, COALESCE(stability, 1.0))
+                                  )
+                              END
+                          ),
+                          1.0
+                      ) AS avg_ret
                FROM study_cards
                WHERE deck_id = $1""",
             (int(deck_id),),
@@ -347,9 +362,24 @@ async def get_study_stats(owner_id: str, deck_id: Optional[int] = None) -> dict[
             (str(owner_id), int(deck_id)),
         )
     else:
-        card_rows = await db.afetchall(
-            """SELECT c.card_id, c.deck_id, c.front, c.back, c.repetitions, c.interval_days,
-                      c.ease_factor, c.stability, c.lapses, c.last_reviewed_at, c.next_review_at
+        card_agg = await db.afetchone(
+            """SELECT COUNT(*) AS total_cards,
+                      COUNT(*) FILTER (WHERE c.next_review_at <= NOW()) AS due_cards,
+                      COUNT(*) FILTER (WHERE COALESCE(c.interval_days, 0.0) >= 21.0) AS mastered_cards,
+                      COALESCE(AVG(COALESCE(c.ease_factor, 2.5)), 2.5) AS avg_ef,
+                      COALESCE(AVG(COALESCE(c.stability, 1.0)), 0.0) AS avg_stab,
+                      COALESCE(
+                          AVG(
+                              CASE
+                                  WHEN c.last_reviewed_at IS NULL THEN 1.0
+                                  ELSE EXP(
+                                      -GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - c.last_reviewed_at)) / 86400.0)
+                                      / GREATEST(0.25, COALESCE(c.stability, 1.0))
+                                  )
+                              END
+                          ),
+                          1.0
+                      ) AS avg_ret
                FROM study_cards c
                JOIN study_decks d ON d.deck_id = c.deck_id
                WHERE d.owner_id = $1""",
@@ -363,14 +393,13 @@ async def get_study_stats(owner_id: str, deck_id: Optional[int] = None) -> dict[
             (str(owner_id),),
         )
 
-    now = datetime.now(timezone.utc)
-    cards = [StudyCard.from_row(r) for r in (card_rows or [])]
-    total_cards = len(cards)
-    due_cards = sum(1 for c in cards if c.next_review_at <= now)
-    mastered = sum(1 for c in cards if c.interval_days >= 21.0)
-    avg_ef = round(sum(c.ease_factor for c in cards) / total_cards, 2) if total_cards else 2.5
-    avg_stab = round(sum(c.stability for c in cards) / total_cards, 1) if total_cards else 0.0
-    avg_ret = round(sum(c.current_retrievability(now) for c in cards) / total_cards * 100.0, 1) if total_cards else 100.0
+    agg = card_agg or {}
+    total_cards = int(agg.get("total_cards") or 0)
+    due_cards = int(agg.get("due_cards") or 0)
+    mastered = int(agg.get("mastered_cards") or 0)
+    avg_ef = round(float(agg.get("avg_ef") or 2.5), 2) if total_cards else 2.5
+    avg_stab = round(float(agg.get("avg_stab") or 0.0), 1) if total_cards else 0.0
+    avg_ret = round(float(agg.get("avg_ret") or 1.0) * 100.0, 1) if total_cards else 100.0
 
     tot_rev = int((log_row or {}).get("total_reviews") or 0)
     pass_rev = int((log_row or {}).get("passed_reviews") or 0)

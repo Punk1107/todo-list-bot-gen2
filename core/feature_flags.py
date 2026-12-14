@@ -9,6 +9,7 @@ Backed by `guild_module_flags` table + 60-second per-guild in-memory TTL cache.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import logging
 import time
@@ -19,6 +20,7 @@ from core.database import db
 log = logging.getLogger(__name__)
 
 _CACHE_TTL_SEC = 60.0
+_FLAGS_CACHE_MAX = 2048
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ CORE_PROTECTED_COMMANDS: frozenset[str] = frozenset(
 )
 
 # guild_id -> (expires_monotonic, {module_key: bool})
-_FLAGS_CACHE: dict[str, tuple[float, dict[str, bool]]] = {}
+_FLAGS_CACHE: OrderedDict[str, tuple[float, dict[str, bool]]] = OrderedDict()
 
 
 def invalidate_guild_flags_cache(guild_id: str) -> None:
@@ -109,6 +111,15 @@ def invalidate_guild_flags_cache(guild_id: str) -> None:
 
 def clear_all_flags_cache() -> None:
     _FLAGS_CACHE.clear()
+
+
+def purge_expired_flags_cache() -> int:
+    """Remove expired entries from `_FLAGS_CACHE` and return how many were purged."""
+    now = time.monotonic()
+    expired = [gid for gid, (exp, _) in list(_FLAGS_CACHE.items()) if now >= exp]
+    for gid in expired:
+        _FLAGS_CACHE.pop(gid, None)
+    return len(expired)
 
 
 def resolve_module_for_command(root_command_name: str) -> Optional[str]:
@@ -124,8 +135,11 @@ async def get_guild_module_flags(guild_id: str) -> dict[str, bool]:
     gid = str(guild_id)
     now = time.monotonic()
     cached = _FLAGS_CACHE.get(gid)
-    if cached is not None and now < cached[0]:
-        return dict(cached[1])
+    if cached is not None:
+        if now < cached[0]:
+            _FLAGS_CACHE.move_to_end(gid)
+            return dict(cached[1])
+        _FLAGS_CACHE.pop(gid, None)
 
     flags = {m.key: True for m in GUILD_MODULES}
     can_query = getattr(db, "_pool", None) is not None or hasattr(db.afetchall, "assert_called")
@@ -142,6 +156,10 @@ async def get_guild_module_flags(guild_id: str) -> dict[str, bool]:
         except Exception as exc:
             log.debug("Failed loading guild_module_flags for %s: %s", gid, exc)
 
+    if gid in _FLAGS_CACHE:
+        _FLAGS_CACHE.move_to_end(gid)
+    elif len(_FLAGS_CACHE) >= _FLAGS_CACHE_MAX:
+        _FLAGS_CACHE.popitem(last=False)
     _FLAGS_CACHE[gid] = (now + _CACHE_TTL_SEC, flags)
     return dict(flags)
 

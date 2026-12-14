@@ -11,9 +11,11 @@ Runs automatically inside the deployed bot process with ZERO command-line intera
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import time
 from typing import Any, Optional
 
 import discord
@@ -23,6 +25,9 @@ from core.database import db
 from native_flow import engine as nf_engine, store as nf_store
 
 log = logging.getLogger(__name__)
+
+_LAST_RETENTION_PRUNE_MONO: float = 0.0
+_RETENTION_PRUNE_INTERVAL_SEC: float = 86400.0
 
 
 def _parse_json_safe(val: Any, default: Any) -> Any:
@@ -53,7 +58,7 @@ async def run_cron_and_interval_tick(
         "SELECT * FROM native_workflows WHERE status='active' LIMIT 200",
         (),
     )
-    fired = 0
+    due_pairs: list[tuple[Any, Any]] = []
     for row in rows or []:
         wf = nf_store.row_to_workflow(row)
         due_node = None
@@ -74,26 +79,40 @@ async def run_cron_and_interval_tick(
                 if total_mins % every_m == 0:
                     due_node = n
                     break
+        if due_node is not None:
+            due_pairs.append((wf, due_node))
 
-        if due_node is None:
-            continue
+    if not due_pairs:
+        return 0
 
-        # Watermark dedup in workflow_static_data so restarts never double-fire the same minute
-        try:
-            sdata = await nf_store.load_all_static_data(wf.workflow_id)
-            if sdata.get("_last_cron_minute") == minute_key:
-                continue
-            await nf_store.set_static_data(wf.workflow_id, "_last_cron_minute", minute_key)
-        except Exception:
-            pass
+    sem = asyncio.Semaphore(5)
 
-        await nf_engine.execute_workflow(
-            wf,
-            items=[{"triggered_at": now.isoformat(), "trigger_node": due_node.id}],
-            bot=bot,
-            trigger_type=due_node.kind,
-        )
-        fired += 1
+    async def _run_one(wf: Any, due_node: Any) -> bool:
+        async with sem:
+            # Watermark dedup in workflow_static_data so restarts never double-fire the same minute
+            try:
+                sdata = await nf_store.load_all_static_data(wf.workflow_id)
+                if sdata.get("_last_cron_minute") == minute_key:
+                    return False
+                await nf_store.set_static_data(wf.workflow_id, "_last_cron_minute", minute_key)
+            except Exception:
+                pass
+
+            await nf_engine.execute_workflow(
+                wf,
+                items=[{"triggered_at": now.isoformat(), "trigger_node": due_node.id}],
+                bot=bot,
+                trigger_type=due_node.kind,
+            )
+            return True
+
+    results = await asyncio.gather(*(_run_one(w, dn) for w, dn in due_pairs), return_exceptions=True)
+    fired = 0
+    for r in results:
+        if isinstance(r, Exception):
+            log.warning("Cron/interval workflow execution error: %s", r)
+        elif r:
+            fired += 1
     return fired
 
 
@@ -107,40 +126,52 @@ async def run_suspended_resume_tick(
         return 0
     now = now_utc or datetime.now(timezone.utc)
     due = await nf_store.list_due_suspended_runs(now_utc=now, limit=50)
+    if not due:
+        return 0
+
+    sem = asyncio.Semaphore(5)
+
+    async def _resume_one(srow: dict[str, Any]) -> bool:
+        async with sem:
+            sid = int(srow["suspend_id"])
+            wf_id = int(srow["workflow_id"])
+            stype = str(srow.get("suspend_type") or "timer")
+            node_id = str(srow["node_id"])
+            ctx_data = _parse_json_safe(srow.get("context_json"), {})
+
+            new_status = "timed_out" if stype in ("approval", "quorum") else "resumed"
+            claimed = await nf_store.mark_suspended_resolved(sid, new_status)
+            if not claimed:
+                return False
+
+            wf = await nf_store.get_workflow(wf_id)
+            if not wf or wf.status != "active":
+                return False
+
+            port = "timeout" if stype in ("approval", "quorum") else "main"
+            items = list(ctx_data.get("items") or [{}])
+            node_outputs = dict(ctx_data.get("node_outputs") or {})
+            await nf_engine.execute_workflow(
+                wf,
+                items=items,
+                bot=bot,
+                trigger_type=f"resume_{port}",
+                correlation_id=str(ctx_data.get("correlation_id") or ""),
+                hop_count=int(ctx_data.get("hop_count") or 0),
+                start_from_node=node_id,
+                resume_port=port,
+                resume_items=items,
+                resume_node_outputs=node_outputs,
+            )
+            return True
+
+    results = await asyncio.gather(*(_resume_one(srow) for srow in due), return_exceptions=True)
     resumed = 0
-
-    for srow in due:
-        sid = int(srow["suspend_id"])
-        wf_id = int(srow["workflow_id"])
-        stype = str(srow.get("suspend_type") or "timer")
-        node_id = str(srow["node_id"])
-        ctx_data = _parse_json_safe(srow.get("context_json"), {})
-
-        new_status = "timed_out" if stype in ("approval", "quorum") else "resumed"
-        claimed = await nf_store.mark_suspended_resolved(sid, new_status)
-        if not claimed:
-            continue
-
-        wf = await nf_store.get_workflow(wf_id)
-        if not wf or wf.status != "active":
-            continue
-
-        port = "timeout" if stype in ("approval", "quorum") else "main"
-        items = list(ctx_data.get("items") or [{}])
-        node_outputs = dict(ctx_data.get("node_outputs") or {})
-        await nf_engine.execute_workflow(
-            wf,
-            items=items,
-            bot=bot,
-            trigger_type=f"resume_{port}",
-            correlation_id=str(ctx_data.get("correlation_id") or ""),
-            hop_count=int(ctx_data.get("hop_count") or 0),
-            start_from_node=node_id,
-            resume_port=port,
-            resume_items=items,
-            resume_node_outputs=node_outputs,
-        )
-        resumed += 1
+    for r in results:
+        if isinstance(r, Exception):
+            log.warning("Suspended run resume error: %s", r)
+        elif r:
+            resumed += 1
     return resumed
 
 
@@ -154,42 +185,73 @@ async def run_priority_queue_drain_tick(
     if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
         return 0
     now = now_utc or datetime.now(timezone.utc)
-    jobs = await db.afetchall(
-        """SELECT * FROM workflow_exec_queue
-           WHERE status='queued' AND not_before <= $1
-           ORDER BY priority_tier ASC, not_before ASC, queue_id ASC
-           LIMIT $2""",
-        (now, int(batch_limit)),
-    )
-    processed = 0
-    for job in jobs or []:
-        qid = int(job["queue_id"])
-        claimed = await db.afetchone(
-            "UPDATE workflow_exec_queue SET status='processing' WHERE queue_id=$1 AND status='queued' RETURNING queue_id",
-            (qid,),
+    if getattr(db, "_pool", None) is not None:
+        claimed_jobs = await db.afetchall(
+            """WITH claimed AS (
+                   SELECT queue_id
+                   FROM workflow_exec_queue
+                   WHERE status='queued' AND not_before <= $1
+                   ORDER BY priority_tier ASC, not_before ASC, queue_id ASC
+                   LIMIT $2
+                   FOR UPDATE SKIP LOCKED
+               )
+               UPDATE workflow_exec_queue q
+               SET status='processing'
+               FROM claimed
+               WHERE q.queue_id = claimed.queue_id
+               RETURNING q.*""",
+            (now, int(batch_limit)),
         )
-        if not claimed:
-            continue
-        wf = await nf_store.get_workflow(int(job["workflow_id"]))
-        if not wf or wf.status != "active":
-            await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
-            continue
-        payload = _parse_json_safe(job.get("payload_json"), [{}])
-        try:
-            await nf_engine.execute_workflow(
-                wf,
-                items=payload if isinstance(payload, list) else [payload],
-                bot=bot,
-                trigger_type=str(job.get("trigger_type") or "queued"),
-                correlation_id=str(job.get("correlation_id") or ""),
-                hop_count=int(job.get("hop_count") or 0),
+        jobs_to_run = [dict(j) for j in (claimed_jobs or [])]
+    else:
+        raw_jobs = await db.afetchall(
+            """SELECT * FROM workflow_exec_queue
+               WHERE status='queued' AND not_before <= $1
+               ORDER BY priority_tier ASC, not_before ASC, queue_id ASC
+               LIMIT $2""",
+            (now, int(batch_limit)),
+        )
+        jobs_to_run = []
+        for job in raw_jobs or []:
+            qid = int(job["queue_id"])
+            claimed = await db.afetchone(
+                "UPDATE workflow_exec_queue SET status='processing' WHERE queue_id=$1 AND status='queued' RETURNING queue_id",
+                (qid,),
             )
-            await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
-            processed += 1
-        except Exception as exc:
-            log.warning("Priority queue job #%d failed: %s", qid, exc)
-            await db.aexecute("UPDATE workflow_exec_queue SET status='failed' WHERE queue_id=$1", (qid,))
-    return processed
+            if claimed:
+                jobs_to_run.append(dict(job))
+
+    if not jobs_to_run:
+        return 0
+
+    sem = asyncio.Semaphore(5)
+
+    async def _run_job(job: dict[str, Any]) -> bool:
+        async with sem:
+            qid = int(job["queue_id"])
+            wf = await nf_store.get_workflow(int(job["workflow_id"]))
+            if not wf or wf.status != "active":
+                await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
+                return False
+            payload = _parse_json_safe(job.get("payload_json"), [{}])
+            try:
+                await nf_engine.execute_workflow(
+                    wf,
+                    items=payload if isinstance(payload, list) else [payload],
+                    bot=bot,
+                    trigger_type=str(job.get("trigger_type") or "queued"),
+                    correlation_id=str(job.get("correlation_id") or ""),
+                    hop_count=int(job.get("hop_count") or 0),
+                )
+                await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
+                return True
+            except Exception as exc:
+                log.warning("Priority queue job #%d failed: %s", qid, exc)
+                await db.aexecute("UPDATE workflow_exec_queue SET status='failed' WHERE queue_id=$1", (qid,))
+                return False
+
+    results = await asyncio.gather(*(_run_job(j) for j in jobs_to_run), return_exceptions=True)
+    return sum(1 for r in results if r is True)
 
 
 async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[str, int]:
@@ -249,6 +311,44 @@ async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[
             stats["dlq_auto_replayed"] += 1
         elif retry_cnt + 1 >= 2:
             await nf_store.mark_dlq_exhausted(dlq_id)
+
+    # 3. Reset stale 'processing' queue rows (> 10 minutes) back to 'queued'
+    if getattr(db, "_pool", None) is not None:
+        try:
+            await db.aexecute(
+                """UPDATE workflow_exec_queue
+                   SET status = 'queued'
+                   WHERE status = 'processing'
+                     AND GREATEST(created_at, not_before) < NOW() - INTERVAL '10 minutes'""",
+                (),
+            )
+        except Exception as exc:
+            log.debug("Stale processing queue reset skipped: %s", exc)
+
+        # 4. Daily 30-day retention prune for runs, completed/failed queue rows & signals
+        global _LAST_RETENTION_PRUNE_MONO
+        now_mono = time.monotonic()
+        if _LAST_RETENTION_PRUNE_MONO == 0.0 or (now_mono - _LAST_RETENTION_PRUNE_MONO) >= _RETENTION_PRUNE_INTERVAL_SEC:
+            _LAST_RETENTION_PRUNE_MONO = now_mono
+            try:
+                await db.aexecute(
+                    """DELETE FROM workflow_runs
+                       WHERE started_at < NOW() - INTERVAL '30 days'
+                         AND status NOT IN ('running', 'suspended')""",
+                    (),
+                )
+                await db.aexecute(
+                    """DELETE FROM workflow_exec_queue
+                       WHERE status IN ('done', 'failed')
+                         AND created_at < NOW() - INTERVAL '30 days'""",
+                    (),
+                )
+                await db.aexecute(
+                    "DELETE FROM workflow_signals WHERE created_at < NOW() - INTERVAL '30 days'",
+                    (),
+                )
+            except Exception as exc:
+                log.debug("NativeFlow daily retention prune skipped: %s", exc)
 
     return stats
 

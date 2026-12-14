@@ -5,6 +5,7 @@ then executes pure-Python mathematical solvers from `math_engine`.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, Optional
@@ -123,10 +124,18 @@ async def _fetch_active_tasks(
 # ── 1. /optimize score (F99 + F103) ───────────────────────────────────────────
 
 async def compute_wsjf_rankings(
-    user_id: str, *, project_id: Optional[int] = None, limit: int = 15
+    user_id: str,
+    *,
+    project_id: Optional[int] = None,
+    limit: int = 15,
+    _prefetched_rows: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[list[WsjfScoredTask], float]:
     bias_mult = await _user_bias_multiplier(user_id)
-    rows = await _fetch_active_tasks(user_id, project_id=project_id, limit=60)
+    rows = (
+        _prefetched_rows
+        if _prefetched_rows is not None
+        else await _fetch_active_tasks(user_id, project_id=project_id, limit=60)
+    )
     now = datetime.now(timezone.utc)
     scored: list[WsjfScoredTask] = []
 
@@ -184,8 +193,10 @@ async def compute_optimal_daily_schedule(
         )
         for t_s in ranked
     ]
-    knap = knapsack_01_schedule(jobs, capacity_hours)
-    mh = moore_hodgson_schedule(jobs)
+    def _run_sched():
+        return knapsack_01_schedule(jobs, capacity_hours), moore_hodgson_schedule(jobs)
+
+    knap, mh = await asyncio.to_thread(_run_sched)
     return {"knapsack": knap, "moore_hodgson": mh, "bias_multiplier": bias_mult}
 
 
@@ -195,7 +206,9 @@ async def compute_optimal_weekplan(
     user_id: str, *, num_days: int = 5, daily_hours: float = 6.0, project_id: Optional[int] = None
 ) -> dict[str, Any]:
     rows = await _fetch_active_tasks(user_id, project_id=project_id, limit=50)
-    ranked, _ = await compute_wsjf_rankings(user_id, project_id=project_id, limit=50)
+    ranked, _ = await compute_wsjf_rankings(
+        user_id, project_id=project_id, limit=50, _prefetched_rows=rows
+    )
     wsjf_map = {x.task_id: x for x in ranked}
     jobs: list[SchedulableJob] = []
     for r in rows:
@@ -215,7 +228,9 @@ async def compute_optimal_weekplan(
                 priority=int(r.get("priority") or 0),
             )
         )
-    plan = simulated_annealing_weekplan(jobs, num_days=num_days, daily_cap_hours=daily_hours)
+    plan = await asyncio.to_thread(
+        simulated_annealing_weekplan, jobs, num_days=num_days, daily_cap_hours=daily_hours
+    )
     return {"plan": plan, "total_jobs": len(jobs)}
 
 
@@ -227,53 +242,44 @@ async def compute_project_wip_erlang(
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
     v_id = str(viewer_id) if viewer_id is not None else str(user_id)
     if project_id is not None:
-        arr_row = await db.afetchone(
-            """SELECT COUNT(*) AS c FROM tasks
-               WHERE project_id=$1 AND is_deleted=FALSE AND created_at >= $2
-                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)""",
-            (int(project_id), since, v_id),
-        )
-        done_row = await db.afetchone(
-            """SELECT COUNT(*) AS c FROM tasks
-               WHERE project_id=$1 AND is_deleted=FALSE AND status='Completed' AND completed_at >= $2
-                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)""",
-            (int(project_id), since, v_id),
-        )
-        mem_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM project_members WHERE project_id=$1",
-            (int(project_id),),
-        )
-        wip_row = await db.afetchone(
-            """SELECT COUNT(*) AS c FROM tasks
-               WHERE project_id=$1 AND is_deleted=FALSE AND status='In_Progress'
-                 AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $2)""",
-            (int(project_id), v_id),
+        stats_row, mem_row = await asyncio.gather(
+            db.afetchone(
+                """SELECT
+                       COUNT(*) FILTER (WHERE created_at >= $2) AS arr_c,
+                       COUNT(*) FILTER (WHERE status='Completed' AND completed_at >= $2) AS done_c,
+                       COUNT(*) FILTER (WHERE status='In_Progress') AS wip_c
+                   FROM tasks
+                   WHERE project_id=$1 AND is_deleted=FALSE
+                     AND (COALESCE(is_private, FALSE) = FALSE OR owner_id = $3)""",
+                (int(project_id), since, v_id),
+            ),
+            db.afetchone(
+                "SELECT COUNT(*) AS c FROM project_members WHERE project_id=$1",
+                (int(project_id),),
+            ),
         )
     else:
-        arr_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE AND created_at >= $2",
-            (str(user_id), since),
-        )
-        done_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE AND status='Completed' AND completed_at >= $2",
+        stats_row = await db.afetchone(
+            """SELECT
+                   COUNT(*) FILTER (WHERE created_at >= $2) AS arr_c,
+                   COUNT(*) FILTER (WHERE status='Completed' AND completed_at >= $2) AS done_c,
+                   COUNT(*) FILTER (WHERE status='In_Progress') AS wip_c
+               FROM tasks
+               WHERE owner_id=$1 AND is_deleted=FALSE""",
             (str(user_id), since),
         )
         mem_row = {"c": 1}
-        wip_row = await db.afetchone(
-            "SELECT COUNT(*) AS c FROM tasks WHERE owner_id=$1 AND is_deleted=FALSE AND status='In_Progress'",
-            (str(user_id),),
-        )
 
     team_c = max(1, int((mem_row or {}).get("c") or 1))
-    lam = float((arr_row or {}).get("c") or 0) / 30.0
-    mu = max(0.15, (float((done_row or {}).get("c") or 1) / 30.0) / team_c)
+    lam = float((stats_row or {}).get("arr_c") or 0) / 30.0
+    mu = max(0.15, (float((stats_row or {}).get("done_c") or 1) / 30.0) / team_c)
     rep = erlang_c_wip_optimizer(
         arrival_rate_per_day=lam,
         service_rate_per_member_day=mu,
         team_size=team_c,
         target_cycle_days=target_cycle_days,
     )
-    return {"report": rep, "current_wip": int((wip_row or {}).get("c") or 0)}
+    return {"report": rep, "current_wip": int((stats_row or {}).get("wip_c") or 0)}
 
 
 # ── 5. /optimize entropy (F106 Shannon Entropy) ───────────────────────────────
@@ -359,7 +365,7 @@ async def compute_hungarian_project_assignment(project_id: int, *, viewer_id: Op
         return {"assignments": [], "total_cost": 0.0, "tasks_count": len(tasks_l), "members_count": len(members)}
 
     cost_mat = skill_affinity_cost_matrix(tasks_l, members)
-    pairs, total_cost = hungarian_assign(cost_mat)
+    pairs, total_cost = await asyncio.to_thread(hungarian_assign, cost_mat)
     assignments = [
         {
             "task_id": int(tasks_l[ri]["task_id"]),
@@ -445,10 +451,14 @@ async def compute_graph_centrality(
     if not nodes:
         return {"top_pagerank": [], "top_betweenness": [], "communities": 0, "modularity": 0.0}
 
-    pr = compute_pagerank(nodes, edges)
-    btw = compute_brandes_betweenness(nodes, edges)
-    weighted_edges = [(u, v, 1.0) for u, v in edges]
-    comms, mod_q = compute_louvain_communities(nodes, weighted_edges)
+    def _run_centrality():
+        pr_m = compute_pagerank(nodes, edges)
+        btw_m = compute_brandes_betweenness(nodes, edges)
+        w_edges = [(u, v, 1.0) for u, v in edges]
+        cm, mq = compute_louvain_communities(nodes, w_edges)
+        return pr_m, btw_m, cm, mq
+
+    pr, btw, comms, mod_q = await asyncio.to_thread(_run_centrality)
     top_pr = sorted(pr.items(), key=lambda kv: -kv[1])[:8]
     top_btw = sorted(btw.items(), key=lambda kv: -kv[1])[:8]
     return {
@@ -582,7 +592,7 @@ async def compute_risk_and_survival_audit(
             est = max(0.5, float(r.get("estimated_hours") or 2.0))
             pert_omp.append((est * 0.7, est, est * 1.6))
 
-    surv = kaplan_meier_survival(observations)
+    surv = await asyncio.to_thread(kaplan_meier_survival, observations)
     high_risk: list[dict[str, Any]] = []
     for ot in open_tasks:
         h_inst, risk_48h = weibull_hazard_risk(

@@ -671,7 +671,10 @@ class AdvanceProgressSelect(ui.Select):
 
         if getattr(task, "status", None) == "Completed":
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid),
+                name=f"dep_handoff_{task.task_id}",
+            )
 
         stats = await service.get_project_stats(self.project_id, self.guild_id)
         if getattr(task, "status", None) == "Completed":
@@ -1965,7 +1968,10 @@ class ClaimTaskSelect(ui.Select):
 
         if getattr(task, "status", None) == "Completed":
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid),
+                name=f"dep_handoff_{task.task_id}",
+            )
 
         embed = discord.Embed(
             title=t("proj_claimed_title", lang),
@@ -2053,7 +2059,10 @@ class CompleteTaskSelect(ui.Select):
 
         if getattr(task, "status", None) == "Completed":
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(interaction.client, task.task_id, actor_id=uid),
+                name=f"dep_handoff_{task.task_id}",
+            )
 
             embed = discord.Embed(
                 title=f"🎉 {t('proj_task_completed_title', lang)}",

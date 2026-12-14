@@ -456,7 +456,7 @@ async def simulate_sprint_or_milestone(
     if len(resolved_pairs) >= 3:
         brier = compute_brier_score(resolved_pairs, source="stored")
     else:
-        brier = _retrospective_hindcast_brier(daily_hist)
+        brier = await asyncio.to_thread(_retrospective_hindcast_brier, daily_hist)
 
     target_date_val = target_dt.date() if target_dt is not None else None
 

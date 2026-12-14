@@ -213,21 +213,30 @@ def kaplan_meier_survival(
         return SurvivalHazardReport()
 
     clean.sort(key=lambda x: x[0])
-    event_times = sorted({t_h for t_h, ev in clean if ev})
 
     s_prob = 1.0
     curve: list[SurvivalPoint] = []
     median_t: Optional[float] = None
+    total = len(clean)
+    at_risk = total
+    idx = 0
 
-    for t_i in event_times:
-        n_i = sum(1 for t_h, _ in clean if t_h >= t_i)
-        d_i = sum(1 for t_h, ev in clean if ev and abs(t_h - t_i) < 1e-9)
-        if n_i > 0:
-            s_prob *= (1.0 - d_i / n_i)
+    while idx < total:
+        t_i = clean[idx][0]
+        group_count = 0
+        d_i = 0
+        while idx < total and abs(clean[idx][0] - t_i) < 1e-9:
+            group_count += 1
+            if clean[idx][1]:
+                d_i += 1
+            idx += 1
+        if d_i > 0 and at_risk > 0:
+            s_prob *= (1.0 - d_i / at_risk)
             s_prob = max(0.0, min(1.0, s_prob))
-            curve.append(SurvivalPoint(round(t_i, 2), n_i, d_i, round(s_prob, 4)))
+            curve.append(SurvivalPoint(round(t_i, 2), at_risk, d_i, round(s_prob, 4)))
             if median_t is None and s_prob <= 0.5:
                 median_t = round(t_i, 2)
+        at_risk -= group_count
 
     # Fit Weibull (beta, eta) from observed event times (fallback to all durations)
     sample = [t_h for t_h, ev in clean if ev] or [t_h for t_h, _ in clean]

@@ -358,8 +358,7 @@ class TestFeature62AutoHandoff:
                 "fetchall",
                 AsyncMock(side_effect=[
                     [unlocked_public, unlocked_private],
-                    [{"user_id": "2002"}],
-                    [{"user_id": "3003"}],
+                    [{"task_id": 20, "user_id": "2002"}, {"task_id": 21, "user_id": "3003"}],
                 ]),
             ),
             patch.object(auto_engine.db, "alog_action", AsyncMock()),

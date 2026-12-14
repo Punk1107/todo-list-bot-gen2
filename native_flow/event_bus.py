@@ -28,6 +28,16 @@ from native_flow.sandbox import SandboxSecurityError, validate_safe_regex
 
 log = logging.getLogger(__name__)
 
+_BG_TASKS: set[asyncio.Task[Any]] = set()
+_BG_SEM: Optional[asyncio.Semaphore] = None
+
+
+def _get_bg_sem() -> asyncio.Semaphore:
+    global _BG_SEM
+    if _BG_SEM is None:
+        _BG_SEM = asyncio.Semaphore(8)
+    return _BG_SEM
+
 
 def _trigger_matches(node_cfg: dict[str, Any], event_type: str, payload: dict[str, Any]) -> bool:
     """Check whether a workflow's trigger node configuration matches an incoming event."""
@@ -103,10 +113,9 @@ async def dispatch_event(
 
     from native_flow import engine as nf_engine, store as nf_store
 
-    if guild_id is None:
-        workflows = await nf_store.list_workflows(None, owner_id=owner_id, status="active", limit=100)
-    else:
-        workflows = await nf_store.list_workflows(guild_id, status="active", limit=100)
+    workflows = await nf_store.list_active_workflows_cached(guild_id, owner_id=owner_id)
+    if not workflows:
+        return 0
     matched = [w for w in workflows if _workflow_matches_event(w, trigger_kind, event_type, payload)]
     if not matched:
         return 0
@@ -197,11 +206,15 @@ def fire_internal_event_bg(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    loop.create_task(
-        emit_internal_event(
-            bot, event_type, payload, guild_id=guild_id, owner_id=owner_id, dedup_key=dedup_key
-        )
-    )
+    async def _run_guarded() -> None:
+        async with _get_bg_sem():
+            await emit_internal_event(
+                bot, event_type, payload, guild_id=guild_id, owner_id=owner_id, dedup_key=dedup_key
+            )
+
+    task = loop.create_task(_run_guarded())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
 
 
 async def emit_signal(

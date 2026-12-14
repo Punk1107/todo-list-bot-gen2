@@ -41,6 +41,25 @@ from heuristics.dedup import find_potential_duplicate
 
 log = logging.getLogger(__name__)
 
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_bg_task(coro, *, name: str = "tasks_bg") -> asyncio.Task:
+    """Create a tracked background task with done-callback exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        _BG_TASKS.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            log.error("Tasks background task %s failed: %s", name, exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
 
 async def _async_build_task_embed(row, lang: str, tz_name: str) -> discord.Embed:
     """Async wrapper: fetches subtasks + category then builds the embed."""
@@ -891,7 +910,10 @@ class TasksCog(commands.Cog, name="Tasks"):
         await db.alog_action(uid, "task_completed", str(task_id))
         if row.get("project_id") is not None:
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(self.bot, task_id, actor_id=uid))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(self.bot, task_id, actor_id=uid),
+                name=f"dep_handoff_{task_id}",
+            )
 
         done_msg = t("task_done_with_name", lang, task_id=task_id, task_name=row["task"])[:256]
         embed = discord.Embed(

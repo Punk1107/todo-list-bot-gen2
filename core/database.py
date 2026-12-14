@@ -32,7 +32,7 @@ from core.config import config
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 63   # bump when adding migrations below
+SCHEMA_VERSION = 64   # bump when adding migrations below
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3143,6 +3143,112 @@ MIGRATIONS: list[tuple[int, str]] = [
 
     INSERT INTO schema_version VALUES (63) ON CONFLICT (version) DO UPDATE SET version=63;
     """),
+
+    # ── v64: Performance & 24/7 Stability — Partial/Composite/Cascade Index Overhaul ──
+    (64, """
+    -- 1. Recreate 3 bypassed partial indexes on tasks to match active-status predicates
+    DROP INDEX IF EXISTS idx_tasks_recurring_due;
+    CREATE INDEX IF NOT EXISTS idx_tasks_recurring_due
+        ON tasks (deadline ASC)
+        WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
+          AND is_deleted = FALSE
+          AND (recurring IS NOT NULL OR recurrence_rule IS NOT NULL);
+
+    DROP INDEX IF EXISTS idx_tasks_deadline_dm_pending;
+    CREATE INDEX IF NOT EXISTS idx_tasks_deadline_dm_pending
+        ON tasks (deadline ASC, dm_reminded)
+        WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
+          AND is_deleted = FALSE;
+
+    DROP INDEX IF EXISTS idx_tasks_pending_reminders;
+    CREATE INDEX IF NOT EXISTS idx_tasks_pending_reminders
+        ON tasks (deadline ASC, last_reminder)
+        WHERE status IN ('Pending', 'In_Progress', 'In_Review', 'Blocked')
+          AND is_deleted = FALSE;
+
+    -- 2. Recreate 2 expression partial indexes on users for digest & retrospective loops
+    DROP INDEX IF EXISTS idx_users_daily_digest;
+    CREATE INDEX IF NOT EXISTS idx_users_daily_digest
+        ON users (COALESCE(timezone, 'Asia/Bangkok'), COALESCE(digest_hour, 8))
+        WHERE daily_digest = 1 AND notify_enabled = 1 AND channel_id IS NOT NULL;
+
+    DROP INDEX IF EXISTS idx_users_weekly_retrospective;
+    CREATE INDEX IF NOT EXISTS idx_users_weekly_retrospective
+        ON users (COALESCE(timezone, 'UTC'))
+        WHERE weekly_retrospective = 1;
+
+    -- 3. Drop 5 redundant/low-selectivity indexes and add active owner+created_at index
+    DROP INDEX IF EXISTS idx_tasks_pinned;
+    DROP INDEX IF EXISTS idx_tasks_status;
+    DROP INDEX IF EXISTS idx_tasks_project;
+    DROP INDEX IF EXISTS idx_tasks_dm_reminded;
+    DROP INDEX IF EXISTS idx_guild_module_flags_guild;
+    CREATE INDEX IF NOT EXISTS idx_tasks_owner_created_active
+        ON tasks (owner_id, created_at DESC)
+        WHERE is_deleted = FALSE;
+
+    -- 4. Pillars 1–10 hot-path composite indexes
+    CREATE INDEX IF NOT EXISTS idx_focus_sessions_user_updated
+        ON focus_sessions (user_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_focus_sessions_task_started
+        ON focus_sessions (task_id, phase_started_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_focus_sessions_notify_pending
+        ON focus_sessions (session_id)
+        WHERE status = 'active' AND notification_pending = TRUE;
+    CREATE INDEX IF NOT EXISTS idx_bounty_claims_user_period
+        ON user_bounty_claims (user_id, period_key);
+    CREATE INDEX IF NOT EXISTS idx_league_entries_season_rank
+        ON guild_league_entries (season_id, points DESC, wilson_score DESC);
+    CREATE INDEX IF NOT EXISTS idx_goal_objectives_guild_active
+        ON goal_objectives (guild_id, end_date ASC, objective_id DESC)
+        WHERE scope_type = 'guild' AND status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_forecast_pred_proj_scope
+        ON forecast_predictions (project_id, sprint_id, milestone_id, created_at DESC)
+        WHERE project_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_forecast_pred_personal
+        ON forecast_predictions (user_id, created_at DESC)
+        WHERE project_id IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_doc_backlinks_guild_target_doc
+        ON doc_backlinks (guild_id, target_doc_id)
+        WHERE target_doc_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_doc_backlinks_guild_source
+        ON doc_backlinks (guild_id, source_doc_id);
+    CREATE INDEX IF NOT EXISTS idx_guild_boss_active_latest
+        ON guild_boss_raids (guild_id, boss_id DESC)
+        WHERE status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_boss_dmg_boss_user
+        ON guild_boss_damage_log (boss_id, user_id)
+        INCLUDE (damage, is_crit);
+
+    -- 5. Pillars 12–13 hot-path & cascade indexes
+    CREATE INDEX IF NOT EXISTS idx_native_workflows_active_status
+        ON native_workflows (updated_at DESC)
+        WHERE status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_native_workflows_circuit_open
+        ON native_workflows (circuit_opened_at ASC)
+        WHERE status = 'circuit_open';
+    CREATE INDEX IF NOT EXISTS idx_native_workflows_personal_status
+        ON native_workflows (owner_id, status)
+        WHERE guild_id IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_workflow_dlq_global_pending
+        ON workflow_dlq (created_at ASC)
+        WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS idx_workflow_dlq_workflow
+        ON workflow_dlq (workflow_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_suspended_workflow
+        ON workflow_suspended_runs (workflow_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_suspended_run
+        ON workflow_suspended_runs (run_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_exec_queue_workflow
+        ON workflow_exec_queue (workflow_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_trigger_panels_workflow
+        ON workflow_trigger_panels (workflow_id);
+    CREATE INDEX IF NOT EXISTS idx_consensus_polls_personal
+        ON consensus_polls (creator_id, created_at DESC)
+        WHERE guild_id IS NULL;
+
+    INSERT INTO schema_version VALUES (64) ON CONFLICT (version) DO UPDATE SET version=64;
+    """),
 ]
 
 
@@ -3256,6 +3362,7 @@ class DatabaseManager:
 
     def __init__(self) -> None:
         self._pool: Optional[asyncpg.Pool] = None
+        self._audit_lock: Optional[asyncio.Lock] = None
         self.user_cache  = UserCache()
         self.stats_cache = StatsCache()
         self.query_cache = QueryCache(
@@ -3733,29 +3840,32 @@ class DatabaseManager:
         )
         if use_chain_tx:
             from monitoring.audit_ledger import GENESIS_HASH, compute_audit_entry_hash
-            ts = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+            if self._audit_lock is None:
+                self._audit_lock = asyncio.Lock()
             try:
-                async with self.acquire(timeout=10.0) as conn:
-                    async with conn.transaction():
-                        await conn.execute("SELECT pg_advisory_xact_lock(74219059)")
-                        prev_row = await conn.fetchrow(
-                            "SELECT entry_hash FROM audit_log WHERE entry_hash IS NOT NULL ORDER BY log_id DESC LIMIT 1"
-                        )
-                        prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else GENESIS_HASH
-                        entry_hash = compute_audit_entry_hash(
-                            prev_hash=prev_hash,
-                            target_id=tgt,
-                            actor_id=uid,
-                            action=action,
-                            timestamp=ts,
-                            detail=detail,
-                        )
-                        await conn.execute(
-                            """INSERT INTO audit_log
-                                   (user_id, action, target_id, detail, created_at, prev_hash, entry_hash)
-                               VALUES ($1, $2, $3, $4, $5, $6, $7)""",
-                            uid, action, tgt, detail, ts, prev_hash, entry_hash,
-                        )
+                async with self._audit_lock:
+                    ts = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+                    async with self.acquire(timeout=10.0) as conn:
+                        async with conn.transaction():
+                            await conn.execute("SELECT pg_advisory_xact_lock(74219059)")
+                            prev_row = await conn.fetchrow(
+                                "SELECT entry_hash FROM audit_log WHERE entry_hash IS NOT NULL ORDER BY log_id DESC LIMIT 1"
+                            )
+                            prev_hash = str(prev_row["entry_hash"]) if prev_row and prev_row["entry_hash"] else GENESIS_HASH
+                            entry_hash = compute_audit_entry_hash(
+                                prev_hash=prev_hash,
+                                target_id=tgt,
+                                actor_id=uid,
+                                action=action,
+                                timestamp=ts,
+                                detail=detail,
+                            )
+                            await conn.execute(
+                                """INSERT INTO audit_log
+                                       (user_id, action, target_id, detail, created_at, prev_hash, entry_hash)
+                                   VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                                uid, action, tgt, detail, ts, prev_hash, entry_hash,
+                            )
                 self.query_cache.invalidate_table("audit_log")
                 return
             except Exception as exc:

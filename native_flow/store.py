@@ -4,13 +4,16 @@ native_flow/store.py — PostgreSQL Persistence Layer for NativeFlow Studio
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import time
 from typing import Any, Optional
 
 from core.database import db
 from core.security import validator
+from native_flow.math_nodes import flow_telemetry
 from native_flow.models import (
     CIRCUIT_BREAKER_THRESHOLD,
     CIRCUIT_HALF_OPEN_COOLDOWN_SEC,
@@ -21,6 +24,51 @@ from native_flow.models import (
 )
 
 log = logging.getLogger(__name__)
+
+# Lightweight in-memory per-guild active-trigger cache (TTL 60s, cap 2048).
+# Invalidated ONLY on DAG/status/delete mutations (NOT on run_count updates).
+_TRIGGER_CACHE_TTL_SEC = 60.0
+_TRIGGER_CACHE_MAX_KEYS = 2048
+_TRIGGER_CACHE: OrderedDict[str, tuple[float, list[WorkflowDef]]] = OrderedDict()
+
+
+def _trigger_cache_key(guild_id: Optional[str], owner_id: Optional[str] = None) -> str:
+    return str(guild_id) if guild_id is not None else f"user:{owner_id or ''}"
+
+
+def invalidate_trigger_cache(scope_key: Optional[str] = None) -> None:
+    if scope_key is None:
+        _TRIGGER_CACHE.clear()
+    else:
+        _TRIGGER_CACHE.pop(str(scope_key), None)
+
+
+async def list_active_workflows_cached(
+    guild_id: Optional[str],
+    owner_id: Optional[str] = None,
+) -> list[WorkflowDef]:
+    """Return active workflows for a guild/user from a 60s in-memory LRU cache."""
+    if getattr(db, "_pool", None) is None:
+        if guild_id is None:
+            return await list_workflows(None, owner_id=owner_id, status="active", limit=100)
+        return await list_workflows(guild_id, status="active", limit=100)
+
+    key = _trigger_cache_key(guild_id, owner_id)
+    now_m = time.monotonic()
+    cached = _TRIGGER_CACHE.get(key)
+    if cached is not None and (now_m - cached[0]) < _TRIGGER_CACHE_TTL_SEC:
+        _TRIGGER_CACHE.move_to_end(key)
+        return cached[1]
+
+    if guild_id is None:
+        wfs = await list_workflows(None, owner_id=owner_id, status="active", limit=100)
+    else:
+        wfs = await list_workflows(guild_id, status="active", limit=100)
+
+    if len(_TRIGGER_CACHE) >= _TRIGGER_CACHE_MAX_KEYS:
+        _TRIGGER_CACHE.popitem(last=False)
+    _TRIGGER_CACHE[key] = (now_m, wfs)
+    return wfs
 
 
 def _parse_json(val: Any, default: Any) -> Any:
@@ -123,6 +171,7 @@ async def create_workflow(
         (wf.workflow_id, json.dumps(dag), json.dumps(man), str(owner_id)),
     )
     db.query_cache.invalidate_tables(["native_workflows", "workflow_versions"])
+    invalidate_trigger_cache(_trigger_cache_key(wf.guild_id, wf.owner_id))
     return wf
 
 
@@ -152,7 +201,9 @@ async def save_workflow_dag(
         (wf.workflow_id, new_ver, dag_str, man_str, change_summary[:200], str(actor_id)),
     )
     db.query_cache.invalidate_tables(["native_workflows", "workflow_versions"])
-    return row_to_workflow(row) if row else wf
+    res = row_to_workflow(row) if row else wf
+    invalidate_trigger_cache(_trigger_cache_key(res.guild_id, res.owner_id))
+    return res
 
 
 async def get_workflow(workflow_id: int) -> Optional[WorkflowDef]:
@@ -211,16 +262,26 @@ async def set_workflow_status(workflow_id: int, status: str) -> Optional[Workflo
         (int(workflow_id), status),
     )
     db.query_cache.invalidate_table("native_workflows")
-    return row_to_workflow(row) if row else None
+    if row:
+        res = row_to_workflow(row)
+        invalidate_trigger_cache(_trigger_cache_key(res.guild_id, res.owner_id))
+        return res
+    invalidate_trigger_cache(None)
+    return None
 
 
 async def delete_workflow(workflow_id: int) -> bool:
     row = await db.afetchone(
-        "DELETE FROM native_workflows WHERE workflow_id=$1 RETURNING workflow_id",
+        "DELETE FROM native_workflows WHERE workflow_id=$1 RETURNING workflow_id, guild_id, owner_id",
         (int(workflow_id),),
     )
     if row:
         db.query_cache.invalidate_table("native_workflows")
+        if "guild_id" in row or "owner_id" in row:
+            invalidate_trigger_cache(_trigger_cache_key(row.get("guild_id"), row.get("owner_id")))
+        else:
+            invalidate_trigger_cache(None)
+        flow_telemetry.purge(int(workflow_id))
         return True
     return False
 
@@ -372,11 +433,17 @@ async def record_workflow_failure(workflow_id: int, *, threshold: int = CIRCUIT_
                circuit_opened_at = CASE WHEN consecutive_failures + 1 >= $2 THEN NOW() ELSE circuit_opened_at END,
                updated_at = NOW()
            WHERE workflow_id=$1
-           RETURNING status, consecutive_failures""",
+           RETURNING status, consecutive_failures, guild_id, owner_id""",
         (int(workflow_id), int(threshold)),
     )
     db.query_cache.invalidate_table("native_workflows")
-    return bool(row and row.get("status") == "circuit_open")
+    tripped = bool(row and row.get("status") == "circuit_open")
+    if tripped:
+        if "guild_id" in row or "owner_id" in row:
+            invalidate_trigger_cache(_trigger_cache_key(row.get("guild_id"), row.get("owner_id")))
+        else:
+            invalidate_trigger_cache(None)
+    return tripped
 
 
 async def list_half_open_candidates(cooldown_sec: int = CIRCUIT_HALF_OPEN_COOLDOWN_SEC) -> list[WorkflowDef]:

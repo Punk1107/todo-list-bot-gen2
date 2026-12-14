@@ -46,6 +46,25 @@ from gamification import service as gamification_service
 
 log = logging.getLogger(__name__)
 
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_bg_task(coro, *, name: str = "task_views_bg") -> asyncio.Task:
+    """Create a tracked background task with done-callback exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        _BG_TASKS.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            log.error("TaskViews background task %s failed: %s", name, exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
 TASKS_PER_PAGE = 6
 
 
@@ -1394,7 +1413,10 @@ class TaskActionView(ui.View):
         await db.alog_action(actor_id, "task_completed", str(self.task_id))
         if row.get("project_id") is not None:
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, self.task_id, actor_id=actor_id))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(interaction.client, self.task_id, actor_id=actor_id),
+                name=f"dep_handoff_{self.task_id}",
+            )
         button.disabled = True
         button.style    = discord.ButtonStyle.secondary
         if interaction.message:
@@ -2479,7 +2501,10 @@ class _QuickActionButtons(ui.View):
         await db.alog_action(actor_id, "task_completed", str(self.task_id))
         if r.get("project_id") is not None:
             from automation import engine as auto_engine
-            asyncio.create_task(auto_engine.dispatch_dependency_handoff(interaction.client, self.task_id, actor_id=actor_id))
+            _spawn_bg_task(
+                auto_engine.dispatch_dependency_handoff(interaction.client, self.task_id, actor_id=actor_id),
+                name=f"dep_handoff_{self.task_id}",
+            )
         self.stop()
         await interaction.followup.send(
             t("task_done_with_name", self.lang, task_id=self.task_id, task_name=r["task"]),
