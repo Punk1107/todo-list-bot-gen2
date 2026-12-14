@@ -16,6 +16,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import time
 from typing import Any, Optional
 
 import discord
@@ -29,6 +30,9 @@ from math_engine.statistics import (
 
 log = logging.getLogger(__name__)
 
+_LAST_MATH_PRUNE_MONO: float = 0.0
+_MATH_PRUNE_INTERVAL_SEC: float = 86400.0
+
 
 async def run_self_calibration_cycle() -> dict[str, Any]:
     """
@@ -37,6 +41,24 @@ async def run_self_calibration_cycle() -> dict[str, Any]:
     """
     if getattr(db, "_pool", None) is None and not hasattr(db.afetchall, "assert_called"):
         return {"sample_size": 0, "brier_score": 0.0, "variance_scale": 1.0}
+
+    # Daily 90-day retention pruning for math telemetry tables
+    if getattr(db, "_pool", None) is not None:
+        global _LAST_MATH_PRUNE_MONO
+        now_mono = time.monotonic()
+        if _LAST_MATH_PRUNE_MONO == 0.0 or (now_mono - _LAST_MATH_PRUNE_MONO) >= _MATH_PRUNE_INTERVAL_SEC:
+            _LAST_MATH_PRUNE_MONO = now_mono
+            try:
+                await db.aexecute(
+                    "DELETE FROM math_calibration_snapshots WHERE computed_at < NOW() - INTERVAL '90 days'",
+                    (),
+                )
+                await db.aexecute(
+                    "DELETE FROM math_hazard_alerts WHERE emitted_date < CURRENT_DATE - INTERVAL '90 days'",
+                    (),
+                )
+            except Exception as exc:
+                log.debug("Math engine 90-day retention prune skipped: %s", exc)
 
     from forecasting.math_engines import compute_brier_score
 
@@ -171,29 +193,42 @@ async def run_zombie_hazard_scan(
             if inserted:
                 to_emit.append(cand)
 
-    emitted = 0
-    for item, tid, gid, risk_48h, _ in to_emit:
-        emitted += 1
-        try:
-            from native_flow.event_bus import emit_internal_event
-            await emit_internal_event(
-                bot,
-                "math.zombie_risk",
-                {
-                    "task_id": tid,
-                    "task": str(item.get("task") or ""),
-                    "owner_id": str(item.get("owner_id") or ""),
-                    "priority": int(item.get("priority") or 0),
-                    "hazard_48h": risk_48h,
-                    "age_hours": round(item["age_hours"], 1),
-                },
-                guild_id=gid,
-                owner_id=str(item.get("owner_id") or "") or None,
-                dedup_key=f"zombie:{tid}:{now.strftime('%Y-%m-%d')}",
-            )
-        except Exception as exc:
-            log.debug("math.zombie_risk emit skipped: %s", exc)
-    return emitted
+    if not to_emit:
+        return 0
+
+    from native_flow.event_bus import emit_internal_event
+
+    sem = asyncio.Semaphore(5)
+
+    async def _emit_one(
+        item: dict[str, Any], tid: int, gid: Optional[str], risk_48h: float
+    ) -> bool:
+        async with sem:
+            try:
+                await emit_internal_event(
+                    bot,
+                    "math.zombie_risk",
+                    {
+                        "task_id": tid,
+                        "task": str(item.get("task") or ""),
+                        "owner_id": str(item.get("owner_id") or ""),
+                        "priority": int(item.get("priority") or 0),
+                        "hazard_48h": risk_48h,
+                        "age_hours": round(item["age_hours"], 1),
+                    },
+                    guild_id=gid,
+                    owner_id=str(item.get("owner_id") or "") or None,
+                    dedup_key=f"zombie:{tid}:{now.strftime('%Y-%m-%d')}",
+                )
+            except Exception as exc:
+                log.debug("math.zombie_risk emit skipped: %s", exc)
+            return True
+
+    results = await asyncio.gather(
+        *(_emit_one(item, tid, gid, risk_48h) for item, tid, gid, risk_48h, _ in to_emit),
+        return_exceptions=True,
+    )
+    return sum(1 for r in results if r is True)
 
 
 async def run_wiki_staleness_radar(bot: Optional[discord.Client] = None) -> int:
@@ -205,6 +240,7 @@ async def run_wiki_staleness_radar(bot: Optional[discord.Client] = None) -> int:
         """SELECT d.slug, d.title, d.project_id, d.updated_at, p.guild_id
            FROM project_documents d
            JOIN projects p ON p.project_id = d.project_id
+           ORDER BY d.updated_at ASC
            LIMIT 200""",
         (),
     )

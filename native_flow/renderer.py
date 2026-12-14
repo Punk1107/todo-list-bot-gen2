@@ -93,95 +93,95 @@ def render_workflow_dag_png(
     width = max(760, min(2000, max_x))
     height = max(360, min(1400, max_y))
 
-    img = Image.new("RGB", (width, height), (18, 21, 30))
-    draw = ImageDraw.Draw(img)
-    f_title = _load_font(18)
-    f_node = _load_font(13)
-    f_small = _load_font(11)
+    with Image.new("RGB", (width, height), (18, 21, 30)) as img:
+        draw = ImageDraw.Draw(img)
+        f_title = _load_font(18)
+        f_node = _load_font(13)
+        f_small = _load_font(11)
 
-    # Subtle dot grid
-    for gx in range(20, width, 28):
-        for gy in range(56, height, 28):
-            draw.point((gx, gy), fill=(40, 46, 62))
+        # Subtle dot grid
+        for gx in range(20, width, 28):
+            for gy in range(56, height, 28):
+                draw.point((gx, gy), fill=(40, 46, 62))
 
-    header = title_override or f"NativeFlow #{wf.workflow_id}: {wf.name} (v{wf.version} · {wf.status.upper()})"
-    draw.rectangle((0, 0, width, 48), fill=(26, 30, 44))
-    draw.text((18, 13), header[:90], fill=(238, 242, 255), font=f_title)
+        header = title_override or f"NativeFlow #{wf.workflow_id}: {wf.name} (v{wf.version} · {wf.status.upper()})"
+        draw.rectangle((0, 0, width, 48), fill=(26, 30, 44))
+        draw.text((18, 13), header[:90], fill=(238, 242, 255), font=f_title)
 
-    trace_by_id = {str(s.get("node_id")): s for s in (trace_steps or [])}
-    max_p95 = max((s.p95_ms for s in (telemetry or {}).values()), default=1.0) or 1.0
+        trace_by_id = {str(s.get("node_id")): s for s in (trace_steps or [])}
+        max_p95 = max((s.p95_ms for s in (telemetry or {}).values()), default=1.0) or 1.0
 
-    # Draw edges first
-    for e in wf.edges:
-        if e.source not in coords or e.target not in coords:
-            continue
-        sx, sy = coords[e.source]
-        tx, ty = coords[e.target]
-        p0 = (sx + node_w, sy + node_h // 2)
-        p1 = (tx, ty + node_h // 2)
-        mid_x = (p0[0] + p1[0]) // 2
-        edge_col = (110, 126, 165)
-        if e.source_port == "true" or e.source_port == "approved":
-            edge_col = (87, 242, 135)
-        elif e.source_port in ("false", "rejected", "error"):
-            edge_col = (237, 66, 69)
-        elif e.source_port == "timeout":
-            edge_col = (254, 231, 92)
+        # Draw edges first
+        for e in wf.edges:
+            if e.source not in coords or e.target not in coords:
+                continue
+            sx, sy = coords[e.source]
+            tx, ty = coords[e.target]
+            p0 = (sx + node_w, sy + node_h // 2)
+            p1 = (tx, ty + node_h // 2)
+            mid_x = (p0[0] + p1[0]) // 2
+            edge_col = (110, 126, 165)
+            if e.source_port == "true" or e.source_port == "approved":
+                edge_col = (87, 242, 135)
+            elif e.source_port in ("false", "rejected", "error"):
+                edge_col = (237, 66, 69)
+            elif e.source_port == "timeout":
+                edge_col = (254, 231, 92)
 
-        draw.line([p0, (mid_x, p0[1]), (mid_x, p1[1]), p1], fill=edge_col, width=3)
-        # Arrowhead
-        draw.polygon([(p1[0], p1[1]), (p1[0] - 8, p1[1] - 5), (p1[0] - 8, p1[1] + 5)], fill=edge_col)
-        if e.source_port != "main":
-            draw.text((mid_x - 16, min(p0[1], p1[1]) - 14), e.source_port[:10], fill=edge_col, font=f_small)
+            draw.line([p0, (mid_x, p0[1]), (mid_x, p1[1]), p1], fill=edge_col, width=3)
+            # Arrowhead
+            draw.polygon([(p1[0], p1[1]), (p1[0] - 8, p1[1] - 5), (p1[0] - 8, p1[1] + 5)], fill=edge_col)
+            if e.source_port != "main":
+                draw.text((mid_x - 16, min(p0[1], p1[1]) - 14), e.source_port[:10], fill=edge_col, font=f_small)
 
-    # Draw nodes
-    for n in wf.nodes:
-        x, y = coords.get(n.id, (60, 80))
-        border_col = (88, 101, 242)
-        fill_col = (31, 36, 52)
-        badge_txt = n.kind
+        # Draw nodes
+        for n in wf.nodes:
+            x, y = coords.get(n.id, (60, 80))
+            border_col = (88, 101, 242)
+            fill_col = (31, 36, 52)
+            badge_txt = n.kind
 
-        if n.kind in TRIGGER_KINDS:
-            border_col = (59, 165, 93)
-        elif n.kind in ("if", "switch", "filter", "router"):
-            border_col = (250, 166, 26)
-        elif n.kind in ("wait", "approval", "fsm_transition"):
-            border_col = (155, 89, 182)
+            if n.kind in TRIGGER_KINDS:
+                border_col = (59, 165, 93)
+            elif n.kind in ("if", "switch", "filter", "router"):
+                border_col = (250, 166, 26)
+            elif n.kind in ("wait", "approval", "fsm_transition"):
+                border_col = (155, 89, 182)
 
-        if n.id in trace_by_id:
-            st = trace_by_id[n.id].get("status")
-            dur = trace_by_id[n.id].get("duration_ms", 0)
-            badge_txt = f"{st} · {dur}ms"
-            if st == "ok":
-                border_col = (87, 242, 135)
-                fill_col = (26, 52, 42)
-            elif st == "suspended":
-                border_col = (254, 231, 92)
-                fill_col = (54, 48, 24)
-            elif st == "error":
-                border_col = (237, 66, 69)
-                fill_col = (60, 26, 30)
-        elif telemetry and n.id in telemetry:
-            stat = telemetry[n.id]
-            heat = min(1.0, stat.p95_ms / max_p95)
-            r_c = int(40 + heat * 195)
-            g_c = int(190 - heat * 130)
-            border_col = (r_c, g_c, 75)
-            badge_txt = f"P95:{stat.p95_ms:.1f}ms ({stat.runs}x)"
+            if n.id in trace_by_id:
+                st = trace_by_id[n.id].get("status")
+                dur = trace_by_id[n.id].get("duration_ms", 0)
+                badge_txt = f"{st} · {dur}ms"
+                if st == "ok":
+                    border_col = (87, 242, 135)
+                    fill_col = (26, 52, 42)
+                elif st == "suspended":
+                    border_col = (254, 231, 92)
+                    fill_col = (54, 48, 24)
+                elif st == "error":
+                    border_col = (237, 66, 69)
+                    fill_col = (60, 26, 30)
+            elif telemetry and n.id in telemetry:
+                stat = telemetry[n.id]
+                heat = min(1.0, stat.p95_ms / max_p95)
+                r_c = int(40 + heat * 195)
+                g_c = int(190 - heat * 130)
+                border_col = (r_c, g_c, 75)
+                badge_txt = f"P95:{stat.p95_ms:.1f}ms ({stat.runs}x)"
 
-        draw.rounded_rectangle((x, y, x + node_w, y + node_h), radius=10, fill=fill_col, outline=border_col, width=3)
-        draw.text((x + 10, y + 10), f"[{n.id}] {n.name[:20]}", fill=(245, 247, 255), font=f_node)
-        draw.text((x + 10, y + 36), badge_txt[:26], fill=(182, 194, 224), font=f_small)
+            draw.rounded_rectangle((x, y, x + node_w, y + node_h), radius=10, fill=fill_col, outline=border_col, width=3)
+            draw.text((x + 10, y + 10), f"[{n.id}] {n.name[:20]}", fill=(245, 247, 255), font=f_node)
+            draw.text((x + 10, y + 36), badge_txt[:26], fill=(182, 194, 224), font=f_small)
 
-    draw.text(
-        (18, height - 24),
-        f"Nodes: {len(wf.nodes)} | Edges: {len(wf.edges)} | Priority Tier: P{wf.priority_tier} | Self-Contained NativeFlow DAG",
-        fill=(140, 152, 180),
-        font=f_small,
-    )
+        draw.text(
+            (18, height - 24),
+            f"Nodes: {len(wf.nodes)} | Edges: {len(wf.edges)} | Priority Tier: P{wf.priority_tier} | Self-Contained NativeFlow DAG",
+            fill=(140, 152, 180),
+            font=f_small,
+        )
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
     buf.seek(0)
     return buf
 

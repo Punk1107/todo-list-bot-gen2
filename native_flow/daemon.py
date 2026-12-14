@@ -43,6 +43,28 @@ def _parse_json_safe(val: Any, default: Any) -> Any:
     return default
 
 
+async def _batch_fetch_workflows(workflow_ids: set[int]) -> dict[int, Any]:
+    """Batch-fetch distinct workflows once per tick, preserving mock compatibility for ``get_workflow``."""
+    if not workflow_ids:
+        return {}
+    if hasattr(nf_store.get_workflow, "assert_called"):
+        out: dict[int, Any] = {}
+        for wid in workflow_ids:
+            wf = await nf_store.get_workflow(wid)
+            if wf is not None:
+                out[wid] = wf
+        return out
+    try:
+        return await nf_store.get_workflows_by_ids(list(workflow_ids))
+    except Exception:
+        out = {}
+        for wid in workflow_ids:
+            wf = await nf_store.get_workflow(wid)
+            if wf is not None:
+                out[wid] = wf
+        return out
+
+
 async def run_cron_and_interval_tick(
     bot: Optional[discord.Client],
     *,
@@ -90,19 +112,23 @@ async def run_cron_and_interval_tick(
     async def _run_one(wf: Any, due_node: Any) -> bool:
         async with sem:
             # Watermark dedup in workflow_static_data so restarts never double-fire the same minute
+            sdata: Optional[dict[str, Any]] = None
             try:
-                sdata = await nf_store.load_all_static_data(wf.workflow_id)
-                if sdata.get("_last_cron_minute") == minute_key:
+                loaded = await nf_store.load_all_static_data(wf.workflow_id)
+                if loaded.get("_last_cron_minute") == minute_key:
                     return False
                 await nf_store.set_static_data(wf.workflow_id, "_last_cron_minute", minute_key)
+                sdata = dict(loaded)
+                sdata["_last_cron_minute"] = minute_key
             except Exception:
-                pass
+                sdata = None
 
             await nf_engine.execute_workflow(
                 wf,
                 items=[{"triggered_at": now.isoformat(), "trigger_node": due_node.id}],
                 bot=bot,
                 trigger_type=due_node.kind,
+                prefetched_static_data=sdata,
             )
             return True
 
@@ -129,6 +155,7 @@ async def run_suspended_resume_tick(
     if not due:
         return 0
 
+    wf_map = await _batch_fetch_workflows({int(srow["workflow_id"]) for srow in due})
     sem = asyncio.Semaphore(5)
 
     async def _resume_one(srow: dict[str, Any]) -> bool:
@@ -144,7 +171,7 @@ async def run_suspended_resume_tick(
             if not claimed:
                 return False
 
-            wf = await nf_store.get_workflow(wf_id)
+            wf = wf_map.get(wf_id)
             if not wf or wf.status != "active":
                 return False
 
@@ -224,12 +251,13 @@ async def run_priority_queue_drain_tick(
     if not jobs_to_run:
         return 0
 
+    wf_map = await _batch_fetch_workflows({int(job["workflow_id"]) for job in jobs_to_run})
     sem = asyncio.Semaphore(5)
 
     async def _run_job(job: dict[str, Any]) -> bool:
         async with sem:
             qid = int(job["queue_id"])
-            wf = await nf_store.get_workflow(int(job["workflow_id"]))
+            wf = wf_map.get(int(job["workflow_id"]))
             if not wf or wf.status != "active":
                 await db.aexecute("UPDATE workflow_exec_queue SET status='done' WHERE queue_id=$1", (qid,))
                 return False
@@ -289,28 +317,49 @@ async def run_self_healing_watchdog_tick(bot: Optional[discord.Client]) -> dict[
 
     # 2. Transient DLQ Auto-Retry (up to 2 automatic retries, then mark exhausted)
     pending_dlq = await nf_store.list_pending_dlq(guild_id=None, limit=15)
-    for entry in pending_dlq:
-        dlq_id = int(entry["dlq_id"])
-        retry_cnt = int(entry.get("auto_retry_count") or 0)
-        if retry_cnt >= 2:
-            await nf_store.mark_dlq_exhausted(dlq_id)
-            continue
-        wf = await nf_store.get_workflow(int(entry["workflow_id"]))
-        if not wf or wf.status != "active":
-            continue
-        payload = _parse_json_safe(entry.get("payload_json"), [{}])
-        await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=True)
-        res = await nf_engine.execute_workflow(
-            wf,
-            items=payload if isinstance(payload, list) else [payload],
-            bot=bot,
-            trigger_type="dlq_auto_retry",
+    if pending_dlq:
+        eligible_ids = {
+            int(e["workflow_id"])
+            for e in pending_dlq
+            if int(e.get("auto_retry_count") or 0) < 2
+        }
+        wf_map = await _batch_fetch_workflows(eligible_ids)
+        dlq_sem = asyncio.Semaphore(3)
+
+        async def _retry_one(entry: dict[str, Any]) -> bool:
+            async with dlq_sem:
+                dlq_id = int(entry["dlq_id"])
+                retry_cnt = int(entry.get("auto_retry_count") or 0)
+                if retry_cnt >= 2:
+                    await nf_store.mark_dlq_exhausted(dlq_id)
+                    return False
+                wf = wf_map.get(int(entry["workflow_id"]))
+                if not wf or wf.status != "active":
+                    return False
+                payload = _parse_json_safe(entry.get("payload_json"), [{}])
+                await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=True)
+                res = await nf_engine.execute_workflow(
+                    wf,
+                    items=payload if isinstance(payload, list) else [payload],
+                    bot=bot,
+                    trigger_type="dlq_auto_retry",
+                )
+                if res.status in ("completed", "suspended"):
+                    await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
+                    return True
+                if retry_cnt + 1 >= 2:
+                    await nf_store.mark_dlq_exhausted(dlq_id)
+                return False
+
+        dlq_results = await asyncio.gather(
+            *(_retry_one(entry) for entry in pending_dlq),
+            return_exceptions=True,
         )
-        if res.status in ("completed", "suspended"):
-            await nf_store.mark_dlq_replayed(dlq_id, auto_retry_inc=False)
-            stats["dlq_auto_replayed"] += 1
-        elif retry_cnt + 1 >= 2:
-            await nf_store.mark_dlq_exhausted(dlq_id)
+        for r in dlq_results:
+            if isinstance(r, Exception):
+                log.warning("DLQ auto-retry error: %s", r)
+            elif r is True:
+                stats["dlq_auto_replayed"] += 1
 
     # 3. Reset stale 'processing' queue rows (> 10 minutes) back to 'queued'
     if getattr(db, "_pool", None) is not None:

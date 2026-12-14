@@ -68,6 +68,7 @@ async def execute_workflow(
     resume_node_outputs: Optional[dict[str, list[dict[str, Any]]]] = None,
     assertions: Optional[list[dict[str, Any]]] = None,
     persist_run: bool = True,
+    prefetched_static_data: Optional[dict[str, Any]] = None,
 ) -> RunResult:
     """Execute ``wf`` from start (or resume from a suspended node) and return ``RunResult``."""
     t_start = time.perf_counter()
@@ -99,10 +100,13 @@ async def execute_workflow(
     initial_items = list(items) if items is not None else [{}]
     static_data: dict[str, Any] = {}
     if not dry_run and wf.workflow_id > 0:
-        try:
-            static_data = await nf_store.load_all_static_data(wf.workflow_id)
-        except Exception:
-            static_data = {}
+        if prefetched_static_data is not None:
+            static_data = dict(prefetched_static_data)
+        else:
+            try:
+                static_data = await nf_store.load_all_static_data(wf.workflow_id)
+            except Exception:
+                static_data = {}
 
     run_id: Optional[int] = None
     if persist_run and wf.workflow_id > 0:

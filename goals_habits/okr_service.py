@@ -9,6 +9,7 @@ Integrates:
 """
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -713,53 +714,83 @@ async def get_objectives_dashboard(
     obj_krs_map: dict[int, list[KeyResultItem]] = {}
     all_kr_ids: list[int] = []
     kr_to_obj: dict[int, int] = {}
-    any_synced = False
 
+    def _hydrate_kr(oid: int, enriched: dict[str, Any]) -> KeyResultItem:
+        pct = compute_kr_progress_pct(
+            enriched["kr_type"],
+            float(enriched["start_value"]),
+            float(enriched["target_value"]),
+            float(enriched["current_value"]),
+        )
+        return KeyResultItem(
+            kr_id=int(enriched["kr_id"]),
+            objective_id=oid,
+            title=str(enriched["title"]),
+            kr_type=str(enriched["kr_type"]),
+            start_value=float(enriched["start_value"]),
+            target_value=float(enriched["target_value"]),
+            current_value=float(enriched["current_value"]),
+            unit=str(enriched.get("unit") or ""),
+            weight=float(enriched.get("weight") or 1.0),
+            progress_pct=pct,
+            link_type=enriched.get("link_type"),
+            link_config=_parse_json_dict(enriched.get("link_config")),
+            last_synced_at=enriched.get("last_synced_at"),
+        )
+
+    enriched_by_obj: dict[int, list[dict[str, Any]]] = {}
+    stale_krs: list[tuple[int, dict[str, Any]]] = []
     for o in obj_rows:
         oid = int(o["objective_id"])
         start_d = _parse_date(o.get("start_date"), today)
         end_d = _parse_date(o.get("end_date"), today + timedelta(days=90))
-        krs: list[KeyResultItem] = []
+        o_enriched: list[dict[str, Any]] = []
         for kr in krs_by_obj.get(oid, []):
             enriched = dict(kr)
             enriched["owner_id"] = o["owner_id"]
             enriched["start_date"] = start_d
             enriched["end_date"] = end_d
+            o_enriched.append(enriched)
             if (
                 sync_telemetry
                 and enriched.get("link_type")
                 and not _is_recently_synced(enriched.get("last_synced_at"))
             ):
-                item = await sync_single_key_result(enriched, invalidate_cache=False)
-                any_synced = True
+                stale_krs.append((int(enriched["kr_id"]), enriched))
+        enriched_by_obj[oid] = o_enriched
+
+    synced_items: dict[int, KeyResultItem] = {}
+    if stale_krs:
+        sync_sem = asyncio.Semaphore(5)
+
+        async def _sync_one(kr_id: int, enriched_row: dict[str, Any]) -> tuple[int, KeyResultItem]:
+            async with sync_sem:
+                item = await sync_single_key_result(enriched_row, invalidate_cache=False)
+                return kr_id, item
+
+        sync_results = await asyncio.gather(
+            *(_sync_one(kr_id, row) for kr_id, row in stale_krs),
+            return_exceptions=True,
+        )
+        for res in sync_results:
+            if isinstance(res, Exception):
+                log.warning("Failed to sync linked KR in dashboard: %s", res)
             else:
-                pct = compute_kr_progress_pct(
-                    enriched["kr_type"],
-                    float(enriched["start_value"]),
-                    float(enriched["target_value"]),
-                    float(enriched["current_value"]),
-                )
-                item = KeyResultItem(
-                    kr_id=int(enriched["kr_id"]),
-                    objective_id=oid,
-                    title=str(enriched["title"]),
-                    kr_type=str(enriched["kr_type"]),
-                    start_value=float(enriched["start_value"]),
-                    target_value=float(enriched["target_value"]),
-                    current_value=float(enriched["current_value"]),
-                    unit=str(enriched.get("unit") or ""),
-                    weight=float(enriched.get("weight") or 1.0),
-                    progress_pct=pct,
-                    link_type=enriched.get("link_type"),
-                    link_config=_parse_json_dict(enriched.get("link_config")),
-                    last_synced_at=enriched.get("last_synced_at"),
-                )
+                kr_id, item = res
+                synced_items[kr_id] = item
+
+    for o in obj_rows:
+        oid = int(o["objective_id"])
+        krs: list[KeyResultItem] = []
+        for enriched in enriched_by_obj.get(oid, []):
+            kr_id = int(enriched["kr_id"])
+            item = synced_items.get(kr_id) or _hydrate_kr(oid, enriched)
             krs.append(item)
             all_kr_ids.append(item.kr_id)
             kr_to_obj[item.kr_id] = oid
         obj_krs_map[oid] = krs
 
-    if any_synced:
+    if synced_items:
         db.query_cache.invalidate_tables(["goal_key_results", "goal_kr_history"])
 
     # Batch-fetch KR history across all objectives in 1 query

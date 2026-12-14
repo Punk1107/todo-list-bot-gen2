@@ -16,6 +16,25 @@ from utils.helpers import percentage_progress_bar
 log = logging.getLogger(__name__)
 COMMENTS_PER_PAGE = 5
 
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_bg_task(coro, *, name: str = "task_features_bg") -> asyncio.Task:
+    """Create a tracked background task with done-callback exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        _BG_TASKS.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            log.error("Task features background task %s failed: %s", name, exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
 
 def _comments_embed(
     task_id: int,
@@ -302,7 +321,7 @@ class TaskCommentModal(ui.Modal):
 
         # Feature 54: Fire background DM pings for authorized @mentioned users
         if service.extract_mentioned_user_ids(self.content.value, exclude_user_id=self.user_id):
-            asyncio.create_task(
+            _spawn_bg_task(
                 service.dispatch_comment_mention_dms(
                     interaction.client,
                     self.task_id,
@@ -310,7 +329,8 @@ class TaskCommentModal(ui.Modal):
                     self.user_id,
                     self.content.value,
                     parent_comment_id=self.parent_comment_id,
-                )
+                ),
+                name=f"comment_mention_dm_{self.task_id}",
             )
 
         view = TaskCommentsView(

@@ -89,10 +89,15 @@ def _draw_6axis_radar(
         draw.text((lx, ly), f"{lbl}", fill=_SUBTEXT, font=_font(12))
 
     # Translucent stat polygon overlay
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    odraw = ImageDraw.Draw(overlay)
-    odraw.polygon(stat_pts, fill=(88, 101, 242, 95), outline=(87, 242, 135, 255))
-    base.paste(Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB"))
+    with Image.new("RGBA", base.size, (0, 0, 0, 0)) as overlay:
+        odraw = ImageDraw.Draw(overlay)
+        odraw.polygon(stat_pts, fill=(88, 101, 242, 95), outline=(87, 242, 135, 255))
+        with (
+            base.convert("RGBA") as base_rgba,
+            Image.alpha_composite(base_rgba, overlay) as composited,
+            composited.convert("RGB") as blended,
+        ):
+            base.paste(blended)
     draw_after = ImageDraw.Draw(base)
     draw_after.polygon(stat_pts, outline=_MINT)
     for px, py in stat_pts:
@@ -117,92 +122,92 @@ def render_rpg_character_card(
 ) -> io.BytesIO:
     """Render a 920x560 RPG Character & 6-Axis Stats Card PNG in memory."""
     W, H = 920, 560
-    img = Image.new("RGB", (W, H), _BG)
-    draw = ImageDraw.Draw(img)
+    with Image.new("RGB", (W, H), _BG) as img:
+        draw = ImageDraw.Draw(img)
 
-    # Top Identity Banner
-    draw.rounded_rectangle((20, 20, W - 20, 148), radius=16, fill=_CARD, outline=_BORDER, width=2)
-    # Level crest circle
-    draw.ellipse((38, 36, 130, 128), fill=(46, 52, 86), outline=_GOLD, width=4)
-    draw.text((64, 52), "LV", fill=_GOLD, font=_font(14))
-    lvl_s = str(level)
-    draw.text((64 - (len(lvl_s) - 1) * 8, 72), lvl_s, fill=_TEXT, font=_font(32))
+        # Top Identity Banner
+        draw.rounded_rectangle((20, 20, W - 20, 148), radius=16, fill=_CARD, outline=_BORDER, width=2)
+        # Level crest circle
+        draw.ellipse((38, 36, 130, 128), fill=(46, 52, 86), outline=_GOLD, width=4)
+        draw.text((64, 52), "LV", fill=_GOLD, font=_font(14))
+        lvl_s = str(level)
+        draw.text((64 - (len(lvl_s) - 1) * 8, 72), lvl_s, fill=_TEXT, font=_font(32))
 
-    draw.text((152, 34), _safe_ascii(username, 28, "Adventurer"), fill=_TEXT, font=_font(28))
-    draw.text((152, 68), _safe_ascii(title, 36, "Task Initiate"), fill=_GOLD, font=_font(16))
+        draw.text((152, 34), _safe_ascii(username, 28, "Adventurer"), fill=_TEXT, font=_font(28))
+        draw.text((152, 68), _safe_ascii(title, 36, "Task Initiate"), fill=_GOLD, font=_font(16))
 
-    # EXP Bar
-    bx0, by0, bx1, by1 = 152, 98, 620, 122
-    draw.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill=(22, 24, 32), outline=_BORDER, width=1)
-    fw = int((bx1 - bx0 - 4) * max(0.0, min(1.0, progress_pct / 100.0)))
-    if fw > 0:
-        draw.rounded_rectangle((bx0 + 2, by0 + 2, bx0 + 2 + fw, by1 - 2), radius=6, fill=_BLURPLE)
-    draw.text(
-        (bx0 + 10, by0 + 4),
-        f"EXP {current_level_exp:,}/{next_level_exp:,} ({progress_pct:.1f}%)  |  Total: {total_exp:,}",
-        fill=_TEXT,
-        font=_font(12),
-    )
+        # EXP Bar
+        bx0, by0, bx1, by1 = 152, 98, 620, 122
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill=(22, 24, 32), outline=_BORDER, width=1)
+        fw = int((bx1 - bx0 - 4) * max(0.0, min(1.0, progress_pct / 100.0)))
+        if fw > 0:
+            draw.rounded_rectangle((bx0 + 2, by0 + 2, bx0 + 2 + fw, by1 - 2), radius=6, fill=_BLURPLE)
+        draw.text(
+            (bx0 + 10, by0 + 4),
+            f"EXP {current_level_exp:,}/{next_level_exp:,} ({progress_pct:.1f}%)  |  Total: {total_exp:,}",
+            fill=_TEXT,
+            font=_font(12),
+        )
 
-    # Right Economy Strip
-    draw.text((654, 38), f"COINS:  {focus_coins:,}", fill=_GOLD, font=_font(18))
-    draw.text((654, 68), f"STREAK: {streak_days}d", fill=_MINT, font=_font(17))
-    draw.text((654, 98), f"DUEL:   {duel_rating:.0f} Elo", fill=_CYAN, font=_font(16))
+        # Right Economy Strip
+        draw.text((654, 38), f"COINS:  {focus_coins:,}", fill=_GOLD, font=_font(18))
+        draw.text((654, 68), f"STREAK: {streak_days}d", fill=_MINT, font=_font(17))
+        draw.text((654, 98), f"DUEL:   {duel_rating:.0f} Elo", fill=_CYAN, font=_font(16))
 
-    # Left Panel: 6-Axis Radar Chart
-    draw.rounded_rectangle((20, 168, 456, H - 22), radius=16, fill=_CARD, outline=_BORDER, width=2)
-    draw.text((40, 184), "6-AXIS PRODUCTIVITY RADAR", fill=_CYAN, font=_font(15))
-    axes = [
-        ("Speed", float(stats_6axis.get("Speed", 40))),
-        ("Focus", float(stats_6axis.get("Focus", 40))),
-        ("Streak", float(stats_6axis.get("Consistency", 40))),
-        ("Team", float(stats_6axis.get("Teamwork", 40))),
-        ("Quality", float(stats_6axis.get("Quality", 40))),
-        ("Raids", float(stats_6axis.get("Boss", 40))),
-    ]
-    _draw_6axis_radar(img, draw, 238, 368, 118, axes)
+        # Left Panel: 6-Axis Radar Chart
+        draw.rounded_rectangle((20, 168, 456, H - 22), radius=16, fill=_CARD, outline=_BORDER, width=2)
+        draw.text((40, 184), "6-AXIS PRODUCTIVITY RADAR", fill=_CYAN, font=_font(15))
+        axes = [
+            ("Speed", float(stats_6axis.get("Speed", 40))),
+            ("Focus", float(stats_6axis.get("Focus", 40))),
+            ("Streak", float(stats_6axis.get("Consistency", 40))),
+            ("Team", float(stats_6axis.get("Teamwork", 40))),
+            ("Quality", float(stats_6axis.get("Quality", 40))),
+            ("Raids", float(stats_6axis.get("Boss", 40))),
+        ]
+        _draw_6axis_radar(img, draw, 238, 368, 118, axes)
 
-    # Refresh draw handle after alpha composite
-    draw = ImageDraw.Draw(img)
+        # Refresh draw handle after alpha composite
+        draw = ImageDraw.Draw(img)
 
-    # Right Top Panel: 4-Branch Talent Tree
-    draw.rounded_rectangle((476, 168, W - 20, 364), radius=16, fill=_CARD, outline=_BORDER, width=2)
-    draw.text((496, 184), "TALENT SKILL TREE (4 BRANCHES)", fill=_GOLD, font=_font(15))
-    t_list = [
-        ("Sprinter", int(talents.get("sprinter", 0)), _MINT),
-        ("Deep Monk", int(talents.get("deep_monk", 0)), _CYAN),
-        ("Guild Paladin", int(talents.get("guild_paladin", 0)), _PURPLE),
-        ("Knowledge Sage", int(talents.get("knowledge_sage", 0)), _GOLD),
-    ]
-    for idx, (tname, tlvl, tcol) in enumerate(t_list):
-        ty = 216 + idx * 34
-        draw.text((496, ty), f"{tname:<15}", fill=_TEXT, font=_font(14))
-        for pip in range(5):
-            px0 = 640 + pip * 34
-            fill_p = tcol if pip < tlvl else (26, 28, 36)
-            draw.rounded_rectangle((px0, ty + 2, px0 + 26, ty + 18), radius=4, fill=fill_p, outline=_BORDER)
-        draw.text((822, ty), f"{tlvl}/5", fill=_SUBTEXT, font=_font(13))
+        # Right Top Panel: 4-Branch Talent Tree
+        draw.rounded_rectangle((476, 168, W - 20, 364), radius=16, fill=_CARD, outline=_BORDER, width=2)
+        draw.text((496, 184), "TALENT SKILL TREE (4 BRANCHES)", fill=_GOLD, font=_font(15))
+        t_list = [
+            ("Sprinter", int(talents.get("sprinter", 0)), _MINT),
+            ("Deep Monk", int(talents.get("deep_monk", 0)), _CYAN),
+            ("Guild Paladin", int(talents.get("guild_paladin", 0)), _PURPLE),
+            ("Knowledge Sage", int(talents.get("knowledge_sage", 0)), _GOLD),
+        ]
+        for idx, (tname, tlvl, tcol) in enumerate(t_list):
+            ty = 216 + idx * 34
+            draw.text((496, ty), f"{tname:<15}", fill=_TEXT, font=_font(14))
+            for pip in range(5):
+                px0 = 640 + pip * 34
+                fill_p = tcol if pip < tlvl else (26, 28, 36)
+                draw.rounded_rectangle((px0, ty + 2, px0 + 26, ty + 18), radius=4, fill=fill_p, outline=_BORDER)
+            draw.text((822, ty), f"{tlvl}/5", fill=_SUBTEXT, font=_font(13))
 
-    # Right Bottom Panel: Badge Loadout
-    draw.rounded_rectangle((476, 382, W - 20, H - 22), radius=16, fill=_CARD, outline=_BORDER, width=2)
-    draw.text((496, 398), f"BADGE LOADOUT ({len(badges)})", fill=_MINT, font=_font(15))
-    if not badges:
-        draw.text((496, 434), "Complete quests, habits & milestones to unlock badges!", fill=_SUBTEXT, font=_font(13))
-    else:
-        bx, by = 496, 432
-        for b in badges[:8]:
-            lbl = _safe_ascii(str(b), 18, "Badge")
-            pw = len(lbl) * 8 + 18
-            if bx + pw > W - 36:
-                bx = 496
-                by += 32
-            if by > H - 48:
-                break
-            draw.rounded_rectangle((bx, by, bx + pw, by + 24), radius=8, fill=(46, 50, 68), outline=_BLURPLE, width=1)
-            draw.text((bx + 9, by + 5), lbl, fill=_TEXT, font=_font(12))
-            bx += pw + 8
+        # Right Bottom Panel: Badge Loadout
+        draw.rounded_rectangle((476, 382, W - 20, H - 22), radius=16, fill=_CARD, outline=_BORDER, width=2)
+        draw.text((496, 398), f"BADGE LOADOUT ({len(badges)})", fill=_MINT, font=_font(15))
+        if not badges:
+            draw.text((496, 434), "Complete quests, habits & milestones to unlock badges!", fill=_SUBTEXT, font=_font(13))
+        else:
+            bx, by = 496, 432
+            for b in badges[:8]:
+                lbl = _safe_ascii(str(b), 18, "Badge")
+                pw = len(lbl) * 8 + 18
+                if bx + pw > W - 36:
+                    bx = 496
+                    by += 32
+                if by > H - 48:
+                    break
+                draw.rounded_rectangle((bx, by, bx + pw, by + 24), radius=8, fill=(46, 50, 68), outline=_BLURPLE, width=1)
+                draw.text((bx + 9, by + 5), lbl, fill=_TEXT, font=_font(12))
+                bx += pw + 8
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    buf.seek(0)
-    return buf
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        buf.seek(0)
+        return buf

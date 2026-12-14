@@ -129,127 +129,127 @@ def render_png_gantt(
     arrow_color = (254, 231, 92)     # #FEE75C Amber
 
     # Create image canvas
-    img = Image.new("RGBA", (width, height), bg_color)
-    draw = ImageDraw.Draw(img)
+    with Image.new("RGBA", (width, height), bg_color) as img:
+        draw = ImageDraw.Draw(img)
 
-    # Load cached default bitmap font
-    font = _load_font()
+        # Load cached default bitmap font
+        font = _load_font()
 
-    # Draw Header Card
-    draw.rectangle([(20, 20), (width - 20, 90)], fill=card_bg)
-    draw.text((40, 32), f"📊 GANTT CHART: {project_name.upper()}", fill=text_primary, font=font)
-    crit_count = len(cpm_result.critical_path)
-    crit_info = f"Critical Path: {crit_count} Tasks · Total Duration: {cpm_result.total_duration_days} Days"
-    draw.text((40, 58), crit_info, fill=critical_color if crit_count > 0 else text_secondary, font=font)
+        # Draw Header Card
+        draw.rectangle([(20, 20), (width - 20, 90)], fill=card_bg)
+        draw.text((40, 32), f"📊 GANTT CHART: {project_name.upper()}", fill=text_primary, font=font)
+        crit_count = len(cpm_result.critical_path)
+        crit_info = f"Critical Path: {crit_count} Tasks · Total Duration: {cpm_result.total_duration_days} Days"
+        draw.text((40, 58), crit_info, fill=critical_color if crit_count > 0 else text_secondary, font=font)
 
-    # Chart Layout Grid
-    chart_start_x = 260
-    chart_end_x = width - 40
-    chart_width = chart_end_x - chart_start_x
+        # Chart Layout Grid
+        chart_start_x = 260
+        chart_end_x = width - 40
+        chart_width = chart_end_x - chart_start_x
 
-    # Number of day divisions on time axis
-    num_ticks = min(15, max(5, int(total_days)))
-    day_step = total_days / float(num_ticks)
+        # Number of day divisions on time axis
+        num_ticks = min(15, max(5, int(total_days)))
+        day_step = total_days / float(num_ticks)
 
-    # Draw Time Axis Labels
-    for i in range(num_ticks + 1):
-        day_val = i * day_step
-        x = chart_start_x + int((day_val / total_days) * chart_width)
-        draw.line([(x, 95), (x, height - footer_height)], fill=grid_color, width=1)
-        draw.text((x - 10, 98), f"D{int(day_val) + 1}", fill=text_secondary, font=font)
+        # Draw Time Axis Labels
+        for i in range(num_ticks + 1):
+            day_val = i * day_step
+            x = chart_start_x + int((day_val / total_days) * chart_width)
+            draw.line([(x, 95), (x, height - footer_height)], fill=grid_color, width=1)
+            draw.text((x - 10, 98), f"D{int(day_val) + 1}", fill=text_secondary, font=font)
 
-    # Store center-right and center-left positions of bars for drawing dependency arrows
-    bar_endpoints: dict[int, tuple[int, int]] = {}
-    bar_startpoints: dict[int, tuple[int, int]] = {}
+        # Store center-right and center-left positions of bars for drawing dependency arrows
+        bar_endpoints: dict[int, tuple[int, int]] = {}
+        bar_startpoints: dict[int, tuple[int, int]] = {}
 
-    # Draw Task Rows
-    curr_y = header_height + 15
-    for idx, node in enumerate(nodes):
-        # Row alternate highlight
-        if idx % 2 == 1:
-            draw.rectangle([(20, curr_y - 4), (width - 20, curr_y + row_height - 6)], fill=(36, 38, 42))
+        # Draw Task Rows
+        curr_y = header_height + 15
+        for idx, node in enumerate(nodes):
+            # Row alternate highlight
+            if idx % 2 == 1:
+                draw.rectangle([(20, curr_y - 4), (width - 20, curr_y + row_height - 6)], fill=(36, 38, 42))
 
-        # Task Name
-        badge = "[CRIT] " if node.is_critical else ""
-        name_str = f"{badge}#{node.task_id} {node.task_name}"
-        if len(name_str) > 28:
-            name_str = name_str[:26] + ".."
-        name_color = critical_color if node.is_critical else text_primary
-        draw.text((30, curr_y + 8), name_str, fill=name_color, font=font)
+            # Task Name
+            badge = "[CRIT] " if node.is_critical else ""
+            name_str = f"{badge}#{node.task_id} {node.task_name}"
+            if len(name_str) > 28:
+                name_str = name_str[:26] + ".."
+            name_color = critical_color if node.is_critical else text_primary
+            draw.text((30, curr_y + 8), name_str, fill=name_color, font=font)
 
-        # Bar Coordinates
-        start_day = node.early_start / 8.0
-        dur_day = node.duration_days
-        end_day = start_day + dur_day
-        slack_day = node.slack / 8.0
+            # Bar Coordinates
+            start_day = node.early_start / 8.0
+            dur_day = node.duration_days
+            end_day = start_day + dur_day
+            slack_day = node.slack / 8.0
 
-        bar_x1 = chart_start_x + int((start_day / total_days) * chart_width)
-        bar_x2 = max(bar_x1 + 8, chart_start_x + int((end_day / total_days) * chart_width))
-        bar_y1 = curr_y + 6
-        bar_y2 = curr_y + row_height - 14
+            bar_x1 = chart_start_x + int((start_day / total_days) * chart_width)
+            bar_x2 = max(bar_x1 + 8, chart_start_x + int((end_day / total_days) * chart_width))
+            bar_y1 = curr_y + 6
+            bar_y2 = curr_y + row_height - 14
 
-        # Bar Color Selection
-        if node.status == "Completed":
-            fill_col = completed_color
-        elif node.is_critical:
-            fill_col = critical_color
-        elif node.status == "In_Progress":
-            fill_col = progress_color
-        else:
-            fill_col = pending_color
+            # Bar Color Selection
+            if node.status == "Completed":
+                fill_col = completed_color
+            elif node.is_critical:
+                fill_col = critical_color
+            elif node.status == "In_Progress":
+                fill_col = progress_color
+            else:
+                fill_col = pending_color
 
-        # Draw Slack Bar (if any)
-        if slack_day > 0.1 and not node.is_critical:
-            slack_x2 = max(bar_x2, chart_start_x + int(((end_day + slack_day) / total_days) * chart_width))
-            draw.rectangle([(bar_x2, bar_y1 + 4), (slack_x2, bar_y2 - 4)], fill=slack_color)
+            # Draw Slack Bar (if any)
+            if slack_day > 0.1 and not node.is_critical:
+                slack_x2 = max(bar_x2, chart_start_x + int(((end_day + slack_day) / total_days) * chart_width))
+                draw.rectangle([(bar_x2, bar_y1 + 4), (slack_x2, bar_y2 - 4)], fill=slack_color)
 
-        # Draw Task Bar
-        draw.rectangle([(bar_x1, bar_y1), (bar_x2, bar_y2)], fill=fill_col)
+            # Draw Task Bar
+            draw.rectangle([(bar_x1, bar_y1), (bar_x2, bar_y2)], fill=fill_col)
 
-        # Save coordinates for dependency arrows
-        bar_startpoints[node.task_id] = (bar_x1, (bar_y1 + bar_y2) // 2)
-        bar_endpoints[node.task_id] = (bar_x2, (bar_y1 + bar_y2) // 2)
+            # Save coordinates for dependency arrows
+            bar_startpoints[node.task_id] = (bar_x1, (bar_y1 + bar_y2) // 2)
+            bar_endpoints[node.task_id] = (bar_x2, (bar_y1 + bar_y2) // 2)
 
-        curr_y += row_height
+            curr_y += row_height
 
-    # Draw Dependency Connector Lines & Arrows
-    for node in nodes:
-        for pred_id in node.predecessors:
-            if pred_id in bar_endpoints and node.task_id in bar_startpoints:
-                from_x, from_y = bar_endpoints[pred_id]
-                to_x, to_y = bar_startpoints[node.task_id]
+        # Draw Dependency Connector Lines & Arrows
+        for node in nodes:
+            for pred_id in node.predecessors:
+                if pred_id in bar_endpoints and node.task_id in bar_startpoints:
+                    from_x, from_y = bar_endpoints[pred_id]
+                    to_x, to_y = bar_startpoints[node.task_id]
 
-                # Draw stepped polyline: (from_x, from_y) -> (mid_x, from_y) -> (mid_x, to_y) -> (to_x, to_y)
-                mid_x = from_x + 8
-                draw.line([(from_x, from_y), (mid_x, from_y)], fill=arrow_color, width=2)
-                draw.line([(mid_x, from_y), (mid_x, to_y)], fill=arrow_color, width=2)
-                draw.line([(mid_x, to_y), (to_x, to_y)], fill=arrow_color, width=2)
-                # Small arrowhead
-                draw.polygon([(to_x, to_y), (to_x - 5, to_y - 3), (to_x - 5, to_y + 3)], fill=arrow_color)
+                    # Draw stepped polyline: (from_x, from_y) -> (mid_x, from_y) -> (mid_x, to_y) -> (to_x, to_y)
+                    mid_x = from_x + 8
+                    draw.line([(from_x, from_y), (mid_x, from_y)], fill=arrow_color, width=2)
+                    draw.line([(mid_x, from_y), (mid_x, to_y)], fill=arrow_color, width=2)
+                    draw.line([(mid_x, to_y), (to_x, to_y)], fill=arrow_color, width=2)
+                    # Small arrowhead
+                    draw.polygon([(to_x, to_y), (to_x - 5, to_y - 3), (to_x - 5, to_y + 3)], fill=arrow_color)
 
-    # Draw Legend Footer
-    footer_y = height - footer_height + 20
-    draw.rectangle([(20, footer_y - 8), (width - 20, height - 20)], fill=card_bg)
+        # Draw Legend Footer
+        footer_y = height - footer_height + 20
+        draw.rectangle([(20, footer_y - 8), (width - 20, height - 20)], fill=card_bg)
 
-    # Legend markers
-    draw.rectangle([(40, footer_y), (55, footer_y + 12)], fill=critical_color)
-    draw.text((65, footer_y + 1), "Critical Path (Slack = 0)", fill=text_primary, font=font)
+        # Legend markers
+        draw.rectangle([(40, footer_y), (55, footer_y + 12)], fill=critical_color)
+        draw.text((65, footer_y + 1), "Critical Path (Slack = 0)", fill=text_primary, font=font)
 
-    draw.rectangle([(240, footer_y), (255, footer_y + 12)], fill=progress_color)
-    draw.text((265, footer_y + 1), "In Progress", fill=text_primary, font=font)
+        draw.rectangle([(240, footer_y), (255, footer_y + 12)], fill=progress_color)
+        draw.text((265, footer_y + 1), "In Progress", fill=text_primary, font=font)
 
-    draw.rectangle([(380, footer_y), (395, footer_y + 12)], fill=completed_color)
-    draw.text((405, footer_y + 1), "Completed", fill=text_primary, font=font)
+        draw.rectangle([(380, footer_y), (395, footer_y + 12)], fill=completed_color)
+        draw.text((405, footer_y + 1), "Completed", fill=text_primary, font=font)
 
-    draw.rectangle([(510, footer_y), (525, footer_y + 12)], fill=slack_color)
-    draw.text((535, footer_y + 1), "Float / Slack Time", fill=text_primary, font=font)
+        draw.rectangle([(510, footer_y), (525, footer_y + 12)], fill=slack_color)
+        draw.text((535, footer_y + 1), "Float / Slack Time", fill=text_primary, font=font)
 
-    draw.line([(680, footer_y + 6), (710, footer_y + 6)], fill=arrow_color, width=2)
-    draw.text((720, footer_y + 1), "Task Dependency", fill=text_primary, font=font)
+        draw.line([(680, footer_y + 6), (710, footer_y + 6)], fill=arrow_color, width=2)
+        draw.text((720, footer_y + 1), "Task Dependency", fill=text_primary, font=font)
 
-    # Save to buffer
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
-    return buf
+        # Save to buffer
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+        return buf
 

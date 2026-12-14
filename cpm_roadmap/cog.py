@@ -250,13 +250,15 @@ class RoadmapCog(commands.Cog, name="Strategic Roadmap"):
             for s in node.successors
             if s in cpm_res.nodes
         ]
-        bc_map = compute_brandes_betweenness(node_ids, edges, directed=False, normalized=True)
-        png_buf = await asyncio.to_thread(
-            render_cpm_dag_png,
-            f"{project.emoji} {project.name}",
-            cpm_res,
-            bc_map,
-        )
+        def _compute_and_render_dag():
+            bc_map = compute_brandes_betweenness(node_ids, edges, directed=False, normalized=True)
+            return render_cpm_dag_png(
+                f"{project.emoji} {project.name}",
+                cpm_res,
+                bc_map,
+            )
+
+        png_buf = await asyncio.to_thread(_compute_and_render_dag)
         embed = discord.Embed(
             title=f"🕸️ {t('viz_dag_title', lang)} — {project.name}",
             description=(

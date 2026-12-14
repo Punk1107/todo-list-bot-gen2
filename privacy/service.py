@@ -1,6 +1,7 @@
 """Business logic for GDPR Right to be Forgotten (/privacy delete-my-data)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from core.database import db
@@ -138,7 +139,7 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
         ("consensus_votes", "user_id"),
     ]
 
-    async def _run_gdpr_steps(exec_fn, fetch_fn, fetchrow_fn) -> None:
+    async def _run_gdpr_steps(exec_fn, fetch_fn, fetchrow_fn, *, batch_rechain: bool = False) -> None:
         # 1. Transfer ownership of shared projects to another lead/member when possible; else sentinel
         owned_projects = await fetch_fn(
             "SELECT project_id FROM projects WHERE owner_id=$1", (uid,)
@@ -237,27 +238,74 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
                 if (prev_row is not None and prev_row["entry_hash"])
                 else GENESIS_HASH
             )
-            chain_rows = await fetch_fn(
-                """SELECT log_id, user_id, action, target_id, detail, created_at
-                   FROM audit_log
-                   WHERE log_id >= $1 AND entry_hash IS NOT NULL
-                   ORDER BY log_id ASC""",
-                (first_val,),
-            )
-            for crow in (chain_rows or []):
-                new_hash = compute_audit_entry_hash(
-                    prev_hash=running_prev,
-                    target_id=crow["target_id"],
-                    actor_id=str(crow["user_id"] or ""),
-                    action=str(crow["action"] or ""),
-                    timestamp=crow["created_at"],
-                    detail=crow["detail"],
+            if batch_rechain:
+                def _rechain_page(rows: list, start_prev: str) -> tuple[list[int], list[str], list[str], str]:
+                    ids: list[int] = []
+                    prevs: list[str] = []
+                    hashes: list[str] = []
+                    cur_prev = start_prev
+                    for crow in rows:
+                        new_hash = compute_audit_entry_hash(
+                            prev_hash=cur_prev,
+                            target_id=crow["target_id"],
+                            actor_id=str(crow["user_id"] or ""),
+                            action=str(crow["action"] or ""),
+                            timestamp=crow["created_at"],
+                            detail=crow["detail"],
+                        )
+                        ids.append(int(crow["log_id"]))
+                        prevs.append(cur_prev)
+                        hashes.append(new_hash)
+                        cur_prev = new_hash
+                    return ids, prevs, hashes, cur_prev
+
+                cursor_id = first_val
+                while True:
+                    page_rows = await fetch_fn(
+                        """SELECT log_id, user_id, action, target_id, detail, created_at
+                           FROM audit_log
+                           WHERE log_id >= $1 AND entry_hash IS NOT NULL
+                           ORDER BY log_id ASC
+                           LIMIT 5000""",
+                        (cursor_id,),
+                    )
+                    if not page_rows:
+                        break
+                    ids, prevs, hashes, running_prev = await asyncio.to_thread(
+                        _rechain_page, page_rows, running_prev
+                    )
+                    await exec_fn(
+                        """UPDATE audit_log AS a
+                           SET prev_hash = v.prev_hash, entry_hash = v.entry_hash
+                           FROM UNNEST($1::bigint[], $2::text[], $3::text[]) AS v(log_id, prev_hash, entry_hash)
+                           WHERE a.log_id = v.log_id""",
+                        (ids, prevs, hashes),
+                    )
+                    if len(page_rows) < 5000:
+                        break
+                    cursor_id = ids[-1] + 1
+            else:
+                chain_rows = await fetch_fn(
+                    """SELECT log_id, user_id, action, target_id, detail, created_at
+                       FROM audit_log
+                       WHERE log_id >= $1 AND entry_hash IS NOT NULL
+                       ORDER BY log_id ASC""",
+                    (first_val,),
                 )
-                await exec_fn(
-                    "UPDATE audit_log SET prev_hash=$2, entry_hash=$3 WHERE log_id=$1",
-                    (int(crow["log_id"]), running_prev, new_hash),
-                )
-                running_prev = new_hash
+                for crow in (chain_rows or []):
+                    new_hash = compute_audit_entry_hash(
+                        prev_hash=running_prev,
+                        target_id=crow["target_id"],
+                        actor_id=str(crow["user_id"] or ""),
+                        action=str(crow["action"] or ""),
+                        timestamp=crow["created_at"],
+                        detail=crow["detail"],
+                    )
+                    await exec_fn(
+                        "UPDATE audit_log SET prev_hash=$2, entry_hash=$3 WHERE log_id=$1",
+                        (int(crow["log_id"]), running_prev, new_hash),
+                    )
+                    running_prev = new_hash
         await exec_fn(
             "UPDATE project_activity_log SET user_id=$2 WHERE user_id=$1",
             (uid, DELETED_USER_DISPLAY),
@@ -381,6 +429,7 @@ async def execute_gdpr_deletion(user_id: str) -> GdprDeletionReport:
                     lambda sql, params=(): conn.execute(sql, *params),
                     lambda sql, params=(): conn.fetch(sql, *params),
                     lambda sql, params=(): conn.fetchrow(sql, *params),
+                    batch_rechain=True,
                 )
     else:
         await _run_gdpr_steps(db.aexecute, db.afetchall, db.afetchone)
